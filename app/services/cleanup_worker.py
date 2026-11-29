@@ -1,7 +1,10 @@
 from __future__ import annotations
+import logging
 import threading
-import time
 from datetime import datetime, timezone
+
+
+logger = logging.getLogger(__name__)
 
 
 def now_iso() -> str: return datetime.now(timezone.utc).isoformat()
@@ -98,7 +101,11 @@ class CleanupWorker:
 
     def _loop(self) -> None:
         while not self._stop.wait(self.poll_seconds):
-            self.reconcile()
+            try:
+                self.reconcile()
+            except Exception:
+                # Abort this tick. The database may also reject event writes.
+                logger.exception("Cleanup reconciliation tick failed")
 
     def stop(self) -> None:
         self._stop.set()
