@@ -34,22 +34,39 @@ only the reviewed, owner-controlled `scripts/local-ci/install.sh` release does.
 
 ## Verification and next action
 
-- `tests/test_local_ci_controller.py`: 16 passed, exit 0 in a private copied
-  test tree with `PATH=/nonexistent`; JUnit SHA-256
-  `7e671aa1c58409b3077a2d6995ab4ae91420327290288b72119646c9f1f4d2e9`.
-  The test copy avoids the app-level `tests/conftest.py`, whose FastAPI import
-  is unavailable in the host Python. The standard in-repository pytest command
-  therefore could not start; this was an environment dependency error, not a
-  test failure.
-- Python compilation, shell syntax checks, and `git diff --check` passed. No
-  Docker executable/daemon was invoked, and no actual full suite was run.
+- Current `main` is `cbeaffe417765f2778eeb9ad96cd0db21a9acb69`, advanced from
+  the PR's old base `0bd3e299bdad2342ef151bcd00c0b16670ec62be`. It was merged
+  normally into this branch in merge commit `44eec2a` (no force/reset).
+- The only merge conflict was `scripts/ci-test.sh`. The resolution preserves
+  current main's fast/remaining Harness test inventory, adds
+  `tests/test_local_ci_controller.py` to fast so the runner changes are
+  exercised, and retains the branch's opt-in `full` and guarded `live` modes.
+  The prior official failure for the old head was `test_ephemeral_run_basic_success`:
+  Docker exit 125, nested cgroup v2 domain invalid; 87 passed, 1 failed. The
+  previous broad fast tier had selected that sandbox test; current main's
+  deliberately scoped publisher inventory avoids that unrelated Docker
+  runtime test. The actual publisher must confirm the merged head.
+- Focused `tests/test_local_ci_controller.py`: 16 passed, exit 0 with Docker
+  absent from `PATH`; isolated scratch JUnit SHA-256
+  `1a5cc3805b453a9498ee7f59a24e737bdd824d9dc7b34e9694b3da0f585df414`.
+  The scratch copy avoids app `tests/conftest.py`, which imports FastAPI not
+  installed in the host Python. No Docker command or daemon was used.
+- `scripts/preflight.sh` passed; Bash/Shell syntax, B09 JSON parse, and
+  `git diff --check origin/main` passed. A whole merge diff check against the
+  old first parent includes existing Markdown hard-break trailing spaces from
+  current main; those files were left unchanged.
+- The official user timer was active before push; its service was inactive at
+  inspection. Installed controller, guest, image, service and config remain
+  unchanged. No full Docker suite was run. After push, read the genuine
+  `local-ci/verify` status/result for the exact merged head; do not install or
+  treat prior failure as cleared until a new passing result exists.
 - The installed image was read-only inspected as
   `sha256:b93950af33be316bc379f6caeda87f737d1badad0b8df88a2aceb42e7b01a316`.
   The installed controller/guest and unit/timer files have an off-repository
   rollback snapshot; the live service and timer were not altered.
-- PR #47 remains the normal review/release route. The new code/config is staged
-  there for independent review. Do not install it until review and runner-owner
-  authorization; before activation, reconcile the existing unfinished private
-  run records and recheck that no CI job is active. Then run the existing
-  installer and qualify the exact B09 receipt. If PR #107's head or base moves,
-  update the reviewed pin before any run. B09 acceptance remains open.
+- PR #47 remains the normal review/release route. Request independent review
+  on the updated head; no self-approval. Do not install it until review and
+  runner-owner authorization; before activation, reconcile unfinished private
+  run records and recheck no job is active. Then use the existing installer
+  and qualify the exact B09 receipt. If PR #107's head or base moves, update
+  the reviewed pin before any run. B09 acceptance remains open.
