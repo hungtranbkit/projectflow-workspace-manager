@@ -171,6 +171,12 @@
         const types=n.agent_types||{};
         li.appendChild(element("span","live-node-detail",
           "Claude "+(types.claude||0)+" · Codex "+(types.codex||0)+" · Shell "+(types.shell||0)));
+        const rows=d.sessions.items.filter(s=>s.node===n.label);
+        const running=rows.filter(s=>activeStates.has(s.execution_state)).length;
+        const verified=rows.filter(s=>s.execution_state==="RUNNING_VERIFIED").length;
+        const idle=rows.filter(s=>s.execution_state==="IDLE").length;
+        const partial=rows.length<n.open_sessions?" (danh sách chưa đủ)":"";
+        li.appendChild(element("span","live-node-detail","RUNNING/chờ nền "+running+" · Có tiến triển "+verified+" · IDLE "+idle+partial));
       }
       grid.appendChild(li);
     }
@@ -189,7 +195,7 @@
          " · Loại agent xác định: "+d.sessions.agent_identified+"/"+d.sessions.open
         :"Đang chờ số liệu xác minh nguồn task và agent.");
       set("live-running-note",activeCount
-        ?busyCount+" phiên CLI bận/chờ nền · "+d.sessions.proven_running+" phiên có tín hiệu tiến triển; chưa đồng nghĩa đã sửa code"
+        ?busyCount+" phiên CLI bận/chờ nền chưa xác minh · "+d.sessions.proven_running+" phiên có tín hiệu tiến triển · "+all.filter(s=>s.execution_state==="OPEN_UNVERIFIED").length+" phiên chưa rõ trạng thái; chưa đồng nghĩa đã sửa code"
         :"Không có agent đang chạy/chờ nền được xác minh; các phiên IDLE vẫn xem được trong Tất cả");
       const stateList=$("live-state-filters");
       if(stateList){
@@ -255,7 +261,7 @@
           s.evidence==="terminal_output_delta"?"Đã quan sát nội dung terminal thay đổi khi tiến trình chạy · chưa xác minh sửa code":
           s.evidence==="terminal_screen_delta"?"Toàn màn hình terminal thay đổi khi tiến trình foreground chạy · không đồng nghĩa sửa code":
           s.execution_state==="STALLED"?"Tiến trình nền chờ trên 15 phút · nghi kẹt, chưa có tiến triển mới":
-          s.execution_state==="BUSY_UNVERIFIED"?"Claude/Codex đang thực thi một lượt lệnh; chưa có output mới chứng minh task tiến triển":
+          s.execution_state==="BUSY_UNVERIFIED"?(s.evidence==="agent_ui_busy"?"Claude/Codex đang thực thi một lượt lệnh; chưa có output mới chứng minh task tiến triển":"Node báo RUNNING; chưa có bằng chứng tiến triển của task"):
           s.evidence==="agent_ui_busy"?"CLI foreground bận · không phải bằng chứng sửa code":
           s.execution_state==="IDLE"?"Đã xác minh agent đang chờ lệnh":
           s.execution_state==="WAITING_INPUT"?"Agent đang chờ nhập liệu":
