@@ -151,6 +151,7 @@ uiProof.sessions.proven_running=0;
 source.emit("status",uiProof);
 assert.equal(els["live-running-count"].textContent,"0");
 assert.equal(els["live-active-count"].textContent,"1");
+assert.ok(els["live-node-list"].children[0].children.some(x=>x.textContent.includes("RUNNING/chờ nền 1 · Có tiến triển 0")));
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Đang hoạt động")).events.click();
 assert.equal(els["live-sessions"].children.length,1,
   "busy session must remain visible with the default active filter even without verified progress");
