@@ -52,6 +52,9 @@ include = ["app*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Plain `pytest` == `python -m pytest`: repo root importable (scripts/, app/)
+# on a clean clone without relying on the invoking cwd.
+pythonpath = ["."]
 addopts = "-q"
 
 markers = ["live_provider: calls authenticated external Claude CLI; requires isolated opt-in qualification"]

@@ -1,0 +1,21 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#08121e"><meta name="robots" content="noindex,nofollow,noarchive"><meta http-equiv="Content-Security-Policy" content="default-src 'none';script-src 'self';style-src 'self';img-src data:;connect-src https://terminal-bootstrap.mesflow.net https://raw.githubusercontent.com;form-action 'none';base-uri 'none';object-src 'none'"><title>ProjectFlow LIVE — Dữ liệu agent thực tế</title><link rel="stylesheet" href="app.css"><link rel="stylesheet" href="live.css"><link rel="stylesheet" href="live-detail.css"><script src="live-sse.js" defer></script></head><body>
+<main><header><div class="brand"><span class="logo" aria-hidden="true">P</span>ProjectFlow</div><div class="badge">LIVE · CHỈ XEM</div></header>
+<section aria-labelledby="intro"><div class="eyebrow">AGENT OBSERVABILITY · VIEW MODE</div><h1 class="hero-title" id="intro">Tình trạng ProjectFlow hiện tại.</h1><p class="lead">Dữ liệu trực tiếp từ Terminal MCP trên các node thông qua API SSE chỉ đọc. Phiên mở, CLI đang bận và tiến triển công việc là các tín hiệu khác nhau; không có quyền điều khiển agent.</p>
+<section class="live-panel" id="live-panel" data-health="unknown" aria-label="Dữ liệu thật tổng hợp từ Terminal MCP">
+<div class="live-top"><div><div class="live-kicker" id="live-health">Đang lấy dữ liệu thật…</div><div class="live-time" id="live-time">Chưa có thời điểm xác minh</div><div class="live-time" id="live-transport">Chưa kết nối</div></div><span class="live-label">LIVE · READ ONLY</span></div>
+<div class="live-metrics">
+<div class="live-metric"><div class="lab">Node online / tổng số</div><div class="v" id="live-nodes">—</div></div>
+<div class="live-metric"><div class="lab">Phiên đang mở</div><div class="v" id="live-open">—</div></div>
+<div class="live-metric"><div class="lab">Tín hiệu mới ≤5 phút</div><div class="v" id="live-signal">—</div></div><div class="live-metric"><div class="lab">Tín hiệu mới ≤1 phút</div><div class="v" id="live-one-minute">—</div></div>
+</div>
+<div class="live-evidence">
+<div><small>Tiến độ nghiệm thu đã xác minh</small><strong id="live-acceptance">UNKNOWN</strong></div>
+<div><small>TTL task từ Harness</small><strong id="live-ttl">UNKNOWN</strong></div>
+</div>
+<p class="live-note" id="live-message">Đang đọc bản ghi tổng hợp. Nếu dữ liệu cũ hoặc không hợp lệ, sẽ hiển thị UNKNOWN.</p>
+<div class="live-split"><h3>Tình trạng các node (tên đăng ký)</h3><button type="button" id="live-refresh" class="live-refresh">Cập nhật trang</button></div>
+<ol class="live-nodes" id="live-node-list"></ol><div class="live-split"><h3>Phiên agent theo dự án, mục tiêu công việc</h3><span class="muted">SSE · READ ONLY</span></div><p class="live-note">Phiên mở, giao diện CLI bận và tiến triển công việc là những điều khác nhau. Tín hiệu màn hình thay đổi có thể chỉ là đồng hồ chờ; tên task là gợi ý, không phải xác nhận đang viết code.</p><div class="live-running-overview" aria-live="polite"><strong>Đang hoạt động/chờ nền: <span id="live-active-count">—</span></strong><span>Tiến triển xác minh: <strong id="live-running-count">—</strong></span><span id="live-running-note">Chờ bằng chứng checkpoint mới từ agent</span></div><p class="live-metadata-coverage" id="live-task-coverage" aria-live="polite">Đang xác minh nguồn nhãn task và loại agent.</p><div class="live-state-filters" id="live-state-filters" aria-label="Lọc theo trạng thái"></div><div class="live-projects" id="live-projects" aria-label="Lọc theo dự án"></div><p class="live-note" id="live-sessions-note">Đang lấy thông tin phiên và dự án.</p><ol class="live-session-list" id="live-sessions"></ol><button type="button" class="live-refresh" id="live-show-more" hidden>Xem thêm phiên</button><div class="live-split"><h3>Biến động quan sát trong lần xem này</h3><span class="muted">Không phải log thô</span></div><ol class="live-change-list" id="live-changes"></ol>
+</section>
+</section>
+<footer class="footer">ProjectFlow LIVE · Dữ liệu thực từ Terminal MCP · Chỉ xem · Không thực thi lệnh hay sửa task. Khi nguồn mất kết nối, thông tin được đánh dấu cũ/không xác minh.</footer>
+</main></body></html>
