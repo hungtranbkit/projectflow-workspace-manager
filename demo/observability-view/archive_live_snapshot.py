@@ -62,6 +62,8 @@ def project(data, now=None):
     require(isinstance(items, list) and 0 < len(items) <= 25, "invalid node list")
     safe = []
     names = set()
+    reachable_names = set()
+    offline_names = set()
     raw_statuses = Counter()
     for item in items:
         require(isinstance(item, dict), "invalid node")
@@ -72,13 +74,23 @@ def project(data, now=None):
         require(count(opened) and count(signals) and signals <= opened, "invalid node counts")
         if status == "offline":
             require(name not in covered and opened == 0, "offline node has live sessions")
+            offline_names.add(name)
         else:
+            reachable_names.add(name)
             require(name in covered, "incomplete reachable-node coverage")
         names.add(name)
         raw_statuses[status] += 1
         # Schema 1 cannot express degraded; report it conservatively as unknown.
         safe.append({"label": name, "status": "unknown" if status == "degraded" else status,
                      "open_sessions": opened, "recent_activity_signals": signals})
+    require(set(covered) == reachable_names, "coverage does not match reachable public nodes")
+    # Production has a legacy registry-only `local` alias for HP, not a
+    # distinct endpoint probed by the fleet reader. It may be absent from
+    # unreachable_nodes ONLY when it is offline/empty and HP is covered.
+    # Every other offline node must be explicitly accounted for.
+    optional_alias = {"local"} if "local" in offline_names and "hp-linux" in covered else set()
+    require(offline_names - optional_alias <= set(unreachable) <= offline_names,
+            "coverage does not account for offline public nodes")
     require(set(covered + unreachable) <= names, "coverage does not match public nodes")
     require(count(nodes.get("total")) and nodes["total"] == len(safe)
             and all(count(nodes.get(k)) and nodes[k] == raw_statuses[k]

@@ -2,6 +2,7 @@
 import copy
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -103,6 +104,64 @@ class ArchiveTests(unittest.TestCase):
                                   input=json.dumps(fixture()), text=True, capture_output=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(json.loads(path.read_text())["sessions"]["open"], 55)
+
+
+    def test_coverage_requires_every_online_node_even_with_zero_sessions(self):
+        data = fixture()
+        data["nodes"]["items"][0]["open_sessions"] = 0
+        data["sessions"]["open"] -= 20
+        data["sessions"]["coverage"]["covered_nodes"].remove("dell-linux")
+        with self.assertRaises(ValueError):
+            project(data, NOW)
+
+    def test_offline_coverage_accounts_for_all_except_legacy_local_alias(self):
+        data = fixture()
+        data["sessions"]["coverage"]["unreachable_nodes"].remove("local")
+        # This is the deployed fleet shape: HP is the live canonical endpoint.
+        self.assertEqual(project(data, NOW)["sessions"]["open"], 55)
+        data["sessions"]["coverage"]["unreachable_nodes"].remove("win")
+        with self.assertRaises(ValueError):
+            project(data, NOW)
+
+    def test_publisher_preserves_previous_local_archive_until_remote_commit(self):
+        publisher = Path(__file__).with_name("publish_live_status.sh")
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            bin_dir = home / "bin"
+            bin_dir.mkdir()
+            out_dir = home / ".local" / "state" / "projectflow-live-view"
+            out_dir.mkdir(parents=True)
+            archive = out_dir / "live-status.json"
+            archive.write_text("previous archive")
+            (home / "snapshot.json").write_text(json.dumps(fixture()))
+            curl = bin_dir / "curl"
+            curl.write_text('#!/bin/sh\ncat "$HOME/snapshot.json"\n')
+            gh = bin_dir / "gh"
+            gh.write_text(
+                '#!/bin/sh\n'
+                'case " $* " in\n'
+                '  *" --method PUT "*)\n'
+                '    test "$FAKE_GH_FAIL" != 1 || exit 17\n'
+                '    printf "PUBLISHED_COMMIT=%040d\\n" 1;;\n'
+                '  *) printf "%040d\\n" 0;;\n'
+                'esac\n'
+            )
+            curl.chmod(0o700)
+            gh.chmod(0o700)
+            env = dict(os.environ, HOME=str(home),
+                       PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+            failed = subprocess.run(["bash", str(publisher)],
+                                    env=dict(env, FAKE_GH_FAIL="1"),
+                                    capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(archive.read_text(), "previous archive")
+            self.assertEqual(list(out_dir.glob(".live-status-candidate-*")), [])
+            passed = subprocess.run(["bash", str(publisher)],
+                                    env=dict(env, FAKE_GH_FAIL="0"),
+                                    capture_output=True, text=True)
+            self.assertEqual(passed.returncode, 0, passed.stderr)
+            self.assertEqual(json.loads(archive.read_text())["sessions"]["open"], 55)
+            self.assertEqual(list(out_dir.glob(".live-status-candidate-*")), [])
 
 
 if __name__ == "__main__":
