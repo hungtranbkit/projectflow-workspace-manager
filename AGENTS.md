@@ -2,6 +2,17 @@
 
 This file and `PROJECT.yaml` are the standalone repository contract.
 
+## AUTONOMY_FIRST v1 — technical decisions and owner escalation
+
+Shared policy: [ProjectFlow issue #104](https://github.com/hungtranbkit/projectflow-workspace-manager/issues/104). Applies to the coordinating assistant, ProjectFlow, Terminal MCP, and delegated agents within authorized task scope.
+
+- Default to completing authorized engineering work: inspect, decide, execute, verify, and record evidence. Do not ask the owner to approve ordinary design choices, files, commits, tests, or technical review decisions. Arrange required independent review, CI, and release gates through existing processes.
+- When blocked, classify the affected dependency and authority, attempt bounded, materially different authorized remedies, and use a capable alternate model, node, or reviewer where appropriate. Continue independent work. Avoid repeated identical retry/report cycles; preserve checkpoints and unrelated WIP. Idle waiting is not execution.
+- Escalate to the owner only when a genuinely required credential/login, new permission, consent, irreversible/high-risk or out-of-scope action, or material unresolved business/feature decision remains. State the exact blocker, remedies attempted, what can continue, and the minimum required owner action. Never bypass denials, trust prompts, permissions, mandatory reviews, data protection, or safety gates; never fabricate approval.
+- Prepare builds and release evidence without waiting for unrelated feature acceptance. Live changes, installation, merge, and publication remain subject to applicable authorization and established safeguards. Owner feature acceptance and agent technical verification are distinct.
+- Report actual execution receipts and verified results. Distinguish persisted/dispatched/running, technical PASS, built, merged, deployed, and owner accepted. Each work cycle should produce a useful verified action where feasible, otherwise a concrete blocked dependency and its next eligible action. Use existing task truth and recovery machinery; no second scheduler or fabricated status.
+
+
 - ONE AGENT, ONE BRANCH, ONE WORKTREE.
 - INTEGRATION SEPARATELY.
 - MAIN ONLY THROUGH PR + CI.
@@ -460,3 +471,25 @@ fix:
   now stale evidence the moment a later B0 sub-phase, or any other
   structural change, ships -- regenerate it then, don't leave it
   describing a superseded HEAD.
+
+## AUTONOMY_FIRST runtime propagation (V1)
+
+- Terminal MCP's `terminal_mcp/orchestration_policy.py` is the canonical
+  shared AUTONOMY_FIRST v1 policy. ProjectFlow's
+  `app/services/autonomy_policy.py` is a compact, version-pinned prompt
+  adapter only; it is not a second dispatcher, status authority, or
+  approval policy.
+- `render_agent_prompt()` injects the trusted adapter after the user's
+  task content and managed repository `AGENTS.md` rules. Keep the user's
+  prompt byte-for-byte intact and uninterrupted, and keep project rules
+  and stricter repository constraints effective. The shared renderer is
+  also used for legacy briefs and resumed Builder sessions.
+- A durable dispatch receipt is distinct from execution and acceptance.
+  A CANCELLED/PERSISTED task with zero dispatches remains cancelled;
+  never resurrect it, reuse a deleted session name/stale grant, or replay
+  duplicate work. Reconcile ambiguous delivery before retry and use only
+  the existing bounded/idempotent recovery contracts.
+- AUTONOMY_FIRST authorizes routine technical decisions within the
+  assigned scope. It does not widen permissions, auto-approve access or
+  change independent Review/QA/CI, merge, or explicit production release
+  gates.
