@@ -40,6 +40,43 @@ only that exact run's result.json, restart the service. Do not erase evidence lo
 Completed status is published once; publication failure retries next tick.
 Crash recovery cleans the exact recorded owned container before retrying.
 
+## B09 full-suite qualification (opt-in)
+
+The optional `~/.config/projectflow-local-ci/b09-full-suite.json` is a private,
+runner-owned mode-0600 allowlist under a mode-0700 directory. Each entry pins an
+open same-repository owner PR number, exact head SHA, exact base branch and base
+SHA. This narrow lane may include a draft or stacked PR only when all pinned
+identity fields still match. It does not publish or overwrite `local-ci/verify`;
+the standard main-target fast/remaining job and publisher keep their current
+contract. B09 evidence stays in the private per-run state folder.
+
+For an enabled B09 entry, the controller creates the ordinary `pf-ci-*` owned
+container with the existing 2 CPU / 4 GiB / 2048 PID limits and privileged
+nested-Docker trust boundary unchanged. The B09-only container gets a private
+tmpfs at `/run/projectflow-local-ci`; its entrypoint binds nested `dockerd` to
+`/run/projectflow-local-ci/<run-id>/docker.sock` with a 0600 socket. The runner
+inspects its exact container label and mounts, queries the live nested engine
+ID, and only then copies a private runner attestation to that per-run directory.
+No host Docker socket or host bind mount is passed to the guest. The fixed
+installed `guest.sh` installs the repository's test dependencies, then calls
+the exact checked-out `scripts/local-ci/b09-full-guest.sh` only for this
+opt-in; that helper runs preflight and `scripts/test.sh`. The controller records
+the guest exit, exact source identities, engine/run identity, JUnit/log hashes,
+and private receipt. Missing or mismatched source/ownership/evidence fails the
+B09 run closed. Existing ordinary jobs do not use this path.
+
+The checked-in B09 allowlist pins PR #107 head
+`534ad5d0051bfa32a101997a78a35519379db576` and base
+`00d4b812a0da3ffc9a0ae0b89977cc54490fee6a`. If either source moves, the runner
+does not execute the old pin; the owner must review and update that entry.
+Installation copies this config only if no operator config already exists.
+The source/controller delta is staged in PR #47 and is not active on Dell until
+normal independent review and the owner-controlled `scripts/local-ci/install.sh`
+release step. After install, inspect `systemctl --user status
+projectflow-local-ci.timer projectflow-local-ci.service` and private evidence at
+`state/runs/b09-pr-107-*/result.json`. The local-ci/verify publisher remains
+limited to the original fast/remaining run.
+
 ## Install and operate
 
 Run `scripts/local-ci/install.sh` on Dell as its normal user. It installs the
@@ -68,3 +105,12 @@ The fixture repair carried with this migration changed a controlled 226-case
 sample from 58 pass/148 fail/20 errors to 226 pass. Remaining full Docker-backed
 qualification must complete on Dell before merging this PR. Do not substitute
 those unit tests or a partial Docker-free local run for the full merge gate.
+
+B09 runner tests additionally cover private exact-source config, mismatched PR
+or owner identity, run/container labels, host mount and host-network rejection,
+private socket args, exact-source/JUnit/log receipt verification and exact-run
+cleanup. Run `python3 -m pytest -q tests/test_local_ci_controller.py` plus
+`python3 -m py_compile scripts/local-ci/controller.py tests/test_local_ci_controller.py`,
+`bash -n scripts/local-ci/guest.sh scripts/local-ci/install.sh`, and
+`sh -n scripts/local-ci/b09-dind-entrypoint.sh`. Live B09 acceptance still
+requires the approved runner release and an actual nested-daemon full-suite run.

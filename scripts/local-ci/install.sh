@@ -3,7 +3,12 @@ set -euo pipefail
 source_dir="$(cd "$(dirname "$0")" && pwd)"
 install_dir="$HOME/.local/share/projectflow-local-ci"
 mkdir -p "$install_dir" "$HOME/.config/systemd/user"
+install -d -m 700 "$HOME/.config/projectflow-local-ci"
 install -m 755 "$source_dir/controller.py" "$source_dir/guest.sh" "$install_dir/"
+install -m 755 "$source_dir/b09-dind-entrypoint.sh" "$install_dir/"
+if [[ ! -e "$HOME/.config/projectflow-local-ci/b09-full-suite.json" ]]; then
+    install -m 600 "$source_dir/b09-full-suite.json" "$HOME/.config/projectflow-local-ci/b09-full-suite.json"
+fi
 docker build -t projectflow-local-ci:1 "$source_dir"
 cat > "$HOME/.config/systemd/user/projectflow-local-ci.service" <<UNIT
 [Unit]

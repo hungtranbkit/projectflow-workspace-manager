@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "runs": [
+    {
+      "enabled": true,
+      "pr": 107,
+      "head_sha": "534ad5d0051bfa32a101997a78a35519379db576",
+      "base_ref": "agent/codex/b10-archify-exit-20261128",
+      "base_sha": "00d4b812a0da3ffc9a0ae0b89977cc54490fee6a"
+    }
+  ]
+}
