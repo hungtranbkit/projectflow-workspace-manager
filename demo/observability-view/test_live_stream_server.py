@@ -580,3 +580,37 @@ def test_authenticated_dirty_worktree_only_reaches_public_as_boolean(tmp_path):
     assert s["session"] is None  # unapproved raw session names stay private
     for forbidden in ("PRIVATE_COMMAND","PRIVATE/CUSTOMER","SECRET_DATA","PRIVATE_TOKEN"):
         assert forbidden not in json.dumps(d)
+
+
+
+def test_generic_terminal_content_counts_as_activity_not_verified_progress(tmp_path):
+    now = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+    ts = now.isoformat()
+    nodes, sessions = _dbs(tmp_path)
+    with sqlite3.connect(nodes) as db:
+        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,?,?)",
+                   ("hp-linux", "online", ts, "healthy", "EXECUTION_OK", "private", "secret"))
+    with sqlite3.connect(sessions) as db:
+        db.execute("INSERT INTO session_records("
+                   "node_id,agent_type,status,deleted_at,last_activity_at,last_seen_at,"
+                   "session_name,launch_command,last_known_state,last_checkpoint_at,"
+                   "last_commit,git_branch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                   ("hp-linux", "codex", "ACTIVE", None, ts, ts,
+                    "projectflow-observability-content-20261129", "SECRET_COMMAND", None, None, None, None))
+    class Witness:
+        def snapshot(self, rows, *, now):
+            return {("hp-linux", "projectflow-observability-content-20261129"): {
+                "state": "BUSY_UNVERIFIED", "evidence": "terminal_content_delta",
+                "observed_at": ts, "activity_at": ts,
+            }}
+    d = detailed_snapshot(nodes, sessions, now=now, monitor=Witness())
+    s = d["sessions"]["items"][0]
+    assert s["execution_state"] == "BUSY_UNVERIFIED"
+    assert s["running_verified"] is None
+    assert s["last_checkpoint_at"] is None
+    assert s["last_activity_at"] == ts
+    assert s["evidence"] == "terminal_content_delta"
+    assert d["sessions"]["proven_running"] == 0
+    assert d["sessions"]["recent_activity_signals"] == 1
+    assert d["sessions"]["recent_last_minute"] == 1
+    assert "SECRET_COMMAND" not in json.dumps(d)

@@ -126,6 +126,37 @@ def _meaningful_activity_digest(output):
     return hashlib.sha256("\n".join(events[-8:]).encode("utf-8")).digest() if events else None
 
 
+# Ordinary output changes are activity, not proof of completed engineering work.
+# Ignore the small set of known timer/composer chrome; do not whitelist output
+# languages or command names. All fingerprints remain in process memory.
+_CONTENT_CHROME = (
+    re.compile(r"^[•·✢✳✶✻✽*⠁-⣿]?\s*Working\s*\([^)]*(?:esc to interrupt|\d+[hms])[^)]*\)", re.I),
+    re.compile(r"^Waiting for background terminal\s*\(", re.I),
+    re.compile(r"^[✢✳✶✻✽·*⠁-⣿]\s+[^\n]*…\s*\(\d+[hms]\b", re.I),
+    re.compile(r"^[─✻•·\s]*(?:Worked for|Cogitated for|Brewed for)\s+\d+[hms]", re.I),
+    re.compile(r"^⚠\s*(?:weekly limit|Heads up|[0-9]+ warnings?)", re.I),
+    re.compile(r"^[←?]\s*(?:for agents|for shortcuts)", re.I),
+    re.compile(r"^[›>]\s*Ask Codex to do anything\s*$", re.I),
+    re.compile(r"^[─━═│╭╮╰╯┃\s]+$"),
+    re.compile(r"^[\s⠁-⣿]+$"),
+    re.compile(r"^(?:GPT[- ]|gpt-|Claude\b|claude\b).{0,240}\s·\s.*(?:workspace|Main \[default\])", re.I),
+)
+_ANSWER_SHORTCUT = re.compile(r"^shift\s*\+\s*←\s+to answer$", re.I)
+
+
+def _content_activity_digest(output):
+    if not isinstance(output, str) or not output.strip():
+        return None
+    lines = [line.strip() for line in _ANSI_ESCAPE.sub("", output[-16384:]).splitlines()
+             if line.strip()]
+    # An unresolved question is not an activity signal.
+    if any(_ANSWER_SHORTCUT.fullmatch(line) for line in lines[-8:]):
+        return None
+    content = [line for line in lines
+               if not any(pattern.search(line) for pattern in _CONTENT_CHROME)]
+    return hashlib.sha256("\n".join(content[-40:]).encode("utf-8", "replace")).digest() if content else None
+
+
 def _unknown_but_foreground(status):
     reason = status.get("reason")
     match = _FOREGROUND.search(reason) if isinstance(reason, str) else None
@@ -480,6 +511,8 @@ class TerminalProofMonitor:
         self.proof_at = {}
         self.last_semantic = {}
         self.semantic_proof_at = {}
+        self.last_content = {}
+        self.content_changed_at = {}
 
     def snapshot(self, rows, *, now=None):
         now = now or datetime.now(timezone.utc)
@@ -503,6 +536,8 @@ class TerminalProofMonitor:
             self.proof_at = {k: v for k, v in self.proof_at.items() if k in active}
             self.last_semantic = {k: v for k, v in self.last_semantic.items() if k in active}
             self.semantic_proof_at = {k: v for k, v in self.semantic_proof_at.items() if k in active}
+            self.last_content = {k: v for k, v in self.last_content.items() if k in active}
+            self.content_changed_at = {k: v for k, v in self.content_changed_at.items() if k in active}
             observed = {}
             def read_one(node, name):
                 value = self.reader(node, name)
@@ -536,12 +571,33 @@ class TerminalProofMonitor:
                     try:
                         value, label, screen_hash = fut.result()
                     except Exception:
+                        self.last_content.pop(history_key, None)
+                        self.content_changed_at.pop(history_key, None)
                         continue
                     if not isinstance(value, dict) or value.get("error") or value.get("exists") is False or value.get("allowed") is False:
+                        self.last_content.pop(history_key, None)
+                        self.content_changed_at.pop(history_key, None)
                         continue
                     raw = str(value.get("state") or "").upper()
                     at = now.isoformat(timespec="seconds")
                     record = None
+                    changed = None
+                    digest = (_content_activity_digest(value.get("last_output"))
+                              if raw in ("RUNNING", "UNKNOWN") and not value.get("input_required")
+                              else None)
+                    if digest is None:
+                        self.last_content.pop(history_key, None)
+                        self.content_changed_at.pop(history_key, None)
+                    else:
+                        previous = self.last_content.get(history_key)
+                        self.last_content[history_key] = (digest, now)
+                        if previous is None or not (0 <= (now - previous[1]).total_seconds() <= _RUNNING_AGE):
+                            self.content_changed_at.pop(history_key, None)
+                        elif previous[0] != digest:
+                            self.content_changed_at[history_key] = now
+                        stamp = self.content_changed_at.get(history_key)
+                        if stamp is not None and 0 <= (now - stamp).total_seconds() <= _RUNNING_AGE:
+                            changed = stamp
                     if value.get("input_required") or raw in ("WAITING_INPUT", "WAITING"):
                         record = {"state": "WAITING_INPUT", "evidence": "node_observed", "observed_at": at}
                     elif raw == "IDLE":
@@ -603,6 +659,13 @@ class TerminalProofMonitor:
                     if record is None and raw == "RUNNING" and not value.get("input_required"):
                         record = {"state": "BUSY_UNVERIFIED", "evidence": "node_observed",
                                   "observed_at": at}
+                    # Generic output changes make an otherwise unclassified
+                    # session visible under RUNNING, not under verified progress.
+                    # Explicit waiting/idle/blocked/stalled always wins.
+                    if changed is not None and (record is None or record["state"] == "BUSY_UNVERIFIED"):
+                        record = {"state": "BUSY_UNVERIFIED", "evidence": "terminal_content_delta",
+                                  "observed_at": at, "activity_at": changed.isoformat(timespec="seconds"),
+                                  "_busy_observed": raw == "RUNNING" or _agent_ui_busy(value)}
                     if record is not None and record["state"] == "RUNNING_VERIFIED":
                         record["_busy_observed"] = raw == "RUNNING" or _agent_ui_busy(value)
                     if raw in ("IDLE", "WAITING_INPUT", "WAITING", "BLOCKED") or value.get("input_required"):
@@ -655,6 +718,16 @@ class TerminalProofMonitor:
                 continue
             result = dict(value)
             busy_observed = result.pop("_busy_observed", False)
+            if result.get("evidence") == "terminal_content_delta":
+                stamp = _timestamp(result.get("activity_at"))
+                if stamp is None or not (0 <= (now - stamp).total_seconds() <= _RUNNING_AGE):
+                    result.pop("activity_at", None)
+                    if busy_observed:
+                        result["evidence"] = "node_observed"
+                    elif result.get("task_source") == "trusted_task_label":
+                        result.update(state="OPEN_UNVERIFIED", evidence="registry_only")
+                    else:
+                        continue
             if result["state"] == "RUNNING_VERIFIED":
                 checkpoint = _timestamp(result.get("checkpoint_at"))
                 if checkpoint is None or not (0 <= (now - checkpoint).total_seconds() <= _RUNNING_AGE):

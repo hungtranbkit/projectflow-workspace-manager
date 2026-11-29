@@ -94,12 +94,15 @@ def test_unknown_foreground_with_real_output_delta_is_verified():
     state["last_output"] = "one\ntwo"
     result = monitor.snapshot(row, now=now + timedelta(seconds=2))
     assert result[("hp-linux","projectflow-active-foreground")]["state"] == "RUNNING_VERIFIED"
-    # The exact same output pattern does NOT prove a foreground execution
-    # when the trusted node reports a shell prompt/unknown.
+    # Generic changes are still activity, but cannot prove progress when
+    # the trusted node reports a shell/unknown foreground.
     state["reason"] = "current command is 'bash'; activity age is old"
     state["last_output"] = "one\ntwo\nthree"
     clock[0] += 2
-    assert monitor.snapshot(row, now=now + timedelta(seconds=4)) == {}
+    result = monitor.snapshot(row, now=now + timedelta(seconds=4))[("hp-linux","projectflow-active-foreground")]
+    assert result["state"] == "BUSY_UNVERIFIED"
+    assert result["evidence"] == "terminal_content_delta"
+    assert "checkpoint_at" not in result
 
 
 def test_session_recreated_with_same_name_cannot_reuse_execution_proof():
@@ -632,3 +635,66 @@ def test_node_wrapped_codex_busy_not_confused_with_idle_composer():
     clock[0] += 2
     status["last_output"] = "• Working (1m 2s • esc to interrupt)\n? 1 question\nshift + ← to answer\n› Ask Codex to do anything"
     assert monitor.snapshot(rows, now=at+timedelta(seconds=4)) == {}
+
+
+def test_plain_content_changes_without_agent_metadata_are_running_not_progress():
+    status = {"state": "UNKNOWN", "exists": True, "allowed": True,
+              "last_output": "Đang xử lý đơn hàng 1\n• Working (1s • esc to interrupt)"}
+    clock = [0.]
+    m = TerminalProofMonitor(lambda *_: status.copy(), interval=1, clock=lambda: clock[0],
+                             task_reader=lambda *_: None)
+    row = [{"node_id": "m910", "session_name": "generic-unknown-agent", "generation": 1}]
+    key = ("m910", "generic-unknown-agent")
+    at = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+    assert m.snapshot(row, now=at) == {}
+    clock[0] += 2
+    status["last_output"] = status["last_output"].replace("1s", "3s")
+    assert m.snapshot(row, now=at+timedelta(seconds=2)) == {}
+    clock[0] += 2
+    status["last_output"] = status["last_output"].replace("hàng 1", "hàng 2")
+    info = m.snapshot(row, now=at+timedelta(seconds=4))[key]
+    assert info["state"] == "BUSY_UNVERIFIED"
+    assert info["evidence"] == "terminal_content_delta"
+    assert info["activity_at"] == (at+timedelta(seconds=4)).isoformat(timespec="seconds")
+    assert "checkpoint_at" not in info and "recent_actions" not in info
+    assert "đơn hàng" not in json.dumps(info, ensure_ascii=False)
+    clock[0] += 10
+    assert m.snapshot(row, now=at+timedelta(seconds=14))[key]["activity_at"] == info["activity_at"]
+    clock[0] += 21
+    assert m.snapshot(row, now=at+timedelta(seconds=35)) == {}
+
+
+def test_generic_activity_does_not_survive_wait_idle_or_failed_read():
+    status = {"state": "UNKNOWN", "exists": True, "allowed": True, "last_output": "alpha"}
+    clock = [0.]
+    m = TerminalProofMonitor(lambda *_: status.copy(), interval=1, clock=lambda: clock[0],
+                             task_reader=lambda *_: None)
+    row = [{"node_id": "nec1", "session_name": "generic-activity-clear", "generation": 1}]
+    key = ("nec1", "generic-activity-clear")
+    at = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+
+    def sample():
+        clock[0] += 2
+        return m.snapshot(row, now=at+timedelta(seconds=clock[0]))
+
+    assert sample() == {}
+    status["last_output"] = "beta"
+    assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    for state in ("WAITING_INPUT", "IDLE", "BLOCKED"):
+        status.update(state=state, last_output=state+" new content")
+        entry = sample()[key]
+        assert entry["state"] == state
+        assert "activity_at" not in entry
+        status.update(state="UNKNOWN", last_output=state+" first sample")
+        assert sample() == {}
+        status["last_output"] = state+" second sample"
+        assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    status["allowed"] = False
+    assert sample() == {}
+    status.update(allowed=True, last_output="after denied read")
+    assert sample() == {}
+    status["last_output"] = "next sample"
+    assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    row[0]["generation"] = 2
+    status["last_output"] = "new session content"
+    assert sample() == {}

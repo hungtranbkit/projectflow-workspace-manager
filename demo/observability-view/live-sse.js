@@ -66,7 +66,7 @@
            !projects.has(s.project)||typeof s.task_hint!=="string"||s.task_hint.length>120||
            (s.git_dirty!==undefined&&s.git_dirty!==null&&typeof s.git_dirty!=="boolean")||
            !["session_name_hint","unavailable","trusted_task_label"].includes(s.task_source)||
-           !["registry_only","verified_recent_checkpoint","node_observed","terminal_output_delta","terminal_screen_delta","agent_ui_busy"].includes(s.evidence)||
+           !["registry_only","verified_recent_checkpoint","node_observed","terminal_output_delta","terminal_screen_delta","agent_ui_busy","terminal_content_delta"].includes(s.evidence)||
            !(s.running_verified===null||(s.running_verified===true&&s.execution_state==="RUNNING_VERIFIED"))||
            (s.task_conflict!==undefined&&typeof s.task_conflict!=="boolean")||
            (s.commit_ref!==null&&!/^[a-f0-9]{7,12}$/.test(s.commit_ref))||
@@ -239,7 +239,7 @@
         const line=element("div","session-card-heading");
         line.appendChild(element("strong","",s.session||s.label));
         line.appendChild(element("span","session-state "+(s.execution_state==="RUNNING_VERIFIED"?"verified":"unverified"),
-          execNames[s.execution_state]));
+          s.evidence==="terminal_content_delta"&&s.execution_state==="BUSY_UNVERIFIED"?"RUNNING · Nội dung terminal thay đổi":execNames[s.execution_state]));
         li.appendChild(line);
         li.appendChild(element("div","session-context",s.project+" · "+s.node+" · "+agents[s.agent_type]));
         li.appendChild(element("p","session-work",s.task_source==="trusted_task_label"
@@ -260,6 +260,7 @@
         li.appendChild(element("small","session-proof",
           s.evidence==="terminal_output_delta"?"Đã quan sát nội dung terminal thay đổi khi tiến trình chạy · chưa xác minh sửa code":
           s.evidence==="terminal_screen_delta"?"Toàn màn hình terminal thay đổi khi tiến trình foreground chạy · không đồng nghĩa sửa code":
+          s.evidence==="terminal_content_delta"?"Có nội dung terminal mới trong 30 giây · chưa xác minh tiến triển code":
           s.execution_state==="STALLED"?"Tiến trình nền chờ trên 15 phút · nghi kẹt, chưa có tiến triển mới":
           s.execution_state==="BUSY_UNVERIFIED"?(s.evidence==="agent_ui_busy"?"Claude/Codex đang thực thi một lượt lệnh; chưa có output mới chứng minh task tiến triển":"Node báo RUNNING; chưa có bằng chứng tiến triển của task"):
           s.evidence==="agent_ui_busy"?"CLI foreground bận · không phải bằng chứng sửa code":
