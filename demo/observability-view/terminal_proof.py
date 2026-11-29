@@ -131,28 +131,69 @@ def _unknown_but_foreground(status):
     match = _FOREGROUND.search(reason) if isinstance(reason, str) else None
     return bool(match and match.group(1).casefold() in _ACTIVE_COMMANDS)
 
-def _agent_ui_busy(status):
-    """Trust an actual Claude/Codex in-flight UI marker, not tmux activity.
-
-    Terminal MCP classifies the current CLI's *footer* or agent adapter.
-    We additionally require the foreground command and agent type to match:
-    an old 'esc to interrupt' line in a bash scrollback is not proof.
-    A UI-busy report proves only an executing turn, never a code edit.
-    """
-    if not isinstance(status, dict) or str(status.get("state") or "").upper() != "RUNNING":
-        return False
-    if status.get("input_required") is True:
-        return False
-    agent = str(status.get("agent_type") or "").casefold()
+def _foreground_command(status):
     reason = status.get("reason")
-    if agent not in ("claude", "codex") or not isinstance(reason, str):
+    match = _FOREGROUND.search(reason) if isinstance(reason, str) else None
+    return match.group(1).casefold() if match else None
+
+
+def _status_agent_type(status):
+    agent = str(status.get("agent_type") or "").casefold()
+    if agent in ("codex", "claude", "shell"):
+        return agent
+    resource = status.get("resource")
+    nested = str(resource.get("agent") or "").casefold() if isinstance(resource, dict) else ""
+    return nested if nested in ("codex", "claude", "shell") else None
+
+
+_CODEX_COMPOSER = re.compile(r"^[›>]\s*Ask Codex to do anything\s*$", re.I)
+_CODEX_BUSY = re.compile(r"^[•·]\s*Working\s*\((?:\d+[hms]\s*)+[•·]\s*esc to interrupt\)", re.I)
+
+
+def _codex_wrapper_chrome(status):
+    if _foreground_command(status) != "node":
+        return False, False
+    output = status.get("last_output")
+    if not isinstance(output, str):
+        return False, False
+    lines = [line.strip() for line in _ANSI_ESCAPE.sub("", output[-4096:]).splitlines()
+             if line.strip()][-8:]
+    composer = any(_CODEX_COMPOSER.fullmatch(line) for line in lines)
+    waiting = any(re.fullmatch(r"shift\s*\+\s*←\s+to answer", line, re.I) for line in lines)
+    busy = composer and not waiting and any(_CODEX_BUSY.match(line) for line in lines)
+    return composer, busy
+
+
+def _agent_process(status):
+    return (_status_agent_type(status) in ("codex", "claude")
+            or _foreground_command(status) in ("codex", "claude")
+            or _codex_wrapper_chrome(status)[0])
+
+
+def _agent_ui_busy(status):
+    """Observe CLI activity without claiming that a turn made progress.
+
+    Older status replies may place agent identity in resource.agent or omit
+    it. An authenticated direct Claude/Codex foreground and exact classifier
+    reason are sufficient when identity is absent, but not when it conflicts.
+    A Node-wrapped Codex needs both current composer and timed busy chrome.
+    """
+    if not isinstance(status, dict) or status.get("input_required"):
         return False
-    command = _FOREGROUND.search(reason)
-    if not command or command.group(1).casefold() != agent:
+    raw = str(status.get("state") or "").upper()
+    if raw not in ("RUNNING", "UNKNOWN"):
+        return False
+    if _codex_wrapper_chrome(status)[1]:
+        return True
+    if raw != "RUNNING":
+        return False
+    agent = _status_agent_type(status)
+    command = _foreground_command(status)
+    reason = status.get("reason")
+    if command not in ("claude", "codex") or agent not in (None, command) or not isinstance(reason, str):
         return False
     return (reason.startswith("agent CLI busy footer matched ")
-            or reason.startswith(agent + " adapter reports a turn in flight"))
-
+            or reason.startswith(command + " adapter reports a turn in flight"))
 
 # Fixed, reviewed public labels. Never publish arbitrary user-supplied titles.
 _PUBLIC_TASKS = (
@@ -469,7 +510,7 @@ class TerminalProofMonitor:
                     return value, None, None
                 raw = str(value.get("state") or "").upper()
                 screen_hash = None
-                if (raw == "RUNNING" or (raw == "UNKNOWN" and _unknown_but_foreground(value))) and not _agent_ui_busy(value):
+                if (raw == "RUNNING" or (raw == "UNKNOWN" and _unknown_but_foreground(value))) and not _agent_process(value) and not _agent_ui_busy(value):
                     screen = getattr(self.reader, "screen_digest", None)
                     if callable(screen):
                         try:
@@ -535,7 +576,7 @@ class TerminalProofMonitor:
                                 else:
                                     record = {"state": "BUSY_UNVERIFIED", "evidence": "agent_ui_busy",
                                               "observed_at": at}
-                        else:
+                        elif not _agent_process(value):
                             if isinstance(screen_hash, bytes) and len(screen_hash) == 32:
                                 kind, digest = "terminal_screen_delta", screen_hash
                             elif isinstance(output, str) and output:
@@ -557,6 +598,13 @@ class TerminalProofMonitor:
                                     record = {"state": "RUNNING_VERIFIED", "evidence": kind,
                                               "observed_at": at,
                                               "checkpoint_at": proof[0].isoformat(timespec="seconds")}
+                    # Preserve every authenticated RUNNING observation even when
+                    # metadata/output is incomplete. This is not progress proof.
+                    if record is None and raw == "RUNNING" and not value.get("input_required"):
+                        record = {"state": "BUSY_UNVERIFIED", "evidence": "node_observed",
+                                  "observed_at": at}
+                    if record is not None and record["state"] == "RUNNING_VERIFIED":
+                        record["_busy_observed"] = raw == "RUNNING" or _agent_ui_busy(value)
                     if raw in ("IDLE", "WAITING_INPUT", "WAITING", "BLOCKED") or value.get("input_required"):
                         # An ended turn invalidates proof before the same session's next run.
                         self.last_hash.pop(history_key, None)
@@ -587,8 +635,10 @@ class TerminalProofMonitor:
                             record["recent_actions"] = safe_recent_activity(value.get("last_output"))
                         # Node status is trusted for agent type, but never publish a
                         # guessed process name or arbitrary executable as an agent.
-                        source_type = value.get("agent_type") or (value.get("resource") or {}).get("agent")
-                        agent_type = str(source_type or "").casefold()
+                        agent_type = _status_agent_type(value)
+                        if agent_type is None:
+                            command = _foreground_command(value)
+                            agent_type = ("codex" if _codex_wrapper_chrome(value)[0] else command)
                         if agent_type in ("claude", "codex", "shell"):
                             record["agent_type"] = agent_type
                         # Task metadata cannot substitute for execution evidence.
@@ -604,9 +654,14 @@ class TerminalProofMonitor:
             if age < 0 or age > _SOURCE_TTL:
                 continue
             result = dict(value)
+            busy_observed = result.pop("_busy_observed", False)
             if result["state"] == "RUNNING_VERIFIED":
                 checkpoint = _timestamp(result.get("checkpoint_at"))
                 if checkpoint is None or not (0 <= (now - checkpoint).total_seconds() <= _RUNNING_AGE):
-                    continue
+                    if not busy_observed:
+                        continue
+                    result.update(state="BUSY_UNVERIFIED", evidence="node_observed")
+                    result.pop("checkpoint_at", None)
+                    result.pop("recent_actions", None)
             valid[key] = result
         return valid

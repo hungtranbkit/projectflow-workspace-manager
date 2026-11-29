@@ -8,8 +8,8 @@ mkdir -p "$out_dir"
 chmod 700 "$out_dir"
 
 # Fail closed: no fresh archive commit when LIVE is stale, incomplete or unavailable.
-curl --fail --silent --show-error --proto "=https" --connect-timeout 5 --max-time 25 --max-filesize 1048576 \
-  "https://terminal-bootstrap.mesflow.net/projectflow-live/snapshot" | \
+curl --fail --silent --show-error --proto "=http" --noproxy "*" --connect-timeout 5 --max-time 25 --max-filesize 1048576 \
+  "http://127.0.0.1:18772/projectflow-live/snapshot" | \
   python3 "$src/archive_live_snapshot.py" --output "$out_dir/live-status.json"
 
 # Only the validated aggregate projection is sent; no per-session details.
