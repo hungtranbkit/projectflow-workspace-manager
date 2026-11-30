@@ -20,10 +20,13 @@
   and owner-authorized rollout before an actual canary or #107 full suite can
   run. Preserve the existing B09 PR/head/base pin and do not call mocked
   receipt tests live qualification.
-- Draft dependent PR #113 is stacked on PR #47; see PR body for the current
-  exact head/tree and JUnit checksum. The controller suite currently records
-  22 passed, exit 0. Python compile, shell syntax and `git diff --check` also
-  exited 0.
+- Draft dependent PR #113 is stacked on PR #47. Current branch commit
+  `fb57d67696f4b891c1b27975b8534a981da96e41`, tree
+  `294803a2d1ec3ca27b819d40fbc1e7199b00f527`. The controller suite records
+  22 passed, 0 failed/errors/skipped, exit 0; JUnit SHA-256
+  `6ac62737b2067fdd9d93e5942cb52ee92fffbda3eabcd4cfd144d4a1381d2607`.
+  Python compile, shell syntax and `git diff --check` also exited 0. Mock
+  tests only; live cgroup and B09 full-suite gates remain open.
   Python compile, shell syntax and `git diff --check` also exited 0. PR #47
   still has 138-test `local-ci/verify` success but no formal reviews. Next:
   obtain independent review/owner-controlled PR #47 release, then execute the
