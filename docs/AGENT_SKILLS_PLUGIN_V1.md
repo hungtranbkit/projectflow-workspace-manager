@@ -3,7 +3,7 @@
 This is the first, isolated foundation of ProjectFlow's agent capability layer.
 It preserves the existing archify skill, Terminal MCP, task lifecycle and
 review/CI gates. It does not install anything globally, grant permissions,
-modify the dispatcher or report a skill as running.
+grant new runtime capabilities or report a skill as running. The optional Builder prompt adapter is disabled by default.
 
 ## Inventory
 
@@ -18,8 +18,7 @@ modify the dispatcher or report a skill as running.
 Canonical sources: .agents/skills/<id>/SKILL.md. Claude aliases use the same
 repository convention as archify (.claude/skills symlinks). The JSON catalog
 lists version, routing hints, time budget, capability hints and expected
-evidence. These are descriptive, **not** runtime grants, automatic routing or
-enforced deadlines. Authorization remains with existing platform controls.
+evidence. These are descriptive, **not** runtime grants or enforced deadlines. The pilot routing adapter has its own narrower fixed allowlist. Authorization remains with existing platform controls.
 
 ## Validate and package
 
@@ -37,6 +36,28 @@ local plugin/marketplace workflow; verify actual CLI version and commands before
 installation. See https://developers.openai.com/plugins/build/plugins and
 https://developers.openai.com/plugins/concepts/skills.
 
+## Builder prompt pilot (off by default)
+
+Set `PROJECTFLOW_BUILDER_SKILLS=1` only in an isolated ProjectFlow service
+environment. The existing canonical Builder prompt composer adds advisory
+guidance for two skills (fix-blocker or esp32-acceptance) for Codex and Claude.
+Selection uses bounded normalized task-title keywords in English/Vietnamese,
+with hardware taking precedence. It loads only version 1.0.0 from the trusted
+ProjectFlow checkout, not a managed project or task-supplied path. Unsupported
+providers, unknown titles, invalid sources and disabled flag add nothing.
+Legacy brief rendering stays unchanged. No automatic merge, deploy, session
+deletion, flashing or RAG write is introduced.
+
+The existing prompt preview and delivery audit snapshot show selected ID,
+version, source SHA-256 and reason. Delivered prompt digest can be correlated
+to the actual session. Selection/delivery are NOT proof of native CLI skill
+discovery, invocation or successful execution. No new session state is inferred.
+
+    python -m pytest tests/test_agent_skill_routing.py tests/test_prompt_delivery.py
+
+Rollback: unset the flag (or set it to 0) and restart the service if needed.
+Already delivered prompts remain immutable audit evidence. No DB migration.
+
 ## Native canary
 
 1. In an isolated checkout/session, inspect the installed Codex version and
@@ -48,13 +69,11 @@ https://developers.openai.com/plugins/concepts/skills.
    customer data. Confirm existing authorization gates still apply.
 3. Record selection, evidence and actual result; do not count file presence
    or packaging tests as a runtime canary. Verify disabled/rollback behavior.
-4. Only after review and successful canary consider dispatcher integration:
-   explicit opt-in, approved catalog version, task metadata, deterministic
-   selection reasons, evidence receipts and truthful dashboard display. Do
-   not duplicate TaskDecisionService or write derived lifecycle statuses.
+4. Only after review and successful canary consider enabling the pilot beyond
+   the isolated service and expanding to other dispatch paths. Preserve the
+   existing TaskDecisionService; never write derived lifecycle statuses.
 
 Rollback: do not install the generated package; disable/uninstall any installed
 copy through supported client controls, or revert the PR through normal review.
 No service configuration, database migration or production change is required
-for this foundation. Full dispatcher integration, live RAG writes and fleet
-canary remain separate acceptance work.
+for this foundation. Fleet/Terminal MCP harness integration, dedicated dashboard status, live RAG writes and real CLI canary remain separate acceptance work.
