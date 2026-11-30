@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-11-30T04:30:00+00:00",
+  "observed_at": "2026-11-30T04:35:03+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
@@ -38,7 +38,7 @@
         "label": "m910",
         "status": "online",
         "open_sessions": 10,
-        "recent_activity_signals": 1
+        "recent_activity_signals": 0
       },
       {
         "label": "mac17-macbook-pro",
@@ -50,7 +50,7 @@
         "label": "macbook",
         "status": "online",
         "open_sessions": 17,
-        "recent_activity_signals": 1
+        "recent_activity_signals": 0
       },
       {
         "label": "nec1",
@@ -68,7 +68,7 @@
   },
   "sessions": {
     "open": 52,
-    "recent_activity_signals": 3,
+    "recent_activity_signals": 1,
     "running_verified": null
   },
   "acceptance": {
