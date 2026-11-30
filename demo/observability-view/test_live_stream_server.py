@@ -614,3 +614,55 @@ def test_generic_terminal_content_counts_as_activity_not_verified_progress(tmp_p
     assert d["sessions"]["recent_activity_signals"] == 1
     assert d["sessions"]["recent_last_minute"] == 1
     assert "SECRET_COMMAND" not in json.dumps(d)
+
+
+def test_m910_esp32_hardware_ota_running_is_visible_in_correct_project(tmp_path):
+    """Live incident: Node-wrapped Codex was busy but misgrouped by its prefix."""
+    from terminal_proof import TerminalProofMonitor
+    now = datetime(2026, 11, 30, 4, 25, tzinfo=timezone.utc)
+    nodes, sessions = _dbs(tmp_path)
+    name = "m910-codex-esp32-ota-hw-acceptance-20261117"
+    with sqlite3.connect(nodes) as db:
+        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,?,?)",
+                   ("m910", "online", now.isoformat(), "healthy",
+                    "EXECUTION_OK", "private-host", "private-token"))
+    class Reader:
+        def list_sessions(self):
+            return {"covered_nodes": ["m910"], "unreachable_nodes": [],
+                    "sessions": [{"node_id": "m910", "session_name": name,
+                                  "instance_hint": "123"}]}
+        def __call__(self, node, session):
+            assert (node, session) == ("m910", name)
+            return {"state": "RUNNING", "allowed": True, "exists": True,
+                    "input_required": False,
+                    "reason": "agent CLI busy footer matched 'esc to interrupt' at bottom offset 4; current command is 'node'",
+                    "last_output": "Private command output\n• Working (1m 47s • esc to interrupt)\n› Ask Codex to do anything\nGPT-6 default · workspace"}
+    monitor = TerminalProofMonitor(Reader(), task_reader=lambda *_: None)
+    d = detailed_snapshot(nodes, sessions, now=now, monitor=monitor)
+    assert d["sessions"]["open"] == 1
+    assert d["sessions"]["displayed_count"] == 1
+    s = d["sessions"]["items"][0]
+    assert s["node"] == "m910"
+    assert s["project"] == "ESP32 Kiosk / OTA"
+    assert s["task_hint"] == "Nghiệm thu OTA ESP32 trên phần cứng"
+    assert s["task_source"] == "session_name_hint"
+    assert s["execution_state"] == "BUSY_UNVERIFIED"
+    assert s["agent_type"] == "codex"
+    assert s["running_verified"] is None
+    assert d["sessions"]["proven_running"] == 0
+    assert s["session"] is None
+    public = json.dumps(d)
+    assert name not in public
+    assert "Private command output" not in public
+
+
+def test_esp32_m910_wrapped_agent_prefixes_and_specific_hint():
+    from public_session_detail import classify_public_session
+    for prefix in ("m910-codex-esp32-", "m910-claude-esp32-",
+                   "m910-codex-esp-", "m910-claude-esp-", "esp32-"):
+        item = classify_public_session(prefix + "ota-hw-acceptance-qa")
+        assert item["project"] == "ESP32 Kiosk / OTA"
+        assert item["task_hint"] == "Nghiệm thu OTA ESP32 trên phần cứng"
+    private = classify_public_session("m910-codex-esp32-ota-private-token")
+    assert private["session"] is None
+    assert classify_public_session("unrelated-m910-codex-esp32-ota")["project"] == "Chưa phân loại"
