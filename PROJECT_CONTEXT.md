@@ -1,3 +1,11 @@
+## PR47 current-main synchronization — 2026-12-01 (candidate; no merge to main)
+
+- Reconciled remote ProjectFlow refs: `main`=`eaf1c4cafe9ba35b9f15fe4c257025b3238387ab`; PR47=`4e0c9f39507f6b86052ddc1153b61fa6610f775d`; stacked PR113=`064f888a4838e2285a5b290e20470565309da6e2`. PR47's existing branch had no other registered local worktree.
+- In the existing PR47 branch/worktree, merged current main normally (no force) as `c0be7afe0e63d2a0e602870629fbee4b5d8fefe3`; first parent is PR47 `4e0c9f3`, second parent is main `eaf1c4c`. The merge had no conflict and only brought in the ten main-side observability demo files. PR47 branch update is a source-candidate sync only; main is unchanged.
+- Verification on merged candidate: mock-only `tests/test_local_ci_controller.py` — 16 passed, exit 0 with `--noconftest` and a PATH containing no Docker; `scripts/preflight.sh` — PASS, exit 0; `py_compile`, shell syntax checks and `git diff --check` — exit 0. An initial direct pytest invocation was blocked at collection because system Python lacks FastAPI; rerunning the pure mocked test file with `--noconftest` succeeded.
+- Did not run `scripts/test.sh`, Docker tests, B06 nested-cgroup canary, service/installer, or shared daemon operations. The PR47 safety document requires real isolated Docker qualification before merging to main. PR113 is still stacked and lacks independent review/official checks; it has not been merged. No approval or full-suite PASS is claimed.
+- Next: push this normal merge commit to PR47, verify fresh `local-ci/verify` for its exact head/base, obtain independent technical review and approved isolated-runner canary/full B09 receipt. Merge to main only after all documented gates pass. PR110 remains Mac-owner-owned and untouched; its current-main checkpoint awaits the existing owner's review/handoff.
+
 # ProjectFlow Workspace Manager — project handoff
 
 This checkout is the runner-source branch `agent/codex/local-ci-20261116`, PR
