@@ -65,6 +65,20 @@ the guest exit, exact source identities, engine/run identity, JUnit/log hashes,
 and private receipt. Missing or mismatched source/ownership/evidence fails the
 B09 run closed. Existing ordinary jobs do not use this path.
 
+Before launching the full guest, the controller pulls the canary image through
+the private per-run daemon, resolves it to an immutable image ID, and runs one
+resource-limited probe in a `network=none` container. The probe records cgroup
+v2 CPU/memory/PID controller values, effective capabilities, `NoNewPrivs`, and
+network interfaces. It has a 0.5 CPU, 128 MiB, and 32 PID limit, drops all
+capabilities, runs read-only as an unprivileged UID, and uses a private tmpfs.
+The controller writes separate canary JSON, log, and JUnit evidence, preserving
+the Docker exit (including 125), classifying timeout as 124, and recording pull,
+image-ID, or launch errors as failed receipts. It inspects only the exact canary name and
+removes an exact container ID only after validating both canary and parent-run
+labels; unknown ownership or cleanup state fails the B09 run closed. The full
+suite does not start if this qualification fails. This preflight does not
+change the installed runner or the ordinary CI publisher.
+
 The checked-in B09 allowlist pins PR #107 head
 `534ad5d0051bfa32a101997a78a35519379db576` and base
 `00d4b812a0da3ffc9a0ae0b89977cc54490fee6a`. If either source moves, the runner

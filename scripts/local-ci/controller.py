@@ -245,6 +245,178 @@ def b09_container_args(name, image_id):
     ]
 
 
+B09_CANARY_IMAGE = 'python:3.12-slim'
+B09_CANARY_SCRIPT = r'''import json, os
+def read(name):
+    with open('/sys/fs/cgroup/' + name, encoding='ascii') as stream:
+        return stream.read().strip()
+controllers = read('cgroup.controllers').split()
+cpu_max = read('cpu.max')
+cpu_quota, cpu_period = cpu_max.split()
+memory_max = int(read('memory.max'))
+pids_max = int(read('pids.max'))
+status = {}
+with open('/proc/self/status', encoding='ascii') as stream:
+    for line in stream:
+        if line.startswith(('CapEff:', 'NoNewPrivs:')):
+            key, value = line.split(':', 1)
+            status[key] = value.strip()
+interfaces = sorted(os.listdir('/sys/class/net'))
+print(json.dumps({'cgroup_version': 2, 'controllers': controllers, 'cpu_max': cpu_max,
+                  'memory_max': memory_max, 'pids_max': pids_max,
+                  'cap_eff': status.get('CapEff'),
+                  'no_new_privs': int(status.get('NoNewPrivs', '0')),
+                  'interfaces': interfaces}, sort_keys=True))
+assert {'cpu', 'memory', 'pids'} <= set(controllers)
+assert cpu_quota != 'max' and int(cpu_quota) / int(cpu_period) <= 0.5
+assert memory_max <= 128 * 1024 * 1024 and pids_max <= 32
+assert int(status.get('CapEff', '0'), 16) == 0 and status.get('NoNewPrivs') == '1'
+assert interfaces == ['lo']
+'''
+
+
+def b09_cgroup_canary_args(run_id, endpoint, image_id=B09_CANARY_IMAGE):
+    if not B09_RUN_RE.fullmatch(run_id):
+        raise ValueError('invalid B09 cgroup canary run identity')
+    if endpoint != f'unix://{B09_SOCKET_ROOT}/{run_id}/docker.sock':
+        raise ValueError('B09 cgroup canary requires the exact per-run Unix socket')
+    canary_name = 'pf-ci-canary-' + run_id.removeprefix('pf-ci-')
+    return [
+        'docker', 'exec', run_id, 'docker', '--host', endpoint, 'run', '--rm',
+        '--name', canary_name,
+        '--label', 'projectflow.local-ci.canary=owned',
+        '--label', f'projectflow.local-ci.parent-run={run_id}',
+        '--network', 'none', '--cpus', '0.5', '--memory', '128m', '--pids-limit', '32',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only',
+        '--user', '65534:65534', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=1m',
+        image_id, 'python', '-c', B09_CANARY_SCRIPT,
+    ]
+
+
+def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner=None):
+    """Exercise real nested cgroup-v2 limits before the pinned full guest.
+
+    All Docker calls enter the exact attested outer runner container and use its
+    private nested-daemon socket. Cleanup inspects and removes only this canary's
+    exact ID after validating its parent-run labels.
+    """
+    # Validate ownership and endpoint before issuing even an image-pull command.
+    base_args = b09_cgroup_canary_args(run_id, endpoint)
+    canary_name = base_args[base_args.index('--name') + 1]
+    command_runner = command_runner or command
+    image_id = None
+    stdout = stderr = ''
+    exit_code = 0
+    try:
+        command_runner(['docker', 'exec', run_id, 'docker', '--host', endpoint,
+                        'pull', B09_CANARY_IMAGE], timeout=180)
+        image_result = command_runner(
+            ['docker', 'exec', run_id, 'docker', '--host', endpoint,
+             'image', 'inspect', B09_CANARY_IMAGE, '--format', '{{.Id}}'], timeout=10)
+        image_id = image_result.stdout.strip()
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', image_id):
+            raise RuntimeError('B09 canary image identity is not a content-addressed digest')
+        args = b09_cgroup_canary_args(run_id, endpoint, image_id)
+        completed = command_runner(args, check=False, timeout=60)
+        exit_code = int(completed.returncode)
+        stdout = completed.stdout or ''
+        stderr = completed.stderr or ''
+    except subprocess.TimeoutExpired as exc:
+        exit_code = 124
+        stdout = (exc.stdout or b'').decode(errors='replace') if isinstance(exc.stdout, bytes) else (exc.stdout or '')
+        stderr = (exc.stderr or b'').decode(errors='replace') if isinstance(exc.stderr, bytes) else (exc.stderr or '')
+        stderr += '\ncanary command exceeded 60 seconds'
+    except subprocess.CalledProcessError as exc:
+        exit_code = int(exc.returncode)
+        stdout = exc.stdout or ''
+        stderr = exc.stderr or ''
+        stderr += '\ncanary preparation or launch command failed'
+    except Exception as exc:  # fail closed, retain error class without arbitrary runner output
+        exit_code = 1
+        stderr = f'canary runner error: {type(exc).__name__}'
+
+    cleanup = 'unknown'
+    inspect_args = ['docker', 'exec', run_id, 'docker', '--host', endpoint,
+                    'inspect', canary_name]
+    inspected = command_runner(inspect_args, check=False, timeout=10)
+    if inspected.returncode == 0:
+        try:
+            objects = json.loads(inspected.stdout)
+            item = objects[0] if isinstance(objects, list) and len(objects) == 1 else {}
+            labels = (item.get('Config', {}).get('Labels') or {})
+            if (item.get('Name', '').lstrip('/') != canary_name
+                    or not re.fullmatch(r'[0-9a-f]{64}', item.get('Id', ''))
+                    or labels.get('projectflow.local-ci.canary') != 'owned'
+                    or labels.get('projectflow.local-ci.parent-run') != run_id):
+                cleanup = 'ownership_mismatch'
+            else:
+                removed = command_runner(
+                    ['docker', 'exec', run_id, 'docker', '--host', endpoint, 'rm', '-f', item['Id']],
+                    check=False, timeout=10)
+                cleanup = 'removed_exact_owned_id' if removed.returncode == 0 else 'remove_failed'
+        except (ValueError, IndexError, TypeError, KeyError):
+            cleanup = 'inspection_unparseable'
+    elif 'no such object' in (inspected.stderr or '').lower():
+        cleanup = 'verified_absent'
+    if cleanup in ('verified_absent', 'removed_exact_owned_id'):
+        engine = command_runner(['docker', 'exec', run_id, 'docker', '--host', endpoint,
+                                 'info', '--format', '{{.ID}}'], check=False, timeout=10)
+        if engine.returncode != 0 or engine.stdout.strip() != engine_id:
+            cleanup = 'engine_identity_unverified'
+        elif cleanup == 'removed_exact_owned_id':
+            remaining = command_runner(inspect_args, check=False, timeout=10)
+            if not (remaining.returncode != 0 and 'no such object' in (remaining.stderr or '').lower()):
+                cleanup = 'cleanup_unverified'
+    valid = False
+    payload = {}
+    if exit_code == 0:
+        try:
+            payload = json.loads(stdout)
+            cpu, period = payload['cpu_max'].split()
+            valid = (
+                payload.get('cgroup_version') == 2
+                and {'cpu', 'memory', 'pids'} <= set(payload.get('controllers', []))
+                and cpu != 'max' and int(cpu) / int(period) <= 0.5
+                and 0 < int(payload['memory_max']) <= 128 * 1024 * 1024
+                and 0 < int(payload['pids_max']) <= 32
+                and int(payload['cap_eff'], 16) == 0
+                and payload.get('no_new_privs') == 1
+                and payload.get('interfaces') == ['lo']
+            )
+        except (ValueError, TypeError, KeyError, ZeroDivisionError):
+            valid = False
+        if not valid:
+            exit_code = 1
+            stderr += '\ncanary did not prove the expected cgroup-v2 limits and isolation'
+    status_value = 'passed' if exit_code == 0 and cleanup in ('verified_absent', 'removed_exact_owned_id') else 'failed'
+    if cleanup not in ('verified_absent', 'removed_exact_owned_id'):
+        exit_code = exit_code or 1
+    log_path = Path(folder) / 'b09-cgroup-canary.log'
+    log_path.write_text('stdout:\n' + stdout + '\nstderr:\n' + stderr + '\n', encoding='utf-8')
+    junit_path = Path(folder) / 'b09-cgroup-canary.xml'
+    suite = ET.Element('testsuite', tests='1', failures='0' if status_value == 'passed' else '1', errors='0', skipped='0')
+    case = ET.SubElement(suite, 'testcase', classname='local_ci.cgroup_canary', name='resource_limited_nested_docker')
+    if status_value != 'passed':
+        failure = ET.SubElement(case, 'failure', message=f'cgroup canary exit {exit_code}; cleanup={cleanup}')
+        failure.text = stderr[-4000:]
+    ET.ElementTree(suite).write(junit_path, encoding='utf-8', xml_declaration=True)
+    receipt = {
+        'schema_version': 1, 'status': status_value, 'run_id': run_id,
+        'docker_endpoint': endpoint, 'engine_id': engine_id, 'container': canary_name,
+        'image_id': image_id,
+        'exit_code': exit_code, 'cleanup': cleanup,
+        'limits': {'network': 'none', 'cpus': '0.5', 'memory': '128m', 'pids': 32,
+                   'cap_drop': 'ALL', 'no_new_privileges': True, 'read_only': True},
+        'observed': payload if valid else None,
+        'stdout_sha256': hashlib.sha256(stdout.encode()).hexdigest(),
+        'stderr_sha256': hashlib.sha256(stderr.encode()).hexdigest(),
+        'log_sha256': hashlib.sha256(log_path.read_bytes()).hexdigest(),
+        'junit_sha256': hashlib.sha256(junit_path.read_bytes()).hexdigest(),
+    }
+    atomic_json(Path(folder) / 'b09-cgroup-canary.json', receipt)
+    return receipt
+
+
 def status(head, state, description):
     return api(f'repos/{REPO}/statuses/{head}', {
         'state': state, 'context': CONTEXT, 'description': description[:140]})
@@ -369,6 +541,21 @@ def run_pr(pr, state, b09_config=None):
             command(['docker', 'cp', str(ROOT / 'guest.sh'), name + ':/work/guest.sh'])
             if b09_mode:
                 private_attestation, docker_bin = _prepare_b09_attestation(pr, result, folder, endpoint)
+                if not current_check():
+                    raise RuntimeError('SUPERSEDED before cgroup canary')
+                canary_receipt = run_b09_cgroup_canary(
+                    name, endpoint, result['docker_engine_id'], folder)
+                result['cgroup_canary'] = {
+                    key: canary_receipt[key] for key in (
+                        'status', 'run_id', 'engine_id', 'exit_code', 'cleanup',
+                        'log_sha256', 'junit_sha256')
+                }
+                if canary_receipt['status'] != 'passed':
+                    raise RuntimeError(
+                        f"resource-limited cgroup canary failed with exit {canary_receipt['exit_code']} "
+                        f"and cleanup {canary_receipt['cleanup']}")
+                if not current_check():
+                    raise RuntimeError('SUPERSEDED after cgroup canary')
                 guest_env = [
                     'PROJECTFLOW_LOCAL_CI_B09_FULL=1',
                     f'PROJECTFLOW_LOCAL_CI_RUN_ID={name}',
@@ -422,6 +609,7 @@ def run_pr(pr, state, b09_config=None):
                     'junit_sha256': receipt['junit_sha256'],
                     'receipt_sha256': hashlib.sha256(receipt_path.read_bytes()).hexdigest(),
                     'receipt_path': str(receipt_path),
+                    'cgroup_canary_junit_sha256': result['cgroup_canary']['junit_sha256'],
                 }
                 result['b09_receipt'] = receipt
                 description = f'B09 full-suite PASS ({receipt["junit"]["tests"]} tests); {head[:12]}'

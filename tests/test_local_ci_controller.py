@@ -3,6 +3,7 @@ import importlib.util
 import hashlib
 import json
 import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 import pytest
@@ -215,6 +216,142 @@ def test_b09_cleanup_removes_only_exact_owned_run_container(monkeypatch):
     assert removed == []
 
 
+def test_b09_cgroup_canary_uses_resource_limits_and_private_run_socket():
+    run_id = 'pf-ci-'+'a'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+
+    args = ci.b09_cgroup_canary_args(run_id, endpoint)
+
+    assert args[:5] == ['docker', 'exec', run_id, 'docker', '--host']
+    assert endpoint in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[args.index('--cpus') + 1] == '0.5'
+    assert args[args.index('--memory') + 1] == '128m'
+    assert args[args.index('--pids-limit') + 1] == '32'
+    assert args[args.index('--cap-drop') + 1] == 'ALL'
+    assert args[args.index('--security-opt') + 1] == 'no-new-privileges'
+    assert '--read-only' in args and '--rm' in args
+    assert '/var/run/docker.sock' not in args
+
+
+def test_b09_cgroup_canary_rejects_unowned_endpoint_before_docker(tmp_path):
+    run_id = 'pf-ci-'+'a'*16
+    calls = []
+    with pytest.raises(ValueError, match='exact per-run Unix socket'):
+        ci.run_b09_cgroup_canary(run_id, 'unix:///tmp/shared/docker.sock',
+                                 'nested-engine', tmp_path,
+                                 command_runner=lambda args, **kwargs: calls.append(args))
+    assert calls == []
+
+
+def test_b09_cgroup_canary_records_exit_junit_and_exact_cleanup(tmp_path):
+    run_id = 'pf-ci-'+'a'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    calls = []
+    payload = json.dumps({'cgroup_version': 2, 'controllers': ['cpu', 'memory', 'pids'],
+                          'cpu_max': '50000 100000', 'memory_max': 134217728,
+                          'pids_max': 32, 'cap_eff': '0000000000000000',
+                          'no_new_privs': 1, 'interfaces': ['lo']})
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + 'a'*64 + '\n', stderr='')
+        if 'run' in args:
+            return SimpleNamespace(returncode=0, stdout=payload, stderr='')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
+        if 'info' in args:
+            return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'nested-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['exit_code'] == 0 and receipt['cleanup'] == 'verified_absent'
+    assert receipt['engine_id'] == 'nested-engine'
+    assert receipt['image_id'] == 'sha256:' + 'a'*64
+    assert json.loads((tmp_path / 'b09-cgroup-canary.json').read_text())['status'] == 'passed'
+    assert '<testsuite' in (tmp_path / 'b09-cgroup-canary.xml').read_text()
+    assert any('run' in args and '--network' in args for args in calls)
+    assert not any('rm' in args for args in calls)
+
+
+def test_b09_cgroup_canary_preserves_exit_125_and_verified_cleanup(tmp_path):
+    run_id = 'pf-ci-'+'b'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    calls = []
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + 'b'*64 + '\n', stderr='')
+        if 'run' in args:
+            return SimpleNamespace(returncode=125, stdout='', stderr='cgroup v2 invalid state')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
+        if 'info' in args:
+            return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'nested-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['exit_code'] == 125 and receipt['cleanup'] == 'verified_absent'
+    assert receipt['status'] == 'failed'
+    assert 'cgroup v2 invalid state' in (tmp_path / 'b09-cgroup-canary.log').read_text()
+    assert not any('rm' in args for args in calls)
+    assert '<failure' in (tmp_path / 'b09-cgroup-canary.xml').read_text()
+
+
+def test_b09_cgroup_canary_classifies_timeout_and_records_junit(tmp_path):
+    run_id = 'pf-ci-'+'e'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    def command_runner(args, **kwargs):
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + 'e'*64 + '\n', stderr='')
+        if 'run' in args:
+            raise subprocess.TimeoutExpired(args, 60, stderr='probe hung')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
+        if 'info' in args:
+            return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'nested-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['exit_code'] == 124 and receipt['status'] == 'failed'
+    assert receipt['cleanup'] == 'verified_absent'
+    assert 'exceeded 60 seconds' in (tmp_path / 'b09-cgroup-canary.log').read_text()
+    assert '<failure' in (tmp_path / 'b09-cgroup-canary.xml').read_text()
+
+
+def test_b09_cgroup_canary_never_removes_resource_with_mismatched_owner_labels(tmp_path):
+    run_id = 'pf-ci-'+'c'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    calls = []
+    foreign = {'Id': '1'*64, 'Name': '/foreign-canary',
+               'Config': {'Labels': {'projectflow.local-ci.canary': 'owned',
+                                     'projectflow.local-ci.parent-run': 'pf-ci-'+'d'*16}}}
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + 'c'*64 + '\n', stderr='')
+        if 'run' in args:
+            return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout=json.dumps([foreign]), stderr='')
+        return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'nested-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['status'] == 'failed' and receipt['cleanup'] == 'ownership_mismatch'
+    assert not any('rm' in args for args in calls)
+
+
 def test_b09_receipt_must_match_exact_source_exits_and_junit(tmp_path):
     junit = tmp_path / 'full-suite.xml'
     junit.write_text('<testsuite tests="2"><testcase/><testcase/></testsuite>')
@@ -291,6 +428,20 @@ def test_b09_controller_runs_full_guest_with_real_identity_contract_and_no_statu
         if args[:2] == ['docker', 'inspect']:
             return SimpleNamespace(returncode=0, stdout=json.dumps([_b09_inspection(run_id_box['name'])]))
         if args[:2] == ['docker', 'exec']:
+            if 'pull' in args:
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            if 'image' in args and 'inspect' in args:
+                return SimpleNamespace(returncode=0, stdout='sha256:'+'d'*64+'\n', stderr='')
+            if 'run' in args:
+                payload = json.dumps({
+                    'cgroup_version': 2, 'controllers': ['cpu', 'memory', 'pids'],
+                    'cpu_max': '50000 100000', 'memory_max': 134217728,
+                    'pids_max': 32, 'cap_eff': '0000000000000000',
+                    'no_new_privs': 1, 'interfaces': ['lo'],
+                })
+                return SimpleNamespace(returncode=0, stdout=payload, stderr='')
+            if 'inspect' in args:
+                return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
             if 'stat' in args:
                 target = args[-1]
                 if target.endswith('docker.sock'):

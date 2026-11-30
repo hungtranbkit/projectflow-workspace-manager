@@ -1,5 +1,34 @@
 # ProjectFlow Workspace Manager — project handoff
 
+## Recent isolated B09 canary candidate (2026-11-30)
+
+- A separate candidate branch `agent/codex/pr47-cgroup-canary-20261130` is based
+  on PR #47 head `4e0c9f39507f6b86052ddc1153b61fa6610f775d`; it adds a fail-closed,
+  resource-limited nested-Docker cgroup-v2 canary before the existing pinned
+  PR #107 full guest. It records immutable canary image ID, numeric exit,
+  observed sandbox facts, cleanup disposition, log/JUnit hashes and private
+  receipts. Cleanup addresses only the exact canary ID after owner-label checks.
+- Changed files: `scripts/local-ci/controller.py`,
+  `tests/test_local_ci_controller.py`, `docs/ci/LOCAL_CI.md`, and this handoff.
+  Mocked-only
+  controller tests exercise command isolation, invalid endpoint refusal,
+  successful synthetic receipt, exit 125, timeout classification, foreign
+  owner labels and unchanged ordinary status publisher. These do not qualify
+  a real daemon.
+- Candidate is not installed and no Docker command, service, daemon, publisher,
+  or host resource was changed. PR #47 still needs genuine independent review
+  and owner-authorized rollout before an actual canary or #107 full suite can
+  run. Preserve the existing B09 PR/head/base pin and do not call mocked
+  receipt tests live qualification.
+- Draft dependent PR #113 is stacked on PR #47; see PR body for the current
+  exact head/tree and JUnit checksum. The controller suite currently records
+  22 passed, exit 0. Python compile, shell syntax and `git diff --check` also
+  exited 0.
+  Python compile, shell syntax and `git diff --check` also exited 0. PR #47
+  still has 138-test `local-ci/verify` success but no formal reviews. Next:
+  obtain independent review/owner-controlled PR #47 release, then execute the
+  actual canary and pinned PR #107 full guest in the approved isolated runner.
+
 This checkout is the runner-source branch `agent/codex/local-ci-20261116`, PR
 #47. The Dell user service currently runs the previously installed controller
 and guest from this branch's prior head `7e349e94f9e9729e18c5e655d96bce5c0799222c`.
