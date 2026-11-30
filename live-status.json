@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-11-30T13:55:53+00:00",
+  "observed_at": "2026-11-30T23:24:07+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
@@ -19,13 +19,13 @@
       {
         "label": "dell-linux",
         "status": "online",
-        "open_sessions": 8,
+        "open_sessions": 9,
         "recent_activity_signals": 1
       },
       {
         "label": "hp-linux",
         "status": "online",
-        "open_sessions": 9,
+        "open_sessions": 10,
         "recent_activity_signals": 0
       },
       {
@@ -37,7 +37,7 @@
       {
         "label": "m910",
         "status": "online",
-        "open_sessions": 10,
+        "open_sessions": 9,
         "recent_activity_signals": 0
       },
       {
@@ -49,7 +49,7 @@
       {
         "label": "macbook",
         "status": "online",
-        "open_sessions": 17,
+        "open_sessions": 19,
         "recent_activity_signals": 0
       },
       {
@@ -67,7 +67,7 @@
     ]
   },
   "sessions": {
-    "open": 49,
+    "open": 52,
     "recent_activity_signals": 1,
     "running_verified": null
   },
