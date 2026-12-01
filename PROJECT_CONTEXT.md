@@ -1,36 +1,35 @@
 # ProjectFlow Workspace Manager — project handoff
 
-## Recent isolated B09 canary candidate (2026-11-30)
+## Recent isolated B09 canary candidate (2026-12-01)
 
-- A separate candidate branch `agent/codex/pr47-cgroup-canary-20261130` is based
-  on PR #47 head `4e0c9f39507f6b86052ddc1153b61fa6610f775d`; it adds a fail-closed,
-  resource-limited nested-Docker cgroup-v2 canary before the existing pinned
-  PR #107 full guest. It records immutable canary image ID, numeric exit,
-  observed sandbox facts, cleanup disposition, log/JUnit hashes and private
-  receipts. Cleanup addresses only the exact canary ID after owner-label checks.
-- Changed files: `scripts/local-ci/controller.py`,
-  `tests/test_local_ci_controller.py`, `docs/ci/LOCAL_CI.md`, and this handoff.
-  Mocked-only
-  controller tests exercise command isolation, invalid endpoint refusal,
-  successful synthetic receipt, exit 125, timeout classification, foreign
-  owner labels and unchanged ordinary status publisher. These do not qualify
-  a real daemon.
-- Candidate is not installed and no Docker command, service, daemon, publisher,
-  or host resource was changed. PR #47 still needs genuine independent review
-  and owner-authorized rollout before an actual canary or #107 full suite can
-  run. Preserve the existing B09 PR/head/base pin and do not call mocked
-  receipt tests live qualification.
-- Draft dependent PR #113 is stacked on PR #47. Current branch commit
-  `fb57d67696f4b891c1b27975b8534a981da96e41`, tree
-  `294803a2d1ec3ca27b819d40fbc1e7199b00f527`. The controller suite records
-  22 passed, 0 failed/errors/skipped, exit 0; JUnit SHA-256
-  `6ac62737b2067fdd9d93e5942cb52ee92fffbda3eabcd4cfd144d4a1381d2607`.
-  Python compile, shell syntax and `git diff --check` also exited 0. Mock
-  tests only; live cgroup and B09 full-suite gates remain open.
-  Python compile, shell syntax and `git diff --check` also exited 0. PR #47
-  still has 138-test `local-ci/verify` success but no formal reviews. Next:
-  obtain independent review/owner-controlled PR #47 release, then execute the
-  actual canary and pinned PR #107 full guest in the approved isolated runner.
+- Draft PR #113 remains stacked on PR #47 and is not installed. Its branch
+  `agent/codex/pr47-cgroup-canary-20261130` now contains commit
+  `ea75a4f33b330c4d622c01a50741c2704cf827c0` (source/test change); this adds a
+  bounded read-only cgroup snapshot from the exact attested outer run when a
+  nested canary exits 125. It records parsed `/proc/self/cgroup`, cgroup2
+  mount fields and controller/subtree/type values in the private canary receipt,
+  plus a canonical JSON hash. Invalid identity, timeout, command failure or
+  malformed output fails closed as `unavailable`; it does not alter limits,
+  daemon config, cleanup behavior or publisher behavior.
+- Regression was first red (`KeyError: outer_cgroup`), then green. The complete
+  mocked `tests/test_local_ci_controller.py` file passed 23 tests, exit 0, with
+  Docker absent from `PATH`; JUnit SHA-256
+  `a8aeaf8816e270fd365f68c5f629723532275a353976d137eea307a1413e0903`.
+  Python syntax and `git diff --check` passed. No live Docker command ran.
+- Historical private PR47 run evidence records Docker/containerd/runc
+  `27.5.1 / 1.7.25 / 1.2.4` and exit 125 before workload start because runc
+  could not enter cgroup v2 `/sys/fs/cgroup/docker` (“domain controllers …
+  invalid state”). That receipt lacks cgroup driver/version and delegation
+  evidence. The new diagnostic is evidence capture, not a root-cause fix.
+- Installed Dell controller/guest do not include B09 canary routing; no
+  approved installed one-shot config exists. No service, daemon, timer,
+  publisher, Docker resource or host setting changed. PR #47 still has exact
+  head `e0d2bceda847f4e3319a64016069b935408ea75f` and its 138-test
+  `local-ci/verify` success, but independent review is not complete. The
+  existing Mac reviewer task is blocked, not a PASS. Next: obtain a real
+  independent review and owner-authorized runner release, then capture fresh
+  cgroup diagnostics and run the exact pinned PR #107 suite in the approved
+  per-run isolated daemon. Mocked tests do not satisfy B09 live acceptance.
 
 This checkout is the runner-source branch `agent/codex/local-ci-20261116`, PR
 #47. The Dell user service currently runs the previously installed controller
