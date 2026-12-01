@@ -219,7 +219,7 @@ class RecoveryDecisionService:
     @staticmethod
     def _model_receipt_view(receipt, requested_model=None, requested_effort=None):
         """Keep request echoes distinct from observed model and unattested effort."""
-        requested_model = requested_model or receipt.get("requested_model") or receipt.get("resolved_model")
+        requested_model = requested_model or receipt.get("requested_model")
         requested_effort = requested_effort or receipt.get("effort_requested")
         effective_model = receipt.get("resolved_model") or "UNKNOWN"
         return {

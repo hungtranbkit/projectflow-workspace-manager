@@ -290,6 +290,14 @@ def test_b18_receipt_reports_requested_and_observed_model_effort_separately(clie
     assert attempt["requested_effort"] == "high"
 
 
+def test_b18_missing_model_request_does_not_infer_it_from_effective_model():
+    view = RecoveryDecisionService._model_receipt_view({"resolved_model": "claude-opus-5-5"})
+    assert view == {
+        "requested_model": "UNKNOWN", "requested_effort": "UNKNOWN",
+        "effective_model": "claude-opus-5-5", "effective_effort": "UNKNOWN",
+    }
+
+
 def test_sanitized_zero_tool_opus_invalid_response_is_not_retried(client, tmp_path):
     """Reproduce the recorded rejection without persisting or copying model output."""
     db = client.app.state.db
