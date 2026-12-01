@@ -4,7 +4,7 @@
 
 - Repository: ProjectFlow Workspace Manager. `AGENTS.md`, `PROJECT.yaml`, and `specs/SPEC.yaml` are the contracts. Work follows one agent, one assigned branch/worktree, and PR + CI; no main changes, self-approval, merge, or deployment.
 - QA remediation branch: `agent/codex/pfs-ci-harness-remediation-20261201`, based on `main` SHA `eaf1c4cafe9ba35b9f15fe4c257025b3238387ab`. Implementation commit: `48c4ffcbd38e6d43e03432ab723923c38af31c52`. Dedicated clone: `/home/dell/workspace/.worktrees/projectflow-ci-remediation-main-20261201`.
-- PR #114/#115/#117 author branches and the canonical checkout were not modified. A draft PR for this branch is the next action; no GitHub CI result exists yet for this candidate.
+- PR #114/#115/#117 author branches and the canonical checkout were not modified. Draft PR #118 is open at https://github.com/hungtranbkit/projectflow-workspace-manager/pull/118. The first pull_request run was cancelled because the handoff was being updated with its PR identifier; wait for and record the Actions run on the resulting final head.
 
 ## CI failure diagnosis and remediation
 
