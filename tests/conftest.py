@@ -5,7 +5,30 @@ import pytest
 from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
-from tests.pfs_test_helpers import cleanup_test_agent_sessions
+from app.services.cleanup_worker import CleanupWorker
+from tests.pfs_test_helpers import cleanup_test_cleanup_worker, cleanup_test_client
+
+_TEST_CLEANUP_WORKERS = []
+_cleanup_worker_start = CleanupWorker.start
+
+def _track_test_cleanup_worker_start(worker):
+    _TEST_CLEANUP_WORKERS.append(worker)
+    return _cleanup_worker_start(worker)
+
+CleanupWorker.start = _track_test_cleanup_worker_start
+
+@pytest.fixture(autouse=True)
+def _cleanup_test_app_workers():
+    """Join only CleanupWorkers started while this test is running."""
+    start = len(_TEST_CLEANUP_WORKERS)
+    yield
+    workers = _TEST_CLEANUP_WORKERS[start:]
+    del _TEST_CLEANUP_WORKERS[start:]
+    seen = set()
+    for worker in reversed(workers):
+        if id(worker) not in seen:
+            seen.add(id(worker))
+            cleanup_test_cleanup_worker(worker)
 
 def run(path, *args): return subprocess.run(list(args),cwd=path,text=True,capture_output=True,check=True)
 
@@ -45,10 +68,7 @@ def client(git_repo,tmp_path):
     try:
         yield test_client
     finally:
-        try:
-            cleanup_test_agent_sessions(test_client)
-        finally:
-            test_client.close()
+        cleanup_test_client(test_client)
 
 def make_repo(root, name, project_yaml_extra=""):
     """A disposable git repo with a minimal but real PROJECT.yaml -- shared

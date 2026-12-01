@@ -74,3 +74,22 @@ def cleanup_test_agent_sessions(client, timeout: float = 2.0) -> None:
             time.sleep(0.01)
         else:
             raise AssertionError(f"test-owned agent session {sid} remained active after cleanup: {row}")
+
+
+def cleanup_test_cleanup_worker(worker, timeout: float = 2.0) -> None:
+    """Stop and join the CleanupWorker created by one test app."""
+    worker.stop()
+    thread = worker._thread
+    if thread is not None:
+        thread.join(timeout)
+        if thread.is_alive():
+            raise AssertionError("test-owned CleanupWorker thread did not stop")
+
+
+def cleanup_test_client(client, timeout: float = 2.0) -> None:
+    """Close resources owned by a TestClient and its isolated app."""
+    try:
+        cleanup_test_cleanup_worker(client.app.state.cleanup_worker, timeout)
+        cleanup_test_agent_sessions(client, timeout)
+    finally:
+        client.close()

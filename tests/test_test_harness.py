@@ -5,7 +5,9 @@ import pytest
 
 from app.launchers import AgentLauncher
 from app.services.planner_service import PlannerAgentError, PlannerAgentInvoker
-from tests.pfs_test_helpers import cleanup_test_agent_sessions, install_fake_invoker_runner
+from tests.pfs_test_helpers import cleanup_test_agent_sessions, cleanup_test_client, install_fake_invoker_runner
+from tests.conftest import build_client
+from app.config import Settings
 
 
 def test_planner_invoker_fails_closed_when_cli_is_missing(tmp_path):
@@ -38,6 +40,20 @@ def test_fake_invoker_runner_is_deterministic_without_native_cli(tmp_path):
     assert invoker.invoke("claude", "test prompt", {"type": "object"}, tmp_path) == json.dumps({"ok": True})
     assert len(calls) == 1
     assert calls[0][0][0] == "/projectflow-test/fake-claude"
+
+
+def test_build_client_cleanup_joins_its_cleanup_worker(tmp_path):
+    settings = Settings(tmp_path, "127.0.0.1", 8765, tmp_path / "test.db", 30,
+                        configured_state_dir=tmp_path / "state")
+    test_client = build_client(settings)
+    worker = test_client.app.state.cleanup_worker
+    worker_thread = worker._thread
+    assert worker_thread is not None and worker_thread.is_alive()
+
+    # This is the teardown contract for test-created apps: stopping a client
+    # must leave no periodic CleanupWorker thread behind.
+    cleanup_test_client(test_client)
+    assert not worker_thread.is_alive()
 
 
 def test_test_client_cleanup_stops_only_its_owned_agent_session(client, git_repo):
