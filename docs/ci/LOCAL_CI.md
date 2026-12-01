@@ -122,8 +122,10 @@ under the one-shot state tree and the command prints its exact `result.json`
 path. After the guest run, it rechecks the one-shot image digest, source label,
 and sole tag before removing only that exact tag. Cleanup mismatch or failure
 keeps a failure disposition in `qualification.json`. The per-run controller
-receipt includes exact PR/base/tested-source identity, source-specific image
-digest, cgroup-v2 canary JUnit, nested daemon
+also writes a failure receipt for image build or identity-probe errors and
+removes a partial image only after the source label and exact tag are verified.
+The per-run controller receipt includes exact PR/base/tested-source identity,
+source-specific image digest, cgroup-v2 canary JUnit, nested daemon
 version/cgroup driver/version, and (for exit 125) outer cgroup and
 `/sys/fs/cgroup/docker` type/controller/subtree-control fields.
 

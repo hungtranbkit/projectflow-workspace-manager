@@ -843,7 +843,9 @@ def _cleanup_b09_once_image(image_ref, image_id, runner_sha, *, command_runner):
         if inspected.returncode != 0:
             return {'status': 'image_missing'}
         fields = inspected.stdout.strip().split('|')
-        if len(fields) != 2 or fields != [image_id, runner_sha]:
+        if (len(fields) != 2 or fields[1] != runner_sha
+                or not re.fullmatch(r'sha256:[0-9a-f]{64}', fields[0])
+                or (image_id is not None and fields[0] != image_id)):
             return {'status': 'identity_unverified'}
         tag_result = command_runner(
             ['docker', 'image', 'inspect', image_ref, '--format', '{{json .RepoTags}}'],
@@ -937,15 +939,45 @@ def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
                 context = Path(context_name)
                 shutil.copyfile(ROOT / 'Dockerfile', context / 'Dockerfile')
                 shutil.copyfile(ROOT / 'b09-dind-entrypoint.sh', context / 'b09-dind-entrypoint.sh')
-                command_runner([
-                    'docker', 'build', '--tag', image_ref,
-                    '--label', f'io.projectflow.local-ci.qualifier-source={runner_sha}',
-                    '--file', str(context / 'Dockerfile'), str(context),
-                ], timeout=900)
-            image = command_runner([
-                'docker', 'image', 'inspect', image_ref, '--format',
-                '{{.Id}}|{{index .Config.Labels "io.projectflow.local-ci.qualifier-source"}}',
-            ], timeout=10).stdout.strip().split('|')
+                try:
+                    command_runner([
+                        'docker', 'build', '--tag', image_ref,
+                        '--label', f'io.projectflow.local-ci.qualifier-source={runner_sha}',
+                        '--file', str(context / 'Dockerfile'), str(context),
+                    ], timeout=900)
+                except Exception as exc:
+                    image_cleanup = _cleanup_b09_once_image(
+                        image_ref, None, runner_sha, command_runner=command_runner)
+                    receipt_path = state / 'qualification.json'
+                    atomic_json(receipt_path, {
+                        'schema_version': 1, 'status': 'failure', 'pr': B09_TARGET_PR,
+                        'pr_head_sha': config['head_sha'], 'base_sha': config['base_sha'],
+                        'runner_source': {'commit': runner_sha, 'tree': tree},
+                        'image_ref': image_ref, 'image_cleanup': image_cleanup,
+                        'reason': 'source_image_build_failed',
+                        'error_class': type(exc).__name__,
+                    })
+                    print(f'B09 one-shot failure; receipt={receipt_path}')
+                    return 1
+            try:
+                image = command_runner([
+                    'docker', 'image', 'inspect', image_ref, '--format',
+                    '{{.Id}}|{{index .Config.Labels "io.projectflow.local-ci.qualifier-source"}}',
+                ], timeout=10).stdout.strip().split('|')
+            except Exception as exc:
+                image_cleanup = _cleanup_b09_once_image(
+                    image_ref, None, runner_sha, command_runner=command_runner)
+                receipt_path = state / 'qualification.json'
+                atomic_json(receipt_path, {
+                    'schema_version': 1, 'status': 'failure', 'pr': B09_TARGET_PR,
+                    'pr_head_sha': config['head_sha'], 'base_sha': config['base_sha'],
+                    'runner_source': {'commit': runner_sha, 'tree': tree},
+                    'image_ref': image_ref, 'image_cleanup': image_cleanup,
+                    'reason': 'source_image_identity_probe_failed',
+                    'error_class': type(exc).__name__,
+                })
+                print(f'B09 one-shot failure; receipt={receipt_path}')
+                return 1
             if (len(image) != 2 or not re.fullmatch(r'sha256:[0-9a-f]{64}', image[0])
                     or image[1] != runner_sha):
                 receipt_path = state / 'qualification.json'
@@ -953,7 +985,10 @@ def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
                     'schema_version': 1, 'status': 'failure', 'pr': B09_TARGET_PR,
                     'pr_head_sha': config['head_sha'], 'base_sha': config['base_sha'],
                     'runner_source': {'commit': runner_sha, 'tree': tree},
-                    'image_ref': image_ref, 'image_cleanup': {'status': 'identity_unverified'},
+                    'image_ref': image_ref, 'image_cleanup': _cleanup_b09_once_image(
+                        image_ref, image[0] if len(image) == 2
+                        and re.fullmatch(r'sha256:[0-9a-f]{64}', image[0]) else None,
+                        runner_sha, command_runner=command_runner),
                     'reason': 'source_image_identity_unverified',
                 })
                 print(f'B09 one-shot failure; receipt={receipt_path}')

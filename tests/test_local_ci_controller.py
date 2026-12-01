@@ -373,6 +373,8 @@ def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path,
             return SimpleNamespace(returncode=0,
                                    stdout=json.dumps([run_calls[0][3]]) + '\n', stderr='')
         if args[:2] == ['docker', 'build']:
+            assert args[args.index('--label') + 1] == (
+                f'io.projectflow.local-ci.qualifier-source={runner_sha}')
             context = Path(args[-1])
             assert context.is_relative_to(state_root)
             assert sorted(path.name for path in context.iterdir()) == [
@@ -493,6 +495,51 @@ def test_b09_one_shot_refuses_build_when_image_absence_is_unverified(tmp_path):
     receipt = json.loads(receipts[0].read_text())
     assert receipt['reason'] == 'source_image_absence_unverified'
     assert receipt['image_cleanup']['status'] == 'not_attempted'
+
+
+def test_b09_one_shot_records_build_failure_and_cleans_verified_partial_image(tmp_path):
+    official = b09_official_state(tmp_path)
+    state_root = tmp_path / 'one-shot'
+    runner_sha, runner_tree = 'a'*40, 'b'*40
+    image_ref = f'projectflow-local-ci:b09-once-{runner_sha[:12]}'
+    calls = []
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        git_result = b09_git_command_response(args, runner_sha, runner_tree)
+        if git_result:
+            return git_result
+        if args[:3] == ['docker', 'image', 'inspect'] and '--format' not in args:
+            return SimpleNamespace(returncode=1, stdout='',
+                                   stderr='Error: No such image: projectflow-local-ci')
+        if args[:2] == ['docker', 'build']:
+            assert args[args.index('--label') + 1] == (
+                f'io.projectflow.local-ci.qualifier-source={runner_sha}')
+            raise subprocess.CalledProcessError(1, args)
+        if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == '{{json .RepoTags}}':
+            return SimpleNamespace(returncode=0, stdout=json.dumps([image_ref]), stderr='')
+        if args[:3] == ['docker', 'image', 'inspect']:
+            return SimpleNamespace(returncode=0,
+                                   stdout='sha256:'+'d'*64+'|'+runner_sha+'\n', stderr='')
+        if args[:3] == ['docker', 'image', 'rm']:
+            return SimpleNamespace(returncode=0, stdout='removed', stderr='')
+        raise AssertionError(f'unexpected command: {args}')
+
+    result = ci.run_b09_once(
+        config_path=tmp_path / 'private-config.json', state_root=state_root,
+        runner_sha=runner_sha, official_state=official, command_runner=command_runner,
+        api_get=lambda path: b09_exact_pr(),
+        run=lambda *args, **kwargs: pytest.fail('failed image build must not run the guest'),
+        config_loader=lambda _: b09_exact_config_map())
+
+    assert result == 1
+    receipts = list(state_root.glob('b09-pr-107-*/qualification.json'))
+    assert len(receipts) == 1
+    receipt = json.loads(receipts[0].read_text())
+    assert receipt['status'] == 'failure'
+    assert receipt['reason'] == 'source_image_build_failed'
+    assert receipt['image_cleanup']['status'] == 'removed_exact_tag'
+    assert ['docker', 'image', 'rm', image_ref] in calls
 
 
 def test_b09_cgroup_canary_refuses_changed_engine_before_mutating_it(tmp_path):
