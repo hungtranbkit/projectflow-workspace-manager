@@ -8,11 +8,68 @@
 
 # ProjectFlow Workspace Manager — project handoff
 
-This checkout is the runner-source branch `agent/codex/local-ci-20261116`, PR
-#47. The Dell user service currently runs the previously installed controller
-and guest from this branch's prior head `7e349e94f9e9729e18c5e655d96bce5c0799222c`.
-Do not infer that editing or pushing this checkout updates the installed files;
-only the reviewed, owner-controlled `scripts/local-ci/install.sh` release does.
+## Recent isolated B09 qualification candidate (2026-12-01)
+
+- PR #113 branch `agent/codex/pr47-cgroup-canary-20261130` was at
+  `6f5e3f4b849d9a54e824101e7ba2fccd7769fb0b` before this change. The source
+  implementation commit is `1760fe9f058894d636b29d4f7bc3601fde0f35ee`
+  (tree `31e2e0c6ae3a0e3750d2fec749f4fc5630900fcb`), followed by regression
+  test commit `c579d51215466cd8fd54f48ee3b2395faf79d86d` (tree
+  `d7b1dd29e3f9bbc09b4a4d417579f3f8e979c618`) proving engine identity is
+  rechecked before removing an inspected canary ID, and image cleanup commit
+  `39a368461abce53d05e367b2387b9df6529c665c` (tree
+  `66dfb7e1a0d3a499958be7d025e7e6fbdc940cfd`) verifies source label, digest,
+  and sole tag before removing the exact one-shot image tag. It records cleanup
+  status in `qualification.json`, followed by preflight commit
+  `89e64c5aec1c4d3174f9ff6d399acf32d7fa6adb` (tree
+  `f9ffeeee11e755a6e3220968c702df2299221924`), which requires affirmative
+  Docker “no such image” evidence before building and emits a refusal receipt
+  otherwise. Test commit `7169bef947d441794a672c7d20b1c98cebda096d` (tree
+  `e7009dfc1be7c80a79cfcbb5bbf59818859835a7`) proves a cleanup timeout after
+  a successful guest still yields a failed qualification receipt. Handoff-only
+  commits also follow. Build-failure hardening commit
+  `d518912ccd5c2bdde1e39f269b30f4a8b6029801` (tree
+  `548a6a6424c5c1823a4a60ef6abe6dfacdffd34f`) writes a private failure receipt
+  and removes a partial one-shot image only after source label and exact-tag
+  validation; tests assert the Docker build label matches the cleanup label.
+  The candidate adds an owner-invoked
+  `--b09-once` mode to
+  `scripts/local-ci/controller.py`, separate private state and a runner-SHA
+  labeled image, exact PR #107 pin checks before build, a shared lock with the
+  ordinary publisher, no CI status publishing, and the existing per-run
+  bounded DinD contract. The image context contains only the checked-in
+  Dockerfile and B09 entrypoint. The cgroup receipt now records nested Docker
+  server version/engine ID/cgroup driver+version and bounded outer
+  `/sys/fs/cgroup/docker` type/controller/subtree state. Canary mutation now
+  fails closed on engine mismatch; cleanup exceptions/timeouts preserve a
+  failed JSON/JUnit receipt.
+- `tests/test_local_ci_controller.py`: 36 tests passed with Docker omitted from
+  PATH, exit 0; JUnit SHA-256
+  `4d8caefb8ea82c57341a0eb1f843c05b8ef8e90ff77bc6b193219857658a8536`.
+  Python source/test compilation, shell syntax checks, and `git diff --check`
+  passed. No Docker daemon or actual cgroup canary was accessed; this is mocked
+  source verification, not B09 acceptance.
+- The one-shot route has not been invoked: the installed Dell controller lacks
+  the B09 entrypoint/config, and no independent review/authorized isolated
+  execution receipt is available. The route requires approval by the runner
+  owner after exact-source review. No service, timer, daemon, publisher,
+  Docker resource, or host setting changed. Historical exit 125 remains
+  unresolved until actual diagnostics from an approved isolated runner.
+- PR #47 remains at exact head
+  `e0d2bceda847f4e3319a64016069b935408ea75f` with its 138-test
+  `local-ci/verify` success. PR #107 pin remains head
+  `534ad5d0051bfa32a101997a78a35519379db576`, base
+  `00d4b812a0da3ffc9a0ae0b89977cc54490fee6a`. Next: push this candidate to
+  candidate is pushed to existing PR #113. Obtain independent review, then use
+  the approved one-shot executor for fresh cgroup diagnostics and the exact pinned full
+  suite. Do not install it into the active publisher or count mocked tests as
+  live acceptance.
+
+This worktree is PR #113 branch `agent/codex/pr47-cgroup-canary-20261130`,
+stacked on PR #47's runner-source branch `agent/codex/local-ci-20261116`.
+The Dell user service uses separately installed controller/guest files.
+Pushing this branch does not update those files; only a reviewed,
+owner-controlled release can do so.
 
 ## Current B09 runner delta
 
@@ -42,8 +99,9 @@ only the reviewed, owner-controlled `scripts/local-ci/install.sh` release does.
 
 ## Verification and next action
 
-- Current `main` is `cbeaffe417765f2778eeb9ad96cd0db21a9acb69`, advanced from
-  the PR's old base `0bd3e299bdad2342ef151bcd00c0b16670ec62be`. It was merged
+- At the time of integration, `main` was
+  `cbeaffe417765f2778eeb9ad96cd0db21a9acb69`, advanced from the PR's old base
+  `0bd3e299bdad2342ef151bcd00c0b16670ec62be`. It was merged
   normally into this branch in merge commit `44eec2a` (no force/reset).
 - The only merge conflict was `scripts/ci-test.sh`. The resolution preserves
   current main's fast/remaining Harness test inventory, adds
