@@ -8,10 +8,10 @@
 
 ## Recent handoff: ProjectFlow Skills + dispatch (2026-12-01)
 
-- Detailed durable work order and PFS-01..12 tracker: [`docs/PFS-MASTER-DELIVERY-PLAN.md`](docs/PFS-MASTER-DELIVERY-PLAN.md).
-- Live PR heads observed: ProjectFlow #114 `49781a0d9883d4f05135961e9372562cb4159ac1`, #115 `0e37fd669e6773e738e57993d7f28eed4ab98810` stacked on #114. GitHub Actions run `46605047334` (#114) and `46605107220` (#115) were `in_progress` at the last observation. No manual rerun/dispatch was made.
+- Detailed durable work order and PFS-01..12 tracker: [`docs/PFS-MASTER-DELIVERY-PLAN.md`](docs/PFS-MASTER-DELIVERY-PLAN.md), refreshed at 08:34Z with the #139 technical review and current Actions state.
+- Live PR heads observed: ProjectFlow #114 `49781a0d9883d4f05135961e9372562cb4159ac1`, #115 `0e37fd669e6773e738e57993d7f28eed4ab98810` stacked on #114. GitHub Actions runs `46605047334` (#114) and `46605107220` (#115) remained `in_progress` at 08:34Z. No manual rerun/dispatch was made.
 - Documentation PR #116 has had automatic CI runs on successive documentation heads; none is recorded as passing in this handoff. Check Actions on the live latest SHA before merge. Official OpenAI/Claude Code docs cross-check the `SKILL.md` metadata and package layout; installed Codex/Claude CLI discovery and `.claude/skills` symlink handling remain unverified.
-- Terminal MCP #139 head `71cff6f460f966bc9c7193c0c3c7118711ea3c93` had 4/4 successful check runs and no formal review submission. Its issue comment `https://github.com/hungtranbkit/terminal-mcp/pull/139#issuecomment-7298164820` records this state; do not merge while its owner-coordinated exact-main transaction is active.
+- Terminal MCP #139 head `71cff6f460f966bc9c7193c0c3c7118711ea3c93` had 4/4 successful check runs; targeted suite 338 passed/1 deselected; formal review list empty. An additional read-only review covered direct dispatch/idempotency, owner hint + guarded send, shared deadline, completion receipt, capped health backoff and bounded session fanout; no concrete blocker was found in those hunks. This is not formal approval or live runtime proof. Its issue comment `https://github.com/hungtranbkit/terminal-mcp/pull/139#issuecomment-7298164820` records owner evidence; do not merge while its owner-coordinated exact-main transaction is active.
 - Terminal MCP fleet list showed Dell, M910, MacBook Linux, and NEC online; HP online but overloaded; Windows/dell-5530/mac17/local offline. Terminal MCP connector advertised server 0.13.0. Fleet listing alone does not establish controller source SHA or native CLI execution. The denied canary lane was not accessed.
 - Existing sessions `pf-skills-master-release-dell-20261201` and `pf-skills-pr114-qa-dell-20261130` were observed as RUNNING. Do not send duplicate work or interrupt them. `pf-skills-pr114-review-mac-20261201` has prior NODE_UNREACHABLE evidence; do not blindly retry.
 - No application code, API, schema, dependency, configuration, or deployment changes have been made in this documentation worktree. No tests/build/lint were run. GitHub Actions for the PR heads above are the only test evidence currently observed here.
@@ -26,6 +26,6 @@
 
 ## Verification and release record
 
-- Documentation worktree status at handoff creation: branch above, clean before adding these two documentation files.
+- Documentation worktree status at handoff creation: branch above, clean before adding these two documentation files. Subsequent refreshes are committed on the same isolated branch and reflected in PR #116.
 - Not verified/deployed: production `/skills`, native Claude compatibility, native Codex command exit 0, controller release runtime, physical iPhone acceptance, merge/rollback.
 - PR #116 is draft; exact-head CI and independent review remain pending. Do not mark this documentation handoff merged until normal PR gates pass.
