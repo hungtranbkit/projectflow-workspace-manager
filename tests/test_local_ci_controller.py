@@ -288,6 +288,13 @@ def test_b09_cgroup_canary_preserves_exit_125_and_verified_cleanup(tmp_path):
             return SimpleNamespace(returncode=0, stdout='sha256:' + 'b'*64 + '\n', stderr='')
         if 'run' in args:
             return SimpleNamespace(returncode=125, stdout='', stderr='cgroup v2 invalid state')
+        if args[:3] == ['docker', 'exec', run_id] and 'python3' in args:
+            return SimpleNamespace(returncode=0, stdout=json.dumps({
+                'self_cgroup': [{'hierarchy': '0', 'controllers': '', 'path': '/docker/job'}],
+                'mounts': [{'root': '/', 'mountpoint': '/sys/fs/cgroup', 'options': 'rw'}],
+                'controllers': ['cpu', 'memory', 'pids'],
+                'subtree_control': [], 'type': 'domain',
+            }), stderr='')
         if 'inspect' in args:
             return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
         if 'info' in args:
@@ -300,8 +307,30 @@ def test_b09_cgroup_canary_preserves_exit_125_and_verified_cleanup(tmp_path):
     assert receipt['exit_code'] == 125 and receipt['cleanup'] == 'verified_absent'
     assert receipt['status'] == 'failed'
     assert 'cgroup v2 invalid state' in (tmp_path / 'b09-cgroup-canary.log').read_text()
+    assert receipt['outer_cgroup']['status'] == 'captured'
+    assert receipt['outer_cgroup']['snapshot']['controllers'] == ['cpu', 'memory', 'pids']
+    assert receipt['outer_cgroup']['sha256']
+    assert [args for args in calls if 'python3' in args] == [
+        ['docker', 'exec', run_id, 'python3', '-c', ci.B09_OUTER_CGROUP_SCRIPT]]
     assert not any('rm' in args for args in calls)
     assert '<failure' in (tmp_path / 'b09-cgroup-canary.xml').read_text()
+
+
+def test_b09_outer_cgroup_diagnostic_fails_closed_without_copying_command_output():
+    calls = []
+    def command_runner(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(returncode=0, stdout='not-json token=private',
+                               stderr='private stderr')
+
+    result = ci.b09_outer_cgroup_diagnostic('pf-ci-'+'f'*16, command_runner=command_runner)
+
+    assert result == {'status': 'unavailable', 'reason': 'read_or_parse_failed'}
+    assert calls[0][0][:4] == ['docker', 'exec', 'pf-ci-'+'f'*16, 'python3']
+    assert calls[0][1] == {'check': False, 'timeout': 5}
+    with pytest.raises(ValueError, match='invalid B09 diagnostic run identity'):
+        ci.b09_outer_cgroup_diagnostic('foreign-run', command_runner=command_runner)
+    assert len(calls) == 1
 
 
 def test_b09_cgroup_canary_classifies_timeout_and_records_junit(tmp_path):

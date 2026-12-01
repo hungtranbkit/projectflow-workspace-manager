@@ -274,6 +274,66 @@ assert int(status.get('CapEff', '0'), 16) == 0 and status.get('NoNewPrivs') == '
 assert interfaces == ['lo']
 '''
 
+B09_OUTER_CGROUP_SCRIPT = r'''import json, pathlib
+root = pathlib.Path('/sys/fs/cgroup')
+def read(path, limit=4096):
+    try:
+        with path.open(encoding='utf-8') as stream:
+            return stream.read(limit).strip()
+    except (OSError, UnicodeError):
+        return None
+groups = []
+for line in (read(pathlib.Path('/proc/self/cgroup'), 16384) or '').splitlines()[:16]:
+    parts = line.split(':', 2)
+    if len(parts) == 3:
+        groups.append({'hierarchy': parts[0], 'controllers': parts[1][:256], 'path': parts[2][:1024]})
+mounts = []
+for line in (read(pathlib.Path('/proc/self/mountinfo'), 1048576) or '').splitlines()[:4096]:
+    before, sep, after = line.partition(' - ')
+    fields, tail = before.split(), after.split()
+    if sep and len(fields) >= 6 and len(tail) >= 3 and tail[0] == 'cgroup2':
+        mounts.append({'root': fields[3][:1024], 'mountpoint': fields[4][:1024],
+                       'options': fields[5][:512], 'super_options': tail[2][:512]})
+snapshot = {'self_cgroup': groups, 'mounts': mounts,
+            'controllers': (read(root / 'cgroup.controllers') or '').split()[:64],
+            'subtree_control': (read(root / 'cgroup.subtree_control') or '').split()[:64],
+            'type': read(root / 'cgroup.type')}
+print(json.dumps(snapshot, sort_keys=True))
+'''
+
+
+def b09_outer_cgroup_diagnostic(run_id, *, command_runner=None):
+    """Read a bounded cgroup snapshot from the exact attested outer run only."""
+    if not B09_RUN_RE.fullmatch(run_id):
+        raise ValueError('invalid B09 diagnostic run identity')
+    command_runner = command_runner or command
+    try:
+        result = command_runner(
+            ['docker', 'exec', run_id, 'python3', '-c', B09_OUTER_CGROUP_SCRIPT],
+            check=False, timeout=5)
+        raw = result.stdout or ''
+        if result.returncode != 0:
+            return {'status': 'unavailable', 'reason': 'read_command_failed',
+                    'exit_code': int(result.returncode)}
+        if len(raw) > 16384:
+            return {'status': 'unavailable', 'reason': 'output_too_large'}
+        value = json.loads(raw)
+        if (not isinstance(value, dict)
+                or set(value) != {'self_cgroup', 'mounts', 'controllers', 'subtree_control', 'type'}
+                or not isinstance(value['self_cgroup'], list)
+                or not isinstance(value['mounts'], list)
+                or not isinstance(value['controllers'], list)
+                or not isinstance(value['subtree_control'], list)
+                or (value['type'] is not None and not isinstance(value['type'], str))):
+            return {'status': 'unavailable', 'reason': 'invalid_snapshot'}
+        encoded = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
+        return {'status': 'captured', 'snapshot': value,
+                'sha256': hashlib.sha256(encoded).hexdigest()}
+    except subprocess.TimeoutExpired:
+        return {'status': 'unavailable', 'reason': 'read_timeout'}
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return {'status': 'unavailable', 'reason': 'read_or_parse_failed'}
+
 
 def b09_cgroup_canary_args(run_id, endpoint, image_id=B09_CANARY_IMAGE):
     if not B09_RUN_RE.fullmatch(run_id):
@@ -334,6 +394,9 @@ def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner
     except Exception as exc:  # fail closed, retain error class without arbitrary runner output
         exit_code = 1
         stderr = f'canary runner error: {type(exc).__name__}'
+
+    outer_cgroup = (b09_outer_cgroup_diagnostic(run_id, command_runner=command_runner)
+                    if exit_code == 125 else {'status': 'not_requested'})
 
     cleanup = 'unknown'
     inspect_args = ['docker', 'exec', run_id, 'docker', '--host', endpoint,
@@ -405,6 +468,7 @@ def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner
         'docker_endpoint': endpoint, 'engine_id': engine_id, 'container': canary_name,
         'image_id': image_id,
         'exit_code': exit_code, 'cleanup': cleanup,
+        'outer_cgroup': outer_cgroup,
         'limits': {'network': 'none', 'cpus': '0.5', 'memory': '128m', 'pids': 32,
                    'cap_drop': 'ALL', 'no_new_privileges': True, 'read_only': True},
         'observed': payload if valid else None,
