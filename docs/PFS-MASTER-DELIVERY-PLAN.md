@@ -2,7 +2,7 @@
 
 Owner request: 2026-12-01. This file is the durable coordinator tracker for PFS-01..12. It records evidence and safe next actions; it is not a second task queue and does not replace GitHub PRs, Terminal MCP's durable queue, ProjectFlow's `TaskDecisionService`, or the release packet.
 
-Last evidence refresh: **2026-12-01 08:23 UTC**.
+Last evidence refresh: **2026-12-01 08:26 UTC**.
 
 ## Execution prompt
 
@@ -26,7 +26,34 @@ Last evidence refresh: **2026-12-01 08:23 UTC**.
 | Terminal MCP fleet | `list_nodes`: Dell Linux, M910, MacBook Linux, NEC1 online; HP online/overloaded; Windows/dell-5530/mac17/local offline. Terminal MCP connector version `0.13.0`. No controller source SHA was verified by these reads. Do not overload HP or disturb ESP32/S7/27-blocker workloads. |
 | Existing lanes | `pf-skills-master-release-dell-20261201` and `pf-skills-pr114-qa-dell-20261130` were RUNNING; preserve ownership and do not send duplicate tasks. Mac review session has prior NODE_UNREACHABLE evidence; do not blindly retry. Old canary lane ACCESS_DENIED: do not inspect or access. |
 | Local repo | Canonical checkout is `main` `8cf138cea6df962613a10ad5695e1db63f33f491`, behind local `origin/main` by 60. Pre-existing modified `PROJECT.yaml` and four `.deb` files are preserved. Isolated docs worktree is based on exact `origin/main`/#114 base `eaf1c4cafe9ba35b9f15fe4c257025b3238387ab`. |
-| Tracker handoff PR #116 | Draft PR head `bf12b5ec532abb42b7ff22ad1fbb63412027d14a`; CI run `46606128993` was `in_progress` at 08:23Z. |
+| Tracker handoff PR #116 | At 08:23Z, head `bb66232ffa91a97b3f44683be05990f20b9896ab` had CI run `46606544882` in progress. This documentation update supersedes that SHA; check latest-head CI before merge. |
+
+## Prepared Terminal MCP r5 execution checklist
+
+Read in full: [r5 packet checkpoint on issue #128](https://github.com/hungtranbkit/terminal-mcp/issues/128#issuecomment-7304869579), [Mac staged/preflight receipt](https://github.com/hungtranbkit/terminal-mcp/issues/128#issuecomment-7278053796), and [NEC staged/preflight receipt](https://github.com/hungtranbkit/terminal-mcp/issues/128#issuecomment-7281750904). The packet is preparation evidence; it does not authorize activation.
+
+### Immutable packet and runtime
+
+- Candidate main: `8bb8bbdb72b11016cd01afdb68f2ed149bed90c3`, tree `922a1edc`; runtime delta from r4 is `controller.py` + `node_health.py` only. PR #139 is excluded.
+- Packet manifest: `03cbfc85ff0c7f37c0b4b0cb646eb75963f717e3d402dac7188f5aca14e3b4e4` (16 entries). Source bundle SHA-256: `1844875deab1e43c6e2100abe16f0c24317574d862a3f27c95f7e8007065847b`. Rollback remains `591b411` at `release-591b411fd7be-git-20261128`.
+- Existing evidence: packet tests 49 pass; source regression 963 pass / 4 skipped on the identical #152 tree; #152 CI 4/4. A tampered rollout file returns `PACKET_CHANGED`. No dependencies changed.
+- Mac kit r2: commit `d559a57d054955d5755d326a1b46330f60f733c4`; manifest `eaba8f359dd2eaefb3a0fe335d07c01631ec45e7ad23f4ec8579117dfb573fcf`; stage receipt `efd477302d0086b2a8e7ad6645e308fd19cfaf78ed906768bc129552b385d8d9`; tree `26c7484c5d3b8d7f079408a929185e54c74a05db`; no restart. Its old service PID 3362, tmux PID 6765 and 17 pane fingerprint were preserved at staging.
+- NEC kit r3: commit `787263af3ce582b81e56f9cca24bcbc9de23320b`; manifest `8ba1a3fd699e458c42d7323807278a4e54671a295be45fec28c4a37fb783d2f3`; stage receipt `8bd3a46138cbd5c8f0d6d087ac0010f44d5226481cf3029dcffb108da49b7e63`; preflight receipt `5a9b7afa3b94dab2c7099dc66c3c9ed198c3f099e8ec008eb963e171fc72523e`; no restart. Its old service PID 2317, tmux PID 57275 and 5 sessions were preserved.
+- Mac and NEC public health reported agent `0.14.0` (old, not activated); the node-agent contract is unchanged in the candidate.
+
+### Gates, named owners and ordered actions
+
+| Gate | Owner | Exact evidence required | Current state |
+| --- | --- | --- | --- |
+| NEC node-agent safe restart | Owner of `rag-PC-VKL24XZG3` (`rag`) | Owner posts a fresh ACK on #128 naming `nec1`, `terminal-node-agent.service`, kit r3/full manifest above, stage/preflight receipts, checkpoint refs for tmux server and every pane (including protected `pf97-b21-policy-b22-nec-20261128`), and a UTC window <=10 minutes. Release executor runs fresh gate/preflight and later verifies attestation + canary. | Missing ACK/window. Staged/preflighted only. |
+| Mac node-agent safe restart | Mac owner `mac-MacBookPro14-3` | Owner posts a fresh ACK on #128 naming `macbook`, kit r2/full manifest above, stage receipt, preserved checkpoints, and a UTC window <=10 minutes. Release executor runs fresh gate/preflight and later verifies + canary. | Missing ACK/window. Staged/preflighted only. |
+| Distinct-account reviews | Repository maintainer + independent reviewer | Formal APPROVED review on final heads of #149, #150, #151, #152 from account distinct from author; recheck exact final heads and packet admission. This is a packet prerequisite, not a GitHub branch-protection rule. | Missing; packet records zero reviews and author as sole collaborator. Reviewer username not yet supplied. |
+| HP controller safe-restart ACKs | B03, B04, M910 and release-lane owners | Each owner ACK names full manifest `03cbfc85…`, records question disposition, preserves all owned panes/checkpoints, includes <=10 minute UTC window, and passes fresh lease/capacity/preservation gate. | Missing ACKs/window. |
+| Fresh HP runtime/resource gate | Existing release executor only | Immediately before `launch.sh`: exact current `/version`/health, free space >= 10 GiB + 64 MiB, MemAvailable >=1 GiB, lock/lease/capacity and protected-work preservation. Latest 08:02Z read: controller `591b411`, ready 200, NRestarts 0, 11,020,251,136 B free (~216 MB over floor), MemAvailable 1,401,836 KiB, swap 4 GiB almost entirely used (80 kB free), PSI 0. No pre-stage. | Historical read-only gate passed with low disk headroom and full swap risk; must be refreshed in the approved window. |
+
+Execution order recorded by the packet: NEC -> Mac -> reviews -> HP ACKs -> `launch.sh` from an independent HP shell, with `hp.sh gate` before and `verify-attested` + canary after. Staging writes git objects/worktree and is permitted only inside the acknowledged execution window; do not stage outside it. Keep rollback `591b411`. Existing release task `dt_f0e8319609144dee` and qualified tasks `dt_c938e73e3bac4c8c` / `dt_b76f2b1afb7c403c` are already active; do not create duplicates. Stale `dt_69cfec5942764f2a` belongs to another lane and is not ours to cancel or reroute.
+
+**No stage/restart/deploy occurred.** This checklist does not authorize a maintenance window. Skills QA remains independent and should proceed without waiting for this production release gate.
 
 ## Current skill-format cross-check (documentation only)
 
