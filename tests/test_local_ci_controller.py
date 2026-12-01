@@ -411,8 +411,8 @@ def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path,
     assert not any('status' in args and args[:2] == ['gh', 'api'] for args, _ in calls)
 
 
-@pytest.mark.parametrize('bad_identity', ['source_label', 'extra_tag'])
-def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path, bad_identity):
+@pytest.mark.parametrize('bad_identity', ['source_label', 'extra_tag', 'cleanup_timeout'])
+def test_b09_one_shot_fails_closed_on_image_identity_or_cleanup(tmp_path, bad_identity):
     official = b09_official_state(tmp_path)
     state_root = tmp_path / 'one-shot'
     runner_sha, runner_tree = 'a'*40, 'b'*40
@@ -427,16 +427,18 @@ def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path,
         if args[:2] == ['docker', 'build']:
             return SimpleNamespace(returncode=0, stdout='built', stderr='')
         if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == '{{json .RepoTags}}':
+            tags = [f'projectflow-local-ci:b09-once-{runner_sha[:12]}']
+            if bad_identity == 'extra_tag':
+                tags.append('foreign:tag')
             return SimpleNamespace(returncode=0,
-                                   stdout=json.dumps([
-                                       f'projectflow-local-ci:b09-once-{runner_sha[:12]}',
-                                       'foreign:tag',
-                                   ]) + '\n', stderr='')
+                                   stdout=json.dumps(tags) + '\n', stderr='')
         if args[:3] == ['docker', 'image', 'inspect']:
             label = 'c'*40 if bad_identity == 'source_label' else runner_sha
             return SimpleNamespace(returncode=0,
                                    stdout='sha256:'+'d'*64+'|'+label+'\n', stderr='')
         if args[:3] == ['docker', 'image', 'rm']:
+            if bad_identity == 'cleanup_timeout':
+                raise subprocess.TimeoutExpired(args, 30)
             pytest.fail('must not remove an image whose source label mismatches')
         raise AssertionError(f'unexpected command: {args}')
 
@@ -444,8 +446,10 @@ def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path,
         config_path=tmp_path / 'private-config.json', state_root=state_root,
         runner_sha=runner_sha, official_state=official, command_runner=command_runner,
         api_get=lambda path: b09_exact_pr(),
-        run=(lambda *args, **kwargs: {'status': 'success'}) if bad_identity == 'extra_tag'
-        else (lambda *args, **kwargs: pytest.fail('unverified source image must not execute')),
+        run=((lambda *args, **kwargs: {'status': 'success'})
+             if bad_identity in ('extra_tag', 'cleanup_timeout')
+             else (lambda *args, **kwargs: pytest.fail(
+                 'unverified source image must not execute'))),
         config_loader=lambda _: b09_exact_config_map())
 
     assert result == 1
@@ -453,7 +457,11 @@ def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path,
     assert len(receipts) == 1
     receipt = json.loads(receipts[0].read_text())
     assert receipt['status'] == 'failure'
-    assert receipt['image_cleanup']['status'] == 'identity_unverified'
+    if bad_identity == 'cleanup_timeout':
+        assert receipt['runner_status'] == 'success'
+        assert receipt['image_cleanup']['status'] == 'cleanup_timeout'
+    else:
+        assert receipt['image_cleanup']['status'] == 'identity_unverified'
 
 
 def test_b09_one_shot_refuses_build_when_image_absence_is_unverified(tmp_path):
