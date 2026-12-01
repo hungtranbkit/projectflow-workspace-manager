@@ -476,6 +476,43 @@ def test_b09_cgroup_canary_missing_resource_cap_fields_fails_closed(tmp_path):
     assert 'expected cgroup-v2 limits' in (tmp_path / 'b09-cgroup-canary.log').read_text()
 
 
+def test_b09_cgroup_canary_rechecks_engine_before_removing_owned_id(tmp_path):
+    run_id = 'pf-ci-'+'4'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    calls = []
+    info_count = 0
+
+    def command_runner(args, **kwargs):
+        nonlocal info_count
+        calls.append(args)
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            info_count += 1
+            return b09_info('expected-engine' if info_count < 3 else 'changed-engine')
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + '4'*64 + '\n', stderr='')
+        if 'run' in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='synthetic canary failure')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout=json.dumps([{
+                'Name': '/pf-ci-canary-' + run_id.removeprefix('pf-ci-'), 'Id': '5'*64,
+                'Config': {'Labels': {
+                    'projectflow.local-ci.canary': 'owned',
+                    'projectflow.local-ci.parent-run': run_id,
+                }},
+            }]), stderr='')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'expected-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['status'] == 'failed'
+    assert receipt['cleanup'] == 'engine_identity_unverified'
+    assert info_count == 3
+    assert not any('rm' in args for args in calls)
+    assert (tmp_path / 'b09-cgroup-canary.json').is_file()
+    assert '<failure' in (tmp_path / 'b09-cgroup-canary.xml').read_text()
+
+
 def test_b09_cgroup_canary_records_exit_junit_and_exact_cleanup(tmp_path):
     run_id = 'pf-ci-'+'a'*16
     endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
