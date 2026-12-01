@@ -917,7 +917,22 @@ def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
             existing = command_runner(
                 ['docker', 'image', 'inspect', image_ref], check=False, timeout=10)
             if existing.returncode == 0:
-                raise RuntimeError('source-specific B09 image tag already exists; refusing reuse')
+                refusal = 'source_image_tag_already_exists'
+            elif 'no such image' not in (existing.stderr or '').lower():
+                refusal = 'source_image_absence_unverified'
+            else:
+                refusal = None
+            if refusal:
+                receipt_path = state / 'qualification.json'
+                atomic_json(receipt_path, {
+                    'schema_version': 1, 'status': 'failure', 'pr': B09_TARGET_PR,
+                    'pr_head_sha': config['head_sha'], 'base_sha': config['base_sha'],
+                    'runner_source': {'commit': runner_sha, 'tree': tree},
+                    'image_ref': image_ref, 'image_cleanup': {'status': 'not_attempted'},
+                    'reason': refusal,
+                })
+                print(f'B09 one-shot failure; receipt={receipt_path}')
+                return 1
             with tempfile.TemporaryDirectory(prefix='image-context-', dir=root) as context_name:
                 context = Path(context_name)
                 shutil.copyfile(ROOT / 'Dockerfile', context / 'Dockerfile')

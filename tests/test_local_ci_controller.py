@@ -367,7 +367,8 @@ def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path,
         if git_result:
             return git_result
         if args[:3] == ['docker', 'image', 'inspect'] and '--format' not in args:
-            return SimpleNamespace(returncode=1, stdout='', stderr='not found')
+            return SimpleNamespace(returncode=1, stdout='',
+                                   stderr='Error: No such image: projectflow-local-ci')
         if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == '{{json .RepoTags}}':
             return SimpleNamespace(returncode=0,
                                    stdout=json.dumps([run_calls[0][3]]) + '\n', stderr='')
@@ -421,7 +422,8 @@ def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path,
         if git_result:
             return git_result
         if args[:3] == ['docker', 'image', 'inspect'] and '--format' not in args:
-            return SimpleNamespace(returncode=1, stdout='', stderr='not found')
+            return SimpleNamespace(returncode=1, stdout='',
+                                   stderr='Error: No such image: projectflow-local-ci')
         if args[:2] == ['docker', 'build']:
             return SimpleNamespace(returncode=0, stdout='built', stderr='')
         if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == '{{json .RepoTags}}':
@@ -452,6 +454,37 @@ def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path,
     receipt = json.loads(receipts[0].read_text())
     assert receipt['status'] == 'failure'
     assert receipt['image_cleanup']['status'] == 'identity_unverified'
+
+
+def test_b09_one_shot_refuses_build_when_image_absence_is_unverified(tmp_path):
+    official = b09_official_state(tmp_path)
+    state_root = tmp_path / 'one-shot'
+    runner_sha, runner_tree = 'a'*40, 'b'*40
+    commands = []
+
+    def command_runner(args, **kwargs):
+        commands.append(args)
+        git_result = b09_git_command_response(args, runner_sha, runner_tree)
+        if git_result:
+            return git_result
+        if args[:3] == ['docker', 'image', 'inspect']:
+            return SimpleNamespace(returncode=1, stdout='', stderr='Cannot connect to daemon')
+        raise AssertionError(f'build/test must not run after inconclusive image inspect: {args}')
+
+    result = ci.run_b09_once(
+        config_path=tmp_path / 'private-config.json', state_root=state_root,
+        runner_sha=runner_sha, official_state=official, command_runner=command_runner,
+        api_get=lambda path: b09_exact_pr(),
+        run=lambda *args, **kwargs: pytest.fail('inconclusive Docker preflight must not run'),
+        config_loader=lambda _: b09_exact_config_map())
+
+    assert result == 1
+    assert not any(args[:2] == ['docker', 'build'] for args in commands)
+    receipts = list(state_root.glob('b09-pr-107-*/qualification.json'))
+    assert len(receipts) == 1
+    receipt = json.loads(receipts[0].read_text())
+    assert receipt['reason'] == 'source_image_absence_unverified'
+    assert receipt['image_cleanup']['status'] == 'not_attempted'
 
 
 def test_b09_cgroup_canary_refuses_changed_engine_before_mutating_it(tmp_path):
