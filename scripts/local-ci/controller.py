@@ -11,6 +11,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -26,6 +27,11 @@ B09_CONFIG = Path.home() / '.config/projectflow-local-ci/b09-full-suite.json'
 B09_SOCKET_ROOT = '/run/projectflow-local-ci'
 B09_RUN_RE = re.compile(r'^pf-ci-[0-9a-f]{16}$')
 B09_REF_RE = re.compile(r'^[A-Za-z0-9._/-]{1,160}$')
+B09_DAEMON_INFO_FORMAT = '{{.ID}}|{{.ServerVersion}}|{{.CgroupDriver}}|{{.CgroupVersion}}'
+B09_TARGET_PR = 107
+B09_PINNED_RUNNER_CONFIG = ROOT / 'b09-full-suite.json'
+B09_OFFICIAL_STATE = Path.home() / '.local/share/projectflow-local-ci/state'
+B09_ONCE_STATE_ROOT = Path.home() / '.local/share/projectflow-local-ci/b09-one-shot'
 
 
 def command(args, *, cwd=None, timeout=60, check=True, data=None):
@@ -282,6 +288,15 @@ def read(path, limit=4096):
             return stream.read(limit).strip()
     except (OSError, UnicodeError):
         return None
+def group_state(path):
+    state = {'path': str(path), 'exists': path.is_dir()}
+    if state['exists']:
+        state.update({
+            'type': read(path / 'cgroup.type'),
+            'controllers': (read(path / 'cgroup.controllers') or '').split()[:64],
+            'subtree_control': (read(path / 'cgroup.subtree_control') or '').split()[:64],
+        })
+    return state
 groups = []
 for line in (read(pathlib.Path('/proc/self/cgroup'), 16384) or '').splitlines()[:16]:
     parts = line.split(':', 2)
@@ -297,9 +312,49 @@ for line in (read(pathlib.Path('/proc/self/mountinfo'), 1048576) or '').splitlin
 snapshot = {'self_cgroup': groups, 'mounts': mounts,
             'controllers': (read(root / 'cgroup.controllers') or '').split()[:64],
             'subtree_control': (read(root / 'cgroup.subtree_control') or '').split()[:64],
-            'type': read(root / 'cgroup.type')}
+            'type': read(root / 'cgroup.type'),
+            'path_states': [group_state(root), group_state(root / 'docker')]}
 print(json.dumps(snapshot, sort_keys=True))
 '''
+
+
+class B09PreflightError(RuntimeError):
+    """Safe, bounded canary preflight failure category."""
+
+
+def b09_daemon_info(run_id, endpoint, expected_engine_id, *, command_runner=None):
+    """Read nested-daemon identity/config through this run's exact private socket."""
+    if not B09_RUN_RE.fullmatch(run_id):
+        raise ValueError('invalid B09 daemon run identity')
+    if endpoint != f'unix://{B09_SOCKET_ROOT}/{run_id}/docker.sock':
+        raise ValueError('B09 daemon info requires the exact per-run socket')
+    command_runner = command_runner or command
+    args = ['docker', 'exec', run_id, 'docker', '--host', endpoint,
+            'info', '--format', B09_DAEMON_INFO_FORMAT]
+    try:
+        result = command_runner(args, check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        return {'status': 'unavailable', 'reason': 'info_timeout'}
+    except (OSError, subprocess.SubprocessError):
+        return {'status': 'unavailable', 'reason': 'info_command_failed'}
+    if result.returncode != 0:
+        return {'status': 'unavailable', 'reason': 'info_command_failed',
+                'exit_code': int(result.returncode)}
+    raw = result.stdout or ''
+    if len(raw) > 1024:
+        return {'status': 'unavailable', 'reason': 'info_output_too_large'}
+    fields = raw.strip().split('|')
+    if len(fields) != 4 or any(not field for field in fields):
+        return {'status': 'unavailable', 'reason': 'info_fields_missing'}
+    engine_id, server_version, cgroup_driver, cgroup_version = fields
+    if cgroup_driver not in ('cgroupfs', 'systemd', 'none') or cgroup_version not in ('1', '2'):
+        return {'status': 'unavailable', 'reason': 'info_fields_invalid'}
+    value = {'engine_id': engine_id, 'server_version': server_version,
+             'cgroup_driver': cgroup_driver, 'cgroup_version': cgroup_version}
+    value['status'] = 'verified' if engine_id == expected_engine_id else 'mismatch'
+    if value['status'] == 'mismatch':
+        value['reason'] = 'engine_identity_mismatch'
+    return value
 
 
 def b09_outer_cgroup_diagnostic(run_id, *, command_runner=None):
@@ -319,11 +374,12 @@ def b09_outer_cgroup_diagnostic(run_id, *, command_runner=None):
             return {'status': 'unavailable', 'reason': 'output_too_large'}
         value = json.loads(raw)
         if (not isinstance(value, dict)
-                or set(value) != {'self_cgroup', 'mounts', 'controllers', 'subtree_control', 'type'}
+                or set(value) != {'self_cgroup', 'mounts', 'controllers', 'subtree_control', 'type', 'path_states'}
                 or not isinstance(value['self_cgroup'], list)
                 or not isinstance(value['mounts'], list)
                 or not isinstance(value['controllers'], list)
                 or not isinstance(value['subtree_control'], list)
+                or not isinstance(value['path_states'], list)
                 or (value['type'] is not None and not isinstance(value['type'], str))):
             return {'status': 'unavailable', 'reason': 'invalid_snapshot'}
         encoded = json.dumps(value, sort_keys=True, separators=(',', ':')).encode()
@@ -367,7 +423,11 @@ def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner
     image_id = None
     stdout = stderr = ''
     exit_code = 0
+    engine_info = b09_daemon_info(
+        run_id, endpoint, engine_id, command_runner=command_runner)
     try:
+        if engine_info['status'] != 'verified':
+            raise B09PreflightError(engine_info.get('reason', 'engine_identity_unverified'))
         command_runner(['docker', 'exec', run_id, 'docker', '--host', endpoint,
                         'pull', B09_CANARY_IMAGE], timeout=180)
         image_result = command_runner(
@@ -391,6 +451,9 @@ def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner
         stdout = exc.stdout or ''
         stderr = exc.stderr or ''
         stderr += '\ncanary preparation or launch command failed'
+    except B09PreflightError as exc:
+        exit_code = 1
+        stderr = f'canary preflight failed: {exc}'
     except Exception as exc:  # fail closed, retain error class without arbitrary runner output
         exit_code = 1
         stderr = f'canary runner error: {type(exc).__name__}'
@@ -398,38 +461,52 @@ def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner
     outer_cgroup = (b09_outer_cgroup_diagnostic(run_id, command_runner=command_runner)
                     if exit_code == 125 else {'status': 'not_requested'})
 
-    cleanup = 'unknown'
+    cleanup = 'not_started'
     inspect_args = ['docker', 'exec', run_id, 'docker', '--host', endpoint,
                     'inspect', canary_name]
-    inspected = command_runner(inspect_args, check=False, timeout=10)
-    if inspected.returncode == 0:
+    if engine_info['status'] != 'verified':
+        cleanup = 'engine_identity_unverified'
+    else:
         try:
-            objects = json.loads(inspected.stdout)
-            item = objects[0] if isinstance(objects, list) and len(objects) == 1 else {}
-            labels = (item.get('Config', {}).get('Labels') or {})
-            if (item.get('Name', '').lstrip('/') != canary_name
-                    or not re.fullmatch(r'[0-9a-f]{64}', item.get('Id', ''))
-                    or labels.get('projectflow.local-ci.canary') != 'owned'
-                    or labels.get('projectflow.local-ci.parent-run') != run_id):
-                cleanup = 'ownership_mismatch'
+            cleanup_info = b09_daemon_info(
+                run_id, endpoint, engine_id, command_runner=command_runner)
+            if cleanup_info['status'] != 'verified':
+                cleanup = 'engine_identity_unverified'
             else:
-                removed = command_runner(
-                    ['docker', 'exec', run_id, 'docker', '--host', endpoint, 'rm', '-f', item['Id']],
-                    check=False, timeout=10)
-                cleanup = 'removed_exact_owned_id' if removed.returncode == 0 else 'remove_failed'
-        except (ValueError, IndexError, TypeError, KeyError):
-            cleanup = 'inspection_unparseable'
-    elif 'no such object' in (inspected.stderr or '').lower():
-        cleanup = 'verified_absent'
-    if cleanup in ('verified_absent', 'removed_exact_owned_id'):
-        engine = command_runner(['docker', 'exec', run_id, 'docker', '--host', endpoint,
-                                 'info', '--format', '{{.ID}}'], check=False, timeout=10)
-        if engine.returncode != 0 or engine.stdout.strip() != engine_id:
-            cleanup = 'engine_identity_unverified'
-        elif cleanup == 'removed_exact_owned_id':
-            remaining = command_runner(inspect_args, check=False, timeout=10)
-            if not (remaining.returncode != 0 and 'no such object' in (remaining.stderr or '').lower()):
-                cleanup = 'cleanup_unverified'
+                inspected = command_runner(inspect_args, check=False, timeout=10)
+                if inspected.returncode == 0:
+                    objects = json.loads(inspected.stdout)
+                    item = objects[0] if isinstance(objects, list) and len(objects) == 1 else {}
+                    labels = (item.get('Config', {}).get('Labels') or {})
+                    if (item.get('Name', '').lstrip('/') != canary_name
+                            or not re.fullmatch(r'[0-9a-f]{64}', item.get('Id', ''))
+                            or labels.get('projectflow.local-ci.canary') != 'owned'
+                            or labels.get('projectflow.local-ci.parent-run') != run_id):
+                        cleanup = 'ownership_mismatch'
+                    else:
+                        remove_info = b09_daemon_info(
+                            run_id, endpoint, engine_id, command_runner=command_runner)
+                        if remove_info['status'] != 'verified':
+                            cleanup = 'engine_identity_unverified'
+                        else:
+                            removed = command_runner(
+                                ['docker', 'exec', run_id, 'docker', '--host', endpoint,
+                                 'rm', '-f', item['Id']], check=False, timeout=10)
+                            if removed.returncode != 0:
+                                cleanup = 'remove_failed'
+                            else:
+                                remaining = command_runner(inspect_args, check=False, timeout=10)
+                                cleanup = ('verified_absent' if remaining.returncode != 0
+                                           and 'no such object' in (remaining.stderr or '').lower()
+                                           else 'cleanup_unverified')
+                elif 'no such object' in (inspected.stderr or '').lower():
+                    cleanup = 'verified_absent'
+                else:
+                    cleanup = 'inspection_failed'
+        except subprocess.TimeoutExpired:
+            cleanup = 'cleanup_timeout'
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, IndexError):
+            cleanup = 'cleanup_failed'
     valid = False
     payload = {}
     if exit_code == 0:
@@ -466,7 +543,7 @@ def run_b09_cgroup_canary(run_id, endpoint, engine_id, folder, *, command_runner
     receipt = {
         'schema_version': 1, 'status': status_value, 'run_id': run_id,
         'docker_endpoint': endpoint, 'engine_id': engine_id, 'container': canary_name,
-        'image_id': image_id,
+        'image_id': image_id, 'engine_info': engine_info,
         'exit_code': exit_code, 'cleanup': cleanup,
         'outer_cgroup': outer_cgroup,
         'limits': {'network': 'none', 'cpus': '0.5', 'memory': '128m', 'pids': 32,
@@ -541,7 +618,7 @@ def atomic_json(path, obj):
     tmp.replace(path)
 
 
-def run_pr(pr, state, b09_config=None):
+def run_pr(pr, state, b09_config=None, *, image_ref=IMAGE, runner_source=None):
     head, base = identity(pr)
     b09_mode = b09_config is not None
     if b09_mode and not b09_candidate_matches(pr, b09_config):
@@ -559,12 +636,15 @@ def run_pr(pr, state, b09_config=None):
                 status(head, old['status'], old['description'])
                 old['published'] = True
                 atomic_json(result_path, old)
-            return
+            return old
         (remove_b09_owned if b09_mode else remove_owned)(old.get('container'))
     folder.mkdir(parents=True, exist_ok=True)
     result = {'repository': REPO, 'pr': pr['number'], 'head': head, 'base': base,
               'base_ref': pr['base']['ref'], 'mode': 'b09-full-suite' if b09_mode else 'official',
-              'started_at': time.time(), 'status': 'pending', 'description': key}
+              'started_at': time.time(), 'status': 'pending', 'description': key,
+              'image_ref': image_ref}
+    if runner_source:
+        result['runner_source'] = dict(runner_source)
     result['container'] = 'pf-ci-' + uuid.uuid4().hex[:16]
     atomic_json(result_path, result)
     if not b09_mode:
@@ -582,7 +662,8 @@ def run_pr(pr, state, b09_config=None):
                      'merge', '--no-edit', '--no-ff', base], cwd=repo)
             result['tested_commit'] = command(['git', 'rev-parse', 'HEAD'], cwd=repo).stdout.strip()
             result['tested_tree'] = command(['git', 'rev-parse', 'HEAD^{tree}'], cwd=repo).stdout.strip()
-            result['image_id'] = command(['docker', 'image', 'inspect', IMAGE, '--format', '{{.Id}}']).stdout.strip()
+            result['image_id'] = command(
+                ['docker', 'image', 'inspect', image_ref, '--format', '{{.Id}}']).stdout.strip()
             if not current_check():
                 raise RuntimeError('SUPERSEDED before execution')
             if b09_mode:
@@ -612,7 +693,7 @@ def run_pr(pr, state, b09_config=None):
                 result['cgroup_canary'] = {
                     key: canary_receipt[key] for key in (
                         'status', 'run_id', 'engine_id', 'exit_code', 'cleanup',
-                        'log_sha256', 'junit_sha256', 'outer_cgroup')
+                        'log_sha256', 'junit_sha256', 'outer_cgroup', 'engine_info')
                 }
                 if canary_receipt['status'] != 'passed':
                     raise RuntimeError(
@@ -706,13 +787,156 @@ def run_pr(pr, state, b09_config=None):
             status(head, result['status'], result['description'])
             result['published'] = True
             atomic_json(result_path, result)
+    return result
+
+
+def _private_state_dir(path, *, official_state):
+    path = Path(path)
+    if path.is_symlink():
+        raise ValueError('B09 one-shot state directory cannot be a symlink')
+    resolved = path.resolve(strict=False)
+    official = Path(official_state).resolve(strict=False)
+    if (resolved == official or resolved in official.parents or official in resolved.parents):
+        raise ValueError('B09 one-shot state must be separate from official CI state')
+    if not path.exists():
+        path.mkdir(parents=True, mode=0o700)
+        os.chmod(path, 0o700)
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+            or stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError('B09 one-shot state must be owner-owned mode 0700')
+    return path.resolve(strict=True)
+
+
+def _try_lock(path, *, create=False):
+    flags = os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0)
+    if create:
+        flags |= os.O_CREAT
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as exc:
+        raise RuntimeError('required local CI lock is unavailable') from exc
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        os.close(fd)
+        raise RuntimeError('another local CI or B09 one-shot job is active') from exc
+    return os.fdopen(fd, 'r+')
+
+
+def _b09_once_config(configs):
+    expected_doc = json.loads(B09_PINNED_RUNNER_CONFIG.read_text(encoding='utf-8'))
+    expected = {item['pr']: item for item in expected_doc.get('runs', [])}
+    if (set(configs) != {B09_TARGET_PR} or expected != configs
+            or expected_doc.get('schema_version') != 1):
+        raise ValueError('one-shot accepts only the checked-in exact PR107 pin')
+    return configs[B09_TARGET_PR]
+
+
+def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
+                 runner_sha, official_state=B09_OFFICIAL_STATE,
+                 command_runner=None, api_get=None, run=None, config_loader=None):
+    """Run the pinned B09 guest once without joining the status publisher queue."""
+    if not SHA.fullmatch(str(runner_sha)):
+        raise ValueError('an exact reviewed runner source SHA is required')
+    command_runner = command_runner or command
+    api_get = api_get or api
+    run = run or run_pr
+    config_loader = config_loader or load_b09_config
+    configs = config_loader(config_path)
+    config = _b09_once_config(configs)
+
+    official_state = Path(official_state).resolve(strict=True)
+    official_lock_path = official_state / 'worker.lock'
+    if not official_lock_path.is_file() or official_lock_path.is_symlink():
+        raise RuntimeError('official local CI worker lock is missing or unsafe')
+    root = _private_state_dir(state_root, official_state=official_state)
+    shared_lock = _try_lock(official_lock_path)
+    try:
+        one_shot_lock = _try_lock(root / 'worker.lock', create=True)
+        try:
+            repo_root = ROOT.parent.parent
+            actual_sha = command_runner(['git', 'rev-parse', 'HEAD'], cwd=repo_root).stdout.strip()
+            if actual_sha != runner_sha or not SHA.fullmatch(actual_sha):
+                raise ValueError('runner checkout does not match the requested exact source SHA')
+            dirty = command_runner(
+                ['git', 'status', '--porcelain', '--untracked-files=normal'], cwd=repo_root).stdout
+            tree = command_runner(['git', 'rev-parse', 'HEAD^{tree}'], cwd=repo_root).stdout.strip()
+            if dirty:
+                raise ValueError('runner checkout must be clean for B09 one-shot')
+            if not SHA.fullmatch(tree):
+                raise ValueError('runner source tree identity is invalid')
+
+            candidate = api_get(f'repos/{REPO}/pulls/{B09_TARGET_PR}')
+            if not b09_candidate_matches(candidate, config):
+                raise ValueError('PR107 no longer matches the exact reviewed head/base pin')
+
+            image_ref = f'projectflow-local-ci:b09-once-{runner_sha[:12]}'
+            existing = command_runner(
+                ['docker', 'image', 'inspect', image_ref], check=False, timeout=10)
+            if existing.returncode == 0:
+                raise RuntimeError('source-specific B09 image tag already exists; refusing reuse')
+            with tempfile.TemporaryDirectory(prefix='image-context-', dir=root) as context_name:
+                context = Path(context_name)
+                shutil.copyfile(ROOT / 'Dockerfile', context / 'Dockerfile')
+                shutil.copyfile(ROOT / 'b09-dind-entrypoint.sh', context / 'b09-dind-entrypoint.sh')
+                command_runner([
+                    'docker', 'build', '--tag', image_ref,
+                    '--label', f'io.projectflow.local-ci.qualifier-source={runner_sha}',
+                    '--file', str(context / 'Dockerfile'), str(context),
+                ], timeout=900)
+            image = command_runner([
+                'docker', 'image', 'inspect', image_ref, '--format',
+                '{{.Id}}|{{index .Config.Labels "io.projectflow.local-ci.qualifier-source"}}',
+            ], timeout=10).stdout.strip().split('|')
+            if (len(image) != 2 or not re.fullmatch(r'sha256:[0-9a-f]{64}', image[0])
+                    or image[1] != runner_sha):
+                raise RuntimeError('source-specific B09 image identity could not be proven')
+
+            state = root / (
+                f'b09-pr-{B09_TARGET_PR}-{config["head_sha"][:12]}-'
+                f'{config["base_sha"][:12]}-runner-{runner_sha[:12]}')
+            if not state.exists():
+                state.mkdir(mode=0o700)
+            state_info = state.lstat()
+            if (not stat.S_ISDIR(state_info.st_mode) or state_info.st_uid != os.getuid()
+                    or stat.S_IMODE(state_info.st_mode) != 0o700):
+                raise ValueError('per-run B09 evidence state must be owner-owned mode 0700')
+            result = run(candidate, state, b09_config=config, image_ref=image_ref,
+                         runner_source={'commit': runner_sha, 'tree': tree,
+                                        'image_id': image[0], 'image_ref': image_ref})
+            result_path = (state / 'runs' /
+                           f'b09-pr-{B09_TARGET_PR}-{config["head_sha"][:12]}-'
+                           f'{config["base_sha"][:12]}' / 'result.json')
+            print(f'B09 one-shot {result.get("status", "unknown")}; receipt={result_path}')
+            return 0 if result.get('status') == 'success' else 1
+        finally:
+            one_shot_lock.close()
+    finally:
+        shared_lock.close()
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--state', type=Path, required=True)
+    parser.add_argument('--state', type=Path)
     parser.add_argument('--b09-config', type=Path, default=B09_CONFIG)
+    parser.add_argument('--b09-once', action='store_true',
+                        help='run only the pinned PR107 qualification without publishing status')
+    parser.add_argument('--b09-once-state-root', type=Path, default=B09_ONCE_STATE_ROOT)
+    parser.add_argument('--runner-source-sha')
     args = parser.parse_args()
+    if args.b09_once:
+        if args.state is not None or not args.runner_source_sha:
+            parser.error('--b09-once requires --runner-source-sha and forbids --state')
+        try:
+            return run_b09_once(config_path=args.b09_config,
+                                state_root=args.b09_once_state_root,
+                                runner_sha=args.runner_source_sha)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            print(f'B09 one-shot refused/failed: {type(exc).__name__}', file=sys.stderr)
+            return 2
+    if args.state is None:
+        parser.error('--state is required for the normal publisher')
     state = args.state.resolve()
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     with (state / 'worker.lock').open('w') as lock:
@@ -743,7 +967,8 @@ def main():
             if b09_candidate_matches(candidate, config):
                 run_pr(candidate, state, b09_config=config)
         atomic_json(state / 'heartbeat.json', {'checked_at': time.time(), 'open_prs': len(prs)})
+    return 0
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

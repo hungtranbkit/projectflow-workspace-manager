@@ -3,6 +3,7 @@ import importlib.util
 import hashlib
 import json
 import os
+import stat
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -114,6 +115,53 @@ def b09_pr():
 def b09_config():
     return {'enabled': True, 'pr': 107, 'head_sha': 'c'*40,
             'base_ref': 'agent/codex/b10-archify-exit-20261128', 'base_sha': 'd'*40}
+
+
+def b09_info(engine_id='nested-engine', version='27.5.1', driver='cgroupfs', cgroup_version='2'):
+    return SimpleNamespace(returncode=0,
+                           stdout=f'{engine_id}|{version}|{driver}|{cgroup_version}\n', stderr='')
+
+
+def b09_cgroup_snapshot():
+    return {'self_cgroup': [{'hierarchy': '0', 'controllers': '', 'path': '/docker/job'}],
+            'mounts': [{'root': '/', 'mountpoint': '/sys/fs/cgroup', 'options': 'rw'}],
+            'controllers': ['cpu', 'memory', 'pids'], 'subtree_control': [],
+            'type': 'domain', 'path_states': [
+                {'path': '/sys/fs/cgroup', 'exists': True, 'type': 'domain',
+                 'controllers': ['cpu', 'memory', 'pids'], 'subtree_control': ['+cpu', '+memory']},
+                {'path': '/sys/fs/cgroup/docker', 'exists': True, 'type': 'domain',
+                 'controllers': ['cpu', 'memory', 'pids'], 'subtree_control': []},
+            ]}
+
+
+def b09_exact_config_map():
+    document = json.loads(ci.B09_PINNED_RUNNER_CONFIG.read_text())
+    return {item['pr']: item for item in document['runs']}
+
+
+def b09_exact_pr():
+    pin = b09_exact_config_map()[ci.B09_TARGET_PR]
+    return {'number': pin['pr'], 'state': 'open', 'draft': True,
+            'user': {'login': ci.OWNER},
+            'head': {'sha': pin['head_sha'], 'repo': {'full_name': ci.REPO}},
+            'base': {'sha': pin['base_sha'], 'ref': pin['base_ref']}}
+
+
+def b09_official_state(tmp_path):
+    official = tmp_path / 'official-state'
+    official.mkdir(mode=0o700)
+    (official / 'worker.lock').touch(mode=0o600)
+    return official
+
+
+def b09_git_command_response(args, runner_sha, runner_tree):
+    if args[:3] == ['git', 'rev-parse', 'HEAD']:
+        return SimpleNamespace(returncode=0, stdout=runner_sha + '\n', stderr='')
+    if args[:3] == ['git', 'rev-parse', 'HEAD^{tree}']:
+        return SimpleNamespace(returncode=0, stdout=runner_tree + '\n', stderr='')
+    if args[:3] == ['git', 'status', '--porcelain']:
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+    return None
 
 
 def test_b09_config_is_private_and_pins_exact_source(tmp_path):
@@ -244,6 +292,190 @@ def test_b09_cgroup_canary_rejects_unowned_endpoint_before_docker(tmp_path):
     assert calls == []
 
 
+def test_b09_one_shot_refuses_active_publisher_lock_before_docker_or_api(tmp_path):
+    official = b09_official_state(tmp_path)
+    held = (official / 'worker.lock').open('r+')
+    import fcntl
+    fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    calls = []
+    with pytest.raises(RuntimeError, match='another local CI'):
+        ci.run_b09_once(
+            config_path=tmp_path / 'private-config.json', state_root=tmp_path / 'one-shot',
+            runner_sha='a'*40, official_state=official,
+            command_runner=lambda args, **kwargs: calls.append(args),
+            api_get=lambda path: pytest.fail('must not read GitHub while publisher lock is held'),
+            run=lambda *args, **kwargs: pytest.fail('must not run B09 while publisher lock is held'),
+            config_loader=lambda _: b09_exact_config_map())
+    held.close()
+    assert calls == []
+
+
+def test_b09_one_shot_refuses_wrong_runner_source_before_build_or_pr_lookup(tmp_path):
+    official = b09_official_state(tmp_path)
+    calls = []
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        if args[:3] == ['git', 'rev-parse', 'HEAD']:
+            return SimpleNamespace(returncode=0, stdout='b'*40+'\n', stderr='')
+        if args[:3] == ['git', 'status', '--porcelain']:
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+        raise AssertionError(f'unexpected command before source validation: {args}')
+
+    with pytest.raises(ValueError, match='exact source SHA'):
+        ci.run_b09_once(
+            config_path=tmp_path / 'private-config.json', state_root=tmp_path / 'one-shot',
+            runner_sha='a'*40, official_state=official, command_runner=command_runner,
+            api_get=lambda path: pytest.fail('wrong runner source must be rejected before PR lookup'),
+            run=lambda *args, **kwargs: pytest.fail('wrong runner source must not run'),
+            config_loader=lambda _: b09_exact_config_map())
+    assert not any(args[0] == 'docker' for args in calls)
+
+
+def test_b09_one_shot_refuses_stale_pr_pin_before_building_image(tmp_path):
+    official = b09_official_state(tmp_path)
+    calls = []
+    runner_sha, runner_tree = 'a'*40, 'b'*40
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        response = b09_git_command_response(args, runner_sha, runner_tree)
+        return response or SimpleNamespace(returncode=1, stdout='', stderr='not found')
+
+    stale = b09_exact_pr()
+    stale['head']['sha'] = 'c'*40
+    with pytest.raises(ValueError, match='exact reviewed head/base pin'):
+        ci.run_b09_once(
+            config_path=tmp_path / 'private-config.json', state_root=tmp_path / 'one-shot',
+            runner_sha=runner_sha, official_state=official, command_runner=command_runner,
+            api_get=lambda path: stale, run=lambda *args, **kwargs: pytest.fail('stale pin ran'),
+            config_loader=lambda _: b09_exact_config_map())
+    assert not any(args[0] == 'docker' for args in calls)
+
+
+def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path, monkeypatch):
+    official = b09_official_state(tmp_path)
+    state_root = tmp_path / 'one-shot'
+    runner_sha, runner_tree = 'a'*40, 'b'*40
+    calls = []
+    run_calls = []
+    monkeypatch.setattr(ci, 'status', lambda *args, **kwargs: pytest.fail('B09 one-shot published CI status'))
+
+    def command_runner(args, **kwargs):
+        calls.append((args, kwargs))
+        git_result = b09_git_command_response(args, runner_sha, runner_tree)
+        if git_result:
+            return git_result
+        if args[:3] == ['docker', 'image', 'inspect'] and '--format' not in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='not found')
+        if args[:2] == ['docker', 'build']:
+            context = Path(args[-1])
+            assert context.is_relative_to(state_root)
+            assert sorted(path.name for path in context.iterdir()) == [
+                'Dockerfile', 'b09-dind-entrypoint.sh']
+            return SimpleNamespace(returncode=0, stdout='built', stderr='')
+        if args[:3] == ['docker', 'image', 'inspect']:
+            return SimpleNamespace(returncode=0,
+                                   stdout='sha256:'+'d'*64+'|'+runner_sha+'\n', stderr='')
+        raise AssertionError(f'unexpected one-shot command: {args}')
+
+    def fake_run(pr, state, *, b09_config, image_ref, runner_source):
+        run_calls.append((pr, state, b09_config, image_ref, runner_source))
+        assert state.is_relative_to(state_root)
+        assert stat.S_IMODE(state.stat().st_mode) == 0o700
+        return {'status': 'success'}
+
+    result = ci.run_b09_once(
+        config_path=tmp_path / 'private-config.json', state_root=state_root,
+        runner_sha=runner_sha, official_state=official, command_runner=command_runner,
+        api_get=lambda path: b09_exact_pr(), run=fake_run,
+        config_loader=lambda _: b09_exact_config_map())
+
+    assert result == 0
+    assert len(run_calls) == 1
+    assert run_calls[0][3] == f'projectflow-local-ci:b09-once-{runner_sha[:12]}'
+    assert run_calls[0][4] == {'commit': runner_sha, 'tree': runner_tree,
+                               'image_id': 'sha256:'+'d'*64,
+                               'image_ref': run_calls[0][3]}
+    assert any(args[:2] == ['docker', 'build'] for args, _ in calls)
+    assert not any('status' in args and args[:2] == ['gh', 'api'] for args, _ in calls)
+
+
+def test_b09_cgroup_canary_refuses_changed_engine_before_mutating_it(tmp_path):
+    run_id = 'pf-ci-'+'1'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    calls = []
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('other-engine')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'expected-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['status'] == 'failed'
+    assert receipt['engine_info']['status'] == 'mismatch'
+    assert receipt['cleanup'] == 'engine_identity_unverified'
+    assert not any('pull' in args or 'run' in args or 'rm' in args for args in calls)
+    assert (tmp_path / 'b09-cgroup-canary.json').is_file()
+
+
+def test_b09_cgroup_canary_writes_failure_receipt_when_cleanup_probe_times_out(tmp_path):
+    run_id = 'pf-ci-'+'2'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+    calls = []
+
+    def command_runner(args, **kwargs):
+        calls.append(args)
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('expected-engine')
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + '2'*64 + '\n', stderr='')
+        if 'run' in args:
+            return SimpleNamespace(returncode=125, stdout='', stderr='cgroup v2 invalid state')
+        if 'python3' in args:
+            return SimpleNamespace(returncode=0, stdout=json.dumps(b09_cgroup_snapshot()), stderr='')
+        if 'inspect' in args:
+            raise subprocess.TimeoutExpired(args, 10)
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'expected-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['status'] == 'failed' and receipt['cleanup'] == 'cleanup_timeout'
+    assert receipt['exit_code'] == 125
+    assert (tmp_path / 'b09-cgroup-canary.json').is_file()
+    assert '<failure' in (tmp_path / 'b09-cgroup-canary.xml').read_text()
+    assert not any('rm' in args for args in calls)
+
+
+def test_b09_cgroup_canary_missing_resource_cap_fields_fails_closed(tmp_path):
+    run_id = 'pf-ci-'+'3'*16
+    endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
+
+    def command_runner(args, **kwargs):
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('expected-engine')
+        if 'image' in args and 'inspect' in args:
+            return SimpleNamespace(returncode=0, stdout='sha256:' + '3'*64 + '\n', stderr='')
+        if 'run' in args:
+            return SimpleNamespace(returncode=0, stdout='{}', stderr='')
+        if 'inspect' in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+    receipt = ci.run_b09_cgroup_canary(
+        run_id, endpoint, 'expected-engine', tmp_path, command_runner=command_runner)
+
+    assert receipt['status'] == 'failed' and receipt['exit_code'] == 1
+    assert receipt['observed'] is None
+    assert 'expected cgroup-v2 limits' in (tmp_path / 'b09-cgroup-canary.log').read_text()
+
+
 def test_b09_cgroup_canary_records_exit_junit_and_exact_cleanup(tmp_path):
     run_id = 'pf-ci-'+'a'*16
     endpoint = f'unix://{ci.B09_SOCKET_ROOT}/{run_id}/docker.sock'
@@ -261,8 +493,8 @@ def test_b09_cgroup_canary_records_exit_junit_and_exact_cleanup(tmp_path):
             return SimpleNamespace(returncode=0, stdout=payload, stderr='')
         if 'inspect' in args:
             return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
-        if 'info' in args:
-            return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('nested-engine')
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     receipt = ci.run_b09_cgroup_canary(
@@ -294,10 +526,13 @@ def test_b09_cgroup_canary_preserves_exit_125_and_verified_cleanup(tmp_path):
                 'mounts': [{'root': '/', 'mountpoint': '/sys/fs/cgroup', 'options': 'rw'}],
                 'controllers': ['cpu', 'memory', 'pids'],
                 'subtree_control': [], 'type': 'domain',
+                'path_states': b09_cgroup_snapshot()['path_states'],
             }), stderr='')
         if 'inspect' in args:
             return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
-        if 'info' in args:
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('nested-engine')
+        if '{{.ID}}' in args:
             return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
@@ -308,7 +543,10 @@ def test_b09_cgroup_canary_preserves_exit_125_and_verified_cleanup(tmp_path):
     assert receipt['status'] == 'failed'
     assert 'cgroup v2 invalid state' in (tmp_path / 'b09-cgroup-canary.log').read_text()
     assert receipt['outer_cgroup']['status'] == 'captured'
-    assert receipt['outer_cgroup']['snapshot']['controllers'] == ['cpu', 'memory', 'pids']
+    assert receipt['outer_cgroup']['snapshot']['path_states'][1]['path'] == '/sys/fs/cgroup/docker'
+    assert receipt['engine_info'] == {
+        'engine_id': 'nested-engine', 'server_version': '27.5.1',
+        'cgroup_driver': 'cgroupfs', 'cgroup_version': '2', 'status': 'verified'}
     assert receipt['outer_cgroup']['sha256']
     assert [args for args in calls if 'python3' in args] == [
         ['docker', 'exec', run_id, 'python3', '-c', ci.B09_OUTER_CGROUP_SCRIPT]]
@@ -343,8 +581,8 @@ def test_b09_cgroup_canary_classifies_timeout_and_records_junit(tmp_path):
             raise subprocess.TimeoutExpired(args, 60, stderr='probe hung')
         if 'inspect' in args:
             return SimpleNamespace(returncode=1, stdout='', stderr='Error: No such object: canary')
-        if 'info' in args:
-            return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('nested-engine')
         return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     receipt = ci.run_b09_cgroup_canary(
@@ -372,7 +610,9 @@ def test_b09_cgroup_canary_never_removes_resource_with_mismatched_owner_labels(t
             return SimpleNamespace(returncode=0, stdout='{}', stderr='')
         if 'inspect' in args:
             return SimpleNamespace(returncode=0, stdout=json.dumps([foreign]), stderr='')
-        return SimpleNamespace(returncode=0, stdout='nested-engine\n', stderr='')
+        if ci.B09_DAEMON_INFO_FORMAT in args:
+            return b09_info('nested-engine')
+        return SimpleNamespace(returncode=0, stdout='', stderr='')
 
     receipt = ci.run_b09_cgroup_canary(
         run_id, endpoint, 'nested-engine', tmp_path, command_runner=command_runner)
@@ -482,6 +722,8 @@ def test_b09_controller_runs_full_guest_with_real_identity_contract_and_no_statu
                 return SimpleNamespace(returncode=0, stdout=value+'\n')
             if 'which' in args:
                 return SimpleNamespace(returncode=0, stdout='/usr/bin/docker\n')
+            if ci.B09_DAEMON_INFO_FORMAT in args:
+                return b09_info('engine-id-actual')
             if 'info' in args:
                 return SimpleNamespace(returncode=0, stdout='engine-id-actual\n')
         if args[:2] == ['docker', 'cp'] and args[2].endswith(':/work/evidence/.'):

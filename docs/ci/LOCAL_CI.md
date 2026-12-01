@@ -90,9 +90,47 @@ The checked-in B09 allowlist pins PR #107 head
 `00d4b812a0da3ffc9a0ae0b89977cc54490fee6a`. If either source moves, the runner
 does not execute the old pin; the owner must review and update that entry.
 Installation copies this config only if no operator config already exists.
-The source/controller delta is staged in PR #47 and is not active on Dell until
-normal independent review and the owner-controlled `scripts/local-ci/install.sh`
-release step. After install, inspect `systemctl --user status
+The source/controller delta is staged for normal independent review and is not
+active on Dell until an owner-controlled release.
+
+### Isolated one-shot B09 qualification (owner-invoked)
+
+After independent review of the exact controller source and approval for the
+test-only run, an owner may invoke the source checkout directly without
+installing it or changing the active publisher:
+
+```sh
+python3 scripts/local-ci/controller.py \
+  --b09-once \
+  --runner-source-sha <reviewed-clean-controller-commit> \
+  --b09-config "$HOME/.config/projectflow-local-ci/b09-full-suite.json" \
+  --b09-once-state-root "$HOME/.local/share/projectflow-local-ci/b09-one-shot"
+```
+
+The private config must already exist as an owner-owned mode-0600 file inside
+an owner-owned mode-0700 directory. The command refuses a dirty or mismatched
+controller checkout, any config other than the checked-in exact PR107 pin, a
+changed PR107 head/base, an active worker lock, a shared state directory, or a
+pre-existing source-specific image tag. It builds a distinct image tagged with
+the controller commit, uses a separate private state tree, and runs the
+existing per-run container contract with its 2 CPU / 4 GiB / 2048 PID outer
+limits, private nested daemon socket, no host bind mounts and no host network.
+It does not write GitHub statuses or stop/replace the systemd timer/service.
+The shared worker lock prevents overlap with the ordinary publisher; the timer
+may attempt and quickly skip a tick while the lock is held. Evidence is written
+under the one-shot state tree and the command prints its exact `result.json`
+path. The per-run controller receipt includes exact PR/base/tested-source
+identity, source-specific image digest, cgroup-v2 canary JUnit, nested daemon
+version/cgroup driver/version, and (for exit 125) outer cgroup and
+`/sys/fs/cgroup/docker` type/controller/subtree-control fields.
+
+The command still uses the existing host Docker API to build the unique outer
+image and create the normal privileged trusted-runner container. It must only
+be invoked by the Dell runner owner after review and authorization; this
+repository change does not grant that authority. Do not invoke from an
+unreviewed checkout or use it as the official status publisher.
+
+After the reviewed owner release, inspect `systemctl --user status
 projectflow-local-ci.timer projectflow-local-ci.service` and private evidence at
 `state/runs/b09-pr-107-*/result.json`. The local-ci/verify publisher remains
 limited to the original fast/remaining run.
@@ -129,7 +167,9 @@ those unit tests or a partial Docker-free local run for the full merge gate.
 B09 runner tests additionally cover private exact-source config, mismatched PR
 or owner identity, run/container labels, host mount and host-network rejection,
 private socket args, exact-source/JUnit/log receipt verification and exact-run
-cleanup. Run `python3 -m pytest -q tests/test_local_ci_controller.py` plus
+cleanup, engine identity before mutation, bounded cleanup failures, and the
+one-shot refusal/no-status contract. Run
+`python3 -m pytest -q tests/test_local_ci_controller.py` plus
 `python3 -m py_compile scripts/local-ci/controller.py tests/test_local_ci_controller.py`,
 `bash -n scripts/local-ci/guest.sh scripts/local-ci/install.sh`, and
 `sh -n scripts/local-ci/b09-dind-entrypoint.sh`. Live B09 acceptance still
