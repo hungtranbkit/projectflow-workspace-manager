@@ -12,8 +12,11 @@
   `39a368461abce53d05e367b2387b9df6529c665c` (tree
   `66dfb7e1a0d3a499958be7d025e7e6fbdc940cfd`) verifies source label, digest,
   and sole tag before removing the exact one-shot image tag. It records cleanup
-  status in `qualification.json`. Handoff-only commits also follow. The
-  candidate adds an owner-invoked
+  status in `qualification.json`, followed by preflight commit
+  `89e64c5aec1c4d3174f9ff6d399acf32d7fa6adb` (tree
+  `f9ffeeee11e755a6e3220968c702df2299221924`), which requires affirmative
+  Docker “no such image” evidence before building and emits a refusal receipt
+  otherwise. Handoff-only commits also follow. The candidate adds an owner-invoked
   `--b09-once` mode to
   `scripts/local-ci/controller.py`, separate private state and a runner-SHA
   labeled image, exact PR #107 pin checks before build, a shared lock with the
@@ -24,9 +27,9 @@
   `/sys/fs/cgroup/docker` type/controller/subtree state. Canary mutation now
   fails closed on engine mismatch; cleanup exceptions/timeouts preserve a
   failed JSON/JUnit receipt.
-- `tests/test_local_ci_controller.py`: 33 tests passed with Docker omitted from
+- `tests/test_local_ci_controller.py`: 34 tests passed with Docker omitted from
   PATH, exit 0; JUnit SHA-256
-  `82c85edc0e35725f9c62ba46b9e6832a46be566408fc18cfe00d2f9d55d2b4b0`.
+  `120d36fa641d3afbbd785bcb874684830627e5aab57999d1064d94666c113223`.
   Python source/test compilation, shell syntax checks, and `git diff --check`
   passed. No Docker daemon or actual cgroup canary was accessed; this is mocked
   source verification, not B09 acceptance.
