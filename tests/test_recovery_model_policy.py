@@ -217,7 +217,7 @@ def test_malformed_toolless_model_json_falls_back_and_preserves_receipt(client, 
         provider_available=lambda provider: provider=="claude")
     result=advisor.advise({"failure":"sanitized blocker observation","epoch":"one-shot"},["probe:single"])
     assert result=={"source":"DETERMINISTIC_FALLBACK","allowed_action":"VERIFY",
-                    "reason":"AI_PROPOSAL_INVALID"}
+                    "reason":"AI_PROPOSAL_JSON_INVALID"}
     row=client.app.state.db.one("SELECT details FROM workspace_events WHERE action='RECOVERY_AI_FAILED' ORDER BY id DESC LIMIT 1")
     details=json.loads(row["details"])
     assert details["provider_receipt"]=={"provider":"claude","resolved_model":"claude-opus-5-5",
@@ -272,7 +272,7 @@ def test_recovery_advice_rejects_wrong_evidence_refs_and_falls_back(client, tmp_
                                       provider_available=lambda provider: provider == "claude")
     result = advisor.advise({"task_id": 1, "failure": "UNKNOWN", "epoch": 2}, ["task:1"])
     assert result == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
-                      "reason": "AI_PROPOSAL_INVALID"}
+                      "reason": "AI_PROPOSAL_EVIDENCE_INVALID"}
     assert client.app.state.db.one("SELECT COUNT(*) c FROM workspace_events WHERE action='RECOVERY_AI_PROPOSAL'")["c"] == 0
 
 
@@ -337,4 +337,5 @@ def test_advisory_prompt_discloses_exact_validator_owner_and_target_values(clien
     assert json.loads(constraints_text) == {
         "owner": ["", "Change owner", "Release owner", "named owner"],
         "target": ["", "current-task", "session:17", "task:91"],
+        "evidence_refs": ["session:17", "task:91"],
     }
