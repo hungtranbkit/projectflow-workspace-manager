@@ -8,6 +8,7 @@ import json
 import subprocess
 
 import pytest
+from tests.pfs_test_helpers import install_fake_agent_launchers, install_fake_invoker_runner
 
 from tests.test_autonomous_execution import register, new_change, materialize_task
 from tests.test_worktree_manager import _select_and_create_workspace
@@ -26,7 +27,7 @@ def set_fake(client, payload):
             stdout = json.dumps(env)
             stderr = ""
         return R()
-    client.app.state.code_review_service.invoker.runner = runner
+    install_fake_invoker_runner(client.app.state.code_review_service.invoker, runner)
 
 
 PASS = {"verdict": "PASS", "findings": [], "summary": "looks good"}
@@ -181,7 +182,7 @@ def test_code_review_uses_real_diff_not_builder_reasoning(client, git_repo):
             stdout = json.dumps(envelope(PASS))
             stderr = ""
         return R()
-    client.app.state.code_review_service.invoker.runner = runner
+    install_fake_invoker_runner(client.app.state.code_review_service.invoker, runner)
     client.post(f"/api/tasks/{tid}/review/code")
     assert "def feature():" in captured["prompt"]  # the real diff content, verbatim
     assert "feature.py" in captured["prompt"]
@@ -248,7 +249,10 @@ def test_security_review_produces_dedicated_work_product(client, git_repo):
     rid = register(client, repo, "demo")
     cid = new_change(client, "Security WP change", project_id=rid)
     tid, w = _committed_task(client, cid)
-    client.app.state.security_review_service.invoker.runner = client.app.state.code_review_service.invoker.runner
+    install_fake_invoker_runner(
+        client.app.state.security_review_service.invoker,
+        client.app.state.code_review_service.invoker.runner,
+    )
     set_fake(client, {"verdict": "PASS", "findings": []})
     body = client.post(f"/api/tasks/{tid}/review/security")
     body = body.json()
@@ -306,6 +310,7 @@ def test_fix_required_creates_fix_task_transfers_worktree(client, git_repo):
     rid = register(client, repo, "demo")
     cid = new_change(client, "Fix loop change", project_id=rid)
     tid, w = _committed_task(client, cid, scope_hints=["feature.py"])
+    install_fake_agent_launchers(client.app.state.agent_sessions)
     client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
     set_fake(client, {"verdict": "FIX_REQUIRED", "findings": [
         {"category": "CORRECTNESS", "severity": "HIGH", "title": "wrong return value", "description": "should return 42"}]})
@@ -352,6 +357,7 @@ def test_finding_from_original_task_resolved_after_fix_task_commit(client, git_r
     rid = register(client, repo, "demo")
     cid = new_change(client, "Chain-aware resolve change", project_id=rid)
     tid, w = _committed_task(client, cid, scope_hints=["feature.py"])
+    install_fake_agent_launchers(client.app.state.agent_sessions)
     client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
     set_fake(client, {"verdict": "FIX_REQUIRED", "findings": [
         {"category": "CORRECTNESS", "severity": "HIGH", "title": "wrong value", "description": "x"}]})
@@ -427,8 +433,8 @@ def test_security_critical_finding_blocks(client, git_repo):
             stdout = json.dumps(envelope(payload))
             stderr = ""
         return R()
-    client.app.state.code_review_service.invoker.runner = runner
-    client.app.state.security_review_service.invoker.runner = runner
+    install_fake_invoker_runner(client.app.state.code_review_service.invoker, runner)
+    install_fake_invoker_runner(client.app.state.security_review_service.invoker, runner)
 
     client.app.state.review_fix_orchestrator.tick(tid)  # code review runs
     result = client.app.state.review_fix_orchestrator.tick(tid)  # security review runs

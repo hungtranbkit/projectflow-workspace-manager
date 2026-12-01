@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
+from tests.pfs_test_helpers import cleanup_test_agent_sessions
 
 def run(path, *args): return subprocess.run(list(args),cwd=path,text=True,capture_output=True,check=True)
 
@@ -40,7 +41,14 @@ def client(git_repo,tmp_path):
     # ~/.local/state/projectflow-workspace-manager/ -- sandbox env files
     # must never leak into (or be polluted by) a real user's state dir.
     settings=Settings(root,"127.0.0.1",8765,tmp_path/"test.db",30,configured_state_dir=tmp_path/"state")
-    return build_client(settings)
+    test_client = build_client(settings)
+    try:
+        yield test_client
+    finally:
+        try:
+            cleanup_test_agent_sessions(test_client)
+        finally:
+            test_client.close()
 
 def make_repo(root, name, project_yaml_extra=""):
     """A disposable git repo with a minimal but real PROJECT.yaml -- shared
