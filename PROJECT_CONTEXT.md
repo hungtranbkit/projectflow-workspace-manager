@@ -19,7 +19,12 @@
   otherwise. Test commit `7169bef947d441794a672c7d20b1c98cebda096d` (tree
   `e7009dfc1be7c80a79cfcbb5bbf59818859835a7`) proves a cleanup timeout after
   a successful guest still yields a failed qualification receipt. Handoff-only
-  commits also follow. The candidate adds an owner-invoked
+  commits also follow. Build-failure hardening commit
+  `d518912ccd5c2bdde1e39f269b30f4a8b6029801` (tree
+  `548a6a6424c5c1823a4a60ef6abe6dfacdffd34f`) writes a private failure receipt
+  and removes a partial one-shot image only after source label and exact-tag
+  validation; tests assert the Docker build label matches the cleanup label.
+  The candidate adds an owner-invoked
   `--b09-once` mode to
   `scripts/local-ci/controller.py`, separate private state and a runner-SHA
   labeled image, exact PR #107 pin checks before build, a shared lock with the
@@ -30,9 +35,9 @@
   `/sys/fs/cgroup/docker` type/controller/subtree state. Canary mutation now
   fails closed on engine mismatch; cleanup exceptions/timeouts preserve a
   failed JSON/JUnit receipt.
-- `tests/test_local_ci_controller.py`: 35 tests passed with Docker omitted from
+- `tests/test_local_ci_controller.py`: 36 tests passed with Docker omitted from
   PATH, exit 0; JUnit SHA-256
-  `59d3b8b1e10ba0a4f83e038490bfc738b51b4fa48a0aa84ea5bea3d38bb33112`.
+  `4d8caefb8ea82c57341a0eb1f843c05b8ef8e90ff77bc6b193219857658a8536`.
   Python source/test compilation, shell syntax checks, and `git diff --check`
   passed. No Docker daemon or actual cgroup canary was accessed; this is mocked
   source verification, not B09 acceptance.
