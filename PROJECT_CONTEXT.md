@@ -3,9 +3,10 @@
 ## Recent isolated B09 qualification candidate (2026-12-01)
 
 - PR #113 branch `agent/codex/pr47-cgroup-canary-20261130` was at
-  `6f5e3f4b849d9a54e824101e7ba2fccd7769fb0b` before this change and is now at
-  `1760fe9f058894d636b29d4f7bc3601fde0f35ee` (tree
-  `31e2e0c6ae3a0e3750d2fec749f4fc5630900fcb`). It adds an owner-invoked
+  `6f5e3f4b849d9a54e824101e7ba2fccd7769fb0b` before this change. The source
+  implementation commit is `1760fe9f058894d636b29d4f7bc3601fde0f35ee`
+  (tree `31e2e0c6ae3a0e3750d2fec749f4fc5630900fcb`); a following commit
+  updates this handoff. It adds an owner-invoked
   `--b09-once` mode to
   `scripts/local-ci/controller.py`, separate private state and a runner-SHA
   labeled image, exact PR #107 pin checks before build, a shared lock with the
