@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
-
 import pytest
 
 from app.launchers import AgentLauncher
@@ -64,12 +62,20 @@ def test_test_client_cleanup_stops_only_its_owned_agent_session(client, git_repo
     sid = manager.start(task_id=tid, workspace_id=workspace["id"], agent="codex", worktree_path=workspace["worktree_path"])
     session = manager.get(sid)
     assert session is not None
-    pid = session.pid
+
+    # Other tests intentionally insert synthetic RUNNING rows to validate
+    # projections. They are not live PTYs and teardown must leave them alone.
+    synthetic_sid = client.app.state.db.execute(
+        "INSERT INTO agent_sessions(task_id,workspace_id,agent,command_profile,cwd,status) "
+        "VALUES(?,?,?,?,?,?)",
+        (tid, workspace["id"], "codex", "synthetic", str(repo), "RUNNING"),
+    )
 
     cleanup_test_agent_sessions(client)
 
     row = client.app.state.db.one("SELECT status FROM agent_sessions WHERE id=?", (sid,))
     assert row["status"] == "EXITED"
     assert manager.get(sid) is None
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    assert not session._thread.is_alive()
+    synthetic = client.app.state.db.one("SELECT status FROM agent_sessions WHERE id=?", (synthetic_sid,))
+    assert synthetic["status"] == "RUNNING"

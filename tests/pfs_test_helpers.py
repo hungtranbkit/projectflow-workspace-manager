@@ -34,17 +34,19 @@ def install_fake_agent_launchers(manager, names=("codex", "claude")) -> None:
 
 
 def cleanup_test_agent_sessions(client, timeout: float = 2.0) -> None:
-    """Stop and reap PTYs owned by this test client's in-memory manager.
+    """Stop and reap PTYs tracked by this test client's in-memory manager.
 
-    Scope is limited to session ids in this client's isolated test database;
-    this never scans host processes or other apps' test state.
+    DB-only RUNNING rows may be synthetic fixtures used to test projections;
+    only manager-tracked PTYs represent processes this client can own and stop.
+    This never scans host processes or other apps' test state.
     """
     manager = client.app.state.agent_sessions
     db = client.app.state.db
-    active = db.all(
-        "SELECT id FROM agent_sessions WHERE status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')"
-    )
-    sessions = [(row["id"], manager.get(row["id"])) for row in active]
+    sessions = []
+    for sid in tuple(manager._live):
+        row = db.one("SELECT status FROM agent_sessions WHERE id=?", (sid,))
+        if row and row["status"] in ("STARTING", "RUNNING", "WAITING_FOR_INPUT"):
+            sessions.append((sid, manager.get(sid)))
 
     for sid, session in sessions:
         if session is not None:
@@ -64,12 +66,11 @@ def cleanup_test_agent_sessions(client, timeout: float = 2.0) -> None:
             raise AssertionError(f"test-owned PTY session {sid} did not stop after SIGTERM/SIGKILL")
 
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        remaining = db.all(
-            "SELECT id,status FROM agent_sessions WHERE status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')"
-        )
-        if not remaining:
-            break
-        time.sleep(0.01)
-    else:
-        raise AssertionError(f"test-owned agent sessions remained active after cleanup: {remaining}")
+    for sid, _session in sessions:
+        while time.monotonic() < deadline:
+            row = db.one("SELECT status FROM agent_sessions WHERE id=?", (sid,))
+            if not row or row["status"] not in ("STARTING", "RUNNING", "WAITING_FOR_INPUT"):
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError(f"test-owned agent session {sid} remained active after cleanup: {row}")
