@@ -5,8 +5,11 @@
 - PR #113 branch `agent/codex/pr47-cgroup-canary-20261130` was at
   `6f5e3f4b849d9a54e824101e7ba2fccd7769fb0b` before this change. The source
   implementation commit is `1760fe9f058894d636b29d4f7bc3601fde0f35ee`
-  (tree `31e2e0c6ae3a0e3750d2fec749f4fc5630900fcb`); a following commit
-  updates this handoff. It adds an owner-invoked
+  (tree `31e2e0c6ae3a0e3750d2fec749f4fc5630900fcb`), followed by regression
+  test commit `c579d51215466cd8fd54f48ee3b2395faf79d86d` (tree
+  `d7b1dd29e3f9bbc09b4a4d417579f3f8e979c618`) proving engine identity is
+  rechecked before removing an inspected canary ID. Handoff-only commits also
+  follow. The candidate adds an owner-invoked
   `--b09-once` mode to
   `scripts/local-ci/controller.py`, separate private state and a runner-SHA
   labeled image, exact PR #107 pin checks before build, a shared lock with the
@@ -17,9 +20,9 @@
   `/sys/fs/cgroup/docker` type/controller/subtree state. Canary mutation now
   fails closed on engine mismatch; cleanup exceptions/timeouts preserve a
   failed JSON/JUnit receipt.
-- `tests/test_local_ci_controller.py`: 30 tests passed with Docker omitted from
+- `tests/test_local_ci_controller.py`: 31 tests passed with Docker omitted from
   PATH, exit 0; JUnit SHA-256
-  `fb91a63b00fe280e12dd37f7cc696302b29c00df1074823cdfc83e1b2d4a0869`.
+  `167127d4c7162a1d2d2cdccf07540074b6891128144d05b4cc91c85790759cdf`.
   Python source/test compilation, shell syntax checks, and `git diff --check`
   passed. No Docker daemon or actual cgroup canary was accessed; this is mocked
   source verification, not B09 acceptance.
@@ -34,8 +37,8 @@
   `local-ci/verify` success. PR #107 pin remains head
   `534ad5d0051bfa32a101997a78a35519379db576`, base
   `00d4b812a0da3ffc9a0ae0b89977cc54490fee6a`. Next: push this candidate to
-  the existing PR #113 branch, obtain independent review, then use the approved
-  one-shot executor for fresh cgroup diagnostics and the exact pinned full
+  candidate is pushed to existing PR #113. Obtain independent review, then use
+  the approved one-shot executor for fresh cgroup diagnostics and the exact pinned full
   suite. Do not install it into the active publisher or count mocked tests as
   live acceptance.
 
