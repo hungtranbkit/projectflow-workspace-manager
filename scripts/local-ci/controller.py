@@ -612,7 +612,7 @@ def run_pr(pr, state, b09_config=None):
                 result['cgroup_canary'] = {
                     key: canary_receipt[key] for key in (
                         'status', 'run_id', 'engine_id', 'exit_code', 'cleanup',
-                        'log_sha256', 'junit_sha256')
+                        'log_sha256', 'junit_sha256', 'outer_cgroup')
                 }
                 if canary_receipt['status'] != 'passed':
                     raise RuntimeError(

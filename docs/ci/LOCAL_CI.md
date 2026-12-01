@@ -75,7 +75,13 @@ The controller writes separate canary JSON, log, and JUnit evidence, preserving
 the Docker exit (including 125), classifying timeout as 124, and recording pull,
 image-ID, or launch errors as failed receipts. It inspects only the exact canary name and
 removes an exact container ID only after validating both canary and parent-run
-labels; unknown ownership or cleanup state fails the B09 run closed. The full
+labels; unknown ownership or cleanup state fails the B09 run closed. On exit
+125, a bounded, read-only `docker exec` of the exact attested outer run records
+its `/proc/self/cgroup`, cgroup2 mount metadata, available controllers,
+`cgroup.subtree_control`, and `cgroup.type` in the private canary receipt. This
+helps distinguish the guest's delegated cgroup view from an inner-daemon
+failure; unavailable or malformed diagnostics do not turn the canary into a
+pass. The full
 suite does not start if this qualification fails. This preflight does not
 change the installed runner or the ordinary CI publisher.
 
