@@ -3,18 +3,21 @@
 ## Recent isolated B09 canary candidate (2026-12-01)
 
 - Draft PR #113 remains stacked on PR #47 and is not installed. Its branch
-  `agent/codex/pr47-cgroup-canary-20261130` now contains commit
-  `ea75a4f33b330c4d622c01a50741c2704cf827c0` (source/test change); this adds a
+  `agent/codex/pr47-cgroup-canary-20261130` now ends at
+  `45b7a0bc1ddc0c77f079a505ed8d39388e8f04f5`; source/test commit
+  `ea75a4f33b330c4d622c01a50741c2704cf827c0` adds a
   bounded read-only cgroup snapshot from the exact attested outer run when a
   nested canary exits 125. It records parsed `/proc/self/cgroup`, cgroup2
   mount fields and controller/subtree/type values in the private canary receipt,
-  plus a canonical JSON hash. Invalid identity, timeout, command failure or
-  malformed output fails closed as `unavailable`; it does not alter limits,
-  daemon config, cleanup behavior or publisher behavior.
+  plus a canonical JSON hash. Follow-on commit `45b7a0bc1ddc0c77f079a505ed8d39388e8f04f5`
+  persists the diagnostic in the per-run result and documents it. Invalid
+  identity, timeout, command failure or malformed output fails closed as
+  `unavailable`; it does not alter limits, daemon config, cleanup behavior or
+  publisher behavior.
 - Regression was first red (`KeyError: outer_cgroup`), then green. The complete
   mocked `tests/test_local_ci_controller.py` file passed 23 tests, exit 0, with
   Docker absent from `PATH`; JUnit SHA-256
-  `a8aeaf8816e270fd365f68c5f629723532275a353976d137eea307a1413e0903`.
+  `a344540a802d4bbc799f3e505f844d4279148c40811a74f02c2e049558e04c7b`.
   Python syntax and `git diff --check` passed. No live Docker command ran.
 - Historical private PR47 run evidence records Docker/containerd/runc
   `27.5.1 / 1.7.25 / 1.2.4` and exit 125 before workload start because runc
