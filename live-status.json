@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-12-01T08:14:06+00:00",
+  "observed_at": "2026-12-01T08:19:09+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
@@ -20,7 +20,7 @@
         "label": "dell-linux",
         "status": "online",
         "open_sessions": 13,
-        "recent_activity_signals": 5
+        "recent_activity_signals": 4
       },
       {
         "label": "hp-linux",
@@ -55,7 +55,7 @@
       {
         "label": "nec1",
         "status": "online",
-        "open_sessions": 5,
+        "open_sessions": 6,
         "recent_activity_signals": 0
       },
       {
@@ -67,8 +67,8 @@
     ]
   },
   "sessions": {
-    "open": 57,
-    "recent_activity_signals": 5,
+    "open": 58,
+    "recent_activity_signals": 4,
     "running_verified": null
   },
   "acceptance": {
