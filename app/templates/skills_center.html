@@ -1,0 +1,46 @@
+{% extends 'base.html' %}
+{% block title %}Plugins &amp; Skills{% endblock %}
+{% block header_action %}<a class="ghost button" href="/skills">Làm mới</a> <a href="/agents/live">Live Agents</a>{% endblock %}
+{% block content %}
+<section class="panel">
+  <h3>Kho quy trình Agent</h3>
+  <p>Catalog đọc từ bản ProjectFlow đang chạy. Không phải danh sách plugin đã cài trên tất cả máy.</p>
+  {% if not catalog.available %}
+  <div class="warning">Catalog không khả dụng hoặc không hợp lệ. Không suy đoán danh sách skill.</div>
+  {% else %}
+  <div class="facts">
+    <div><small>Plugin nguồn</small><b>{{catalog.plugin_name}} · v{{catalog.plugin_version}}</b></div>
+    <div><small>Skill trong catalog</small><b>{{catalog.skills|length}}</b></div>
+    <div><small>Builder routing pilot</small><b>{{'ON' if catalog.pilot_enabled else 'OFF'}}</b></div>
+    <div><small>Hướng dẫn đã giao có bằng chứng (tối đa 100)</small><b>{{deliveries|length}}</b></div>
+  </div>
+  <p class="info">Chế độ chỉ đọc. Bật/tắt pilot bằng cấu hình service PROJECTFLOW_BUILDER_SKILLS theo quy trình triển khai được duyệt. Không cấp quyền thực thi qua màn hình này.</p>
+  <div class="table-scroll"><table><thead><tr><th>Skill / phiên bản</th><th>Mô tả</th><th>Provider theo catalog</th><th>Định tuyến Builder</th><th>Bằng chứng yêu cầu</th></tr></thead><tbody>
+  {% for s in catalog.skills %}
+  <tr><td><b>{{s.id}}</b><br><small>v{{s.version}}</small><br><small title="{{s.source_sha256}}">SHA-256 {{s.source_sha256[:12]}}</small></td>
+  <td>{{s.description}}</td><td>{{s.providers|join(', ')}}</td>
+  <td>{% if s.pilot_route %}{{'Pilot ON' if catalog.pilot_enabled else 'Pilot OFF'}}{% else %}Chưa định tuyến tự động{% endif %}</td>
+  <td><small>{{s.evidence|join(', ')}}</small></td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% endif %}
+</section>
+<section class="panel">
+  <h3>Lịch sử gửi hướng dẫn Builder</h3>
+  <p>Chỉ hiện receipt do server ghi và khớp hash prompt đã giao. Đây là bằng chứng giao hướng dẫn, không phải bằng chứng model đã gọi skill, hoàn tất task hay nghiệm thu.</p>
+  {% if deliveries %}
+  <div class="table-scroll"><table><thead><tr><th>Skill</th><th>Repository / Agent</th><th>Session</th><th>Trạng thái session</th><th>Giao lúc</th><th>Lý do / hash</th></tr></thead><tbody>
+  {% for d in deliveries %}
+  <tr><td><b>{{d.skill_id}}</b><br><small>v{{d.skill_version}}</small><br><small>Đã giao hướng dẫn</small></td>
+  <td>{{d.repo_name}}<br><small>{{d.agent}}</small></td>
+  <td><a href="/workspaces/{{d.workspace_id}}/sessions/{{d.session_id}}">#{{d.session_id}}</a><br><small>Workspace #{{d.workspace_id}}</small></td>
+  <td>{{d.session_status}}<br><small>Không phải trạng thái skill</small></td>
+  <td>{{d.delivered_at}}</td><td>{{d.match_reason}}<br><small title="{{d.prompt_sha256}}">Prompt {{d.prompt_sha256[:12]}}</small><br><small title="{{d.source_sha256}}">Skill {{d.source_sha256[:12]}}</small></td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <div class="empty-state"><h4>Chưa có receipt giao skill được xác minh</h4><p>Session cũ, dữ liệu thiếu hoặc các task chưa qua pilot không được tính.</p></div>
+  {% endif %}
+  <p><small>V1 chỉ theo dõi Builder trên service này. Chưa quan sát được native skill execution, node từ Terminal MCP hoặc kết quả skill trên toàn fleet.</small></p>
+</section>
+{% endblock %}
