@@ -26,7 +26,7 @@ Last evidence refresh: **2026-12-01 08:34 UTC**.
 | Terminal MCP fleet | `list_nodes`: Dell Linux, M910, MacBook Linux, NEC1 online; HP online/overloaded; Windows/dell-5530/mac17/local offline. Terminal MCP connector version `0.13.0`. No controller source SHA was verified by these reads. Do not overload HP or disturb ESP32/S7/27-blocker workloads. |
 | Existing lanes | `pf-skills-master-release-dell-20261201` and `pf-skills-pr114-qa-dell-20261130` were RUNNING; preserve ownership and do not send duplicate tasks. Mac review session has prior NODE_UNREACHABLE evidence; do not blindly retry. Old canary lane ACCESS_DENIED: do not inspect or access. |
 | Local repo | Canonical checkout is `main` `8cf138cea6df962613a10ad5695e1db63f33f491`, behind local `origin/main` by 60. Pre-existing modified `PROJECT.yaml` and four `.deb` files are preserved. Isolated docs worktree is based on exact `origin/main`/#114 base `eaf1c4cafe9ba35b9f15fe4c257025b3238387ab`. |
-| Tracker handoff PR #116 | Current head is refreshed in the live PR after this update; latest observed run `46607238212` on prior head `0da8689c24d46c04b65c3982bbb3dc91b1493bd7` remained `in_progress` at 08:34Z. This update creates a new head and requires its own automatic CI result. |
+| Tracker handoff PR #116 | Head `09ce61ad861d2741c639c155ada6715b58493c17`; automatic Actions run `46608080937` is `in_progress` (08:34Z). Draft, open, mergeable; no formal review. PR description refreshed with these facts. |
 
 ## Prepared Terminal MCP r5 execution checklist
 
