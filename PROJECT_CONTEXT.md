@@ -3,8 +3,10 @@
 ## Recent isolated B09 qualification candidate (2026-12-01)
 
 - PR #113 branch `agent/codex/pr47-cgroup-canary-20261130` was at
-  `6f5e3f4b849d9a54e824101e7ba2fccd7769fb0b` when the one-shot qualification
-  candidate was prepared. It adds an owner-invoked `--b09-once` mode to
+  `6f5e3f4b849d9a54e824101e7ba2fccd7769fb0b` before this change and is now at
+  `1760fe9f058894d636b29d4f7bc3601fde0f35ee` (tree
+  `31e2e0c6ae3a0e3750d2fec749f4fc5630900fcb`). It adds an owner-invoked
+  `--b09-once` mode to
   `scripts/local-ci/controller.py`, separate private state and a runner-SHA
   labeled image, exact PR #107 pin checks before build, a shared lock with the
   ordinary publisher, no CI status publishing, and the existing per-run
@@ -36,11 +38,11 @@
   suite. Do not install it into the active publisher or count mocked tests as
   live acceptance.
 
-This checkout is the runner-source branch `agent/codex/local-ci-20261116`, PR
-#47. The Dell user service currently runs the previously installed controller
-and guest from this branch's prior head `7e349e94f9e9729e18c5e655d96bce5c0799222c`.
-Do not infer that editing or pushing this checkout updates the installed files;
-only the reviewed, owner-controlled `scripts/local-ci/install.sh` release does.
+This worktree is PR #113 branch `agent/codex/pr47-cgroup-canary-20261130`,
+stacked on PR #47's runner-source branch `agent/codex/local-ci-20261116`.
+The Dell user service uses separately installed controller/guest files.
+Pushing this branch does not update those files; only a reviewed,
+owner-controlled release can do so.
 
 ## Current B09 runner delta
 
@@ -70,8 +72,9 @@ only the reviewed, owner-controlled `scripts/local-ci/install.sh` release does.
 
 ## Verification and next action
 
-- Current `main` is `cbeaffe417765f2778eeb9ad96cd0db21a9acb69`, advanced from
-  the PR's old base `0bd3e299bdad2342ef151bcd00c0b16670ec62be`. It was merged
+- At the time of integration, `main` was
+  `cbeaffe417765f2778eeb9ad96cd0db21a9acb69`, advanced from the PR's old base
+  `0bd3e299bdad2342ef151bcd00c0b16670ec62be`. It was merged
   normally into this branch in merge commit `44eec2a` (no force/reset).
 - The only merge conflict was `scripts/ci-test.sh`. The resolution preserves
   current main's fast/remaining Harness test inventory, adds
