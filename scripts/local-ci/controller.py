@@ -833,6 +833,38 @@ def _b09_once_config(configs):
     return configs[B09_TARGET_PR]
 
 
+def _cleanup_b09_once_image(image_ref, image_id, runner_sha, *, command_runner):
+    """Remove only the source-labeled one-shot tag after verifying its digest."""
+    image_format = '{{.Id}}|{{index .Config.Labels "io.projectflow.local-ci.qualifier-source"}}'
+    try:
+        inspected = command_runner(
+            ['docker', 'image', 'inspect', image_ref, '--format', image_format],
+            check=False, timeout=10)
+        if inspected.returncode != 0:
+            return {'status': 'image_missing'}
+        fields = inspected.stdout.strip().split('|')
+        if len(fields) != 2 or fields != [image_id, runner_sha]:
+            return {'status': 'identity_unverified'}
+        tag_result = command_runner(
+            ['docker', 'image', 'inspect', image_ref, '--format', '{{json .RepoTags}}'],
+            check=False, timeout=10)
+        if tag_result.returncode != 0:
+            return {'status': 'identity_unverified'}
+        try:
+            tags = json.loads(tag_result.stdout)
+        except json.JSONDecodeError:
+            return {'status': 'identity_unverified'}
+        if tags != [image_ref]:
+            return {'status': 'identity_unverified'}
+        removed = command_runner(
+            ['docker', 'image', 'rm', image_ref], check=False, timeout=30)
+        return {'status': 'removed_exact_tag' if removed.returncode == 0 else 'remove_failed'}
+    except subprocess.TimeoutExpired:
+        return {'status': 'cleanup_timeout'}
+    except Exception as exc:
+        return {'status': 'cleanup_failed', 'error_class': type(exc).__name__}
+
+
 def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
                  runner_sha, official_state=B09_OFFICIAL_STATE,
                  command_runner=None, api_get=None, run=None, config_loader=None):
@@ -871,6 +903,16 @@ def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
             if not b09_candidate_matches(candidate, config):
                 raise ValueError('PR107 no longer matches the exact reviewed head/base pin')
 
+            state = root / (
+                f'b09-pr-{B09_TARGET_PR}-{config["head_sha"][:12]}-'
+                f'{config["base_sha"][:12]}-runner-{runner_sha[:12]}')
+            if not state.exists():
+                state.mkdir(mode=0o700)
+            state_info = state.lstat()
+            if (not stat.S_ISDIR(state_info.st_mode) or state_info.st_uid != os.getuid()
+                    or stat.S_IMODE(state_info.st_mode) != 0o700):
+                raise ValueError('per-run B09 evidence state must be owner-owned mode 0700')
+
             image_ref = f'projectflow-local-ci:b09-once-{runner_sha[:12]}'
             existing = command_runner(
                 ['docker', 'image', 'inspect', image_ref], check=False, timeout=10)
@@ -891,25 +933,47 @@ def run_b09_once(*, config_path=B09_CONFIG, state_root=B09_ONCE_STATE_ROOT,
             ], timeout=10).stdout.strip().split('|')
             if (len(image) != 2 or not re.fullmatch(r'sha256:[0-9a-f]{64}', image[0])
                     or image[1] != runner_sha):
-                raise RuntimeError('source-specific B09 image identity could not be proven')
+                receipt_path = state / 'qualification.json'
+                atomic_json(receipt_path, {
+                    'schema_version': 1, 'status': 'failure', 'pr': B09_TARGET_PR,
+                    'pr_head_sha': config['head_sha'], 'base_sha': config['base_sha'],
+                    'runner_source': {'commit': runner_sha, 'tree': tree},
+                    'image_ref': image_ref, 'image_cleanup': {'status': 'identity_unverified'},
+                    'reason': 'source_image_identity_unverified',
+                })
+                print(f'B09 one-shot failure; receipt={receipt_path}')
+                return 1
 
-            state = root / (
-                f'b09-pr-{B09_TARGET_PR}-{config["head_sha"][:12]}-'
-                f'{config["base_sha"][:12]}-runner-{runner_sha[:12]}')
-            if not state.exists():
-                state.mkdir(mode=0o700)
-            state_info = state.lstat()
-            if (not stat.S_ISDIR(state_info.st_mode) or state_info.st_uid != os.getuid()
-                    or stat.S_IMODE(state_info.st_mode) != 0o700):
-                raise ValueError('per-run B09 evidence state must be owner-owned mode 0700')
-            result = run(candidate, state, b09_config=config, image_ref=image_ref,
-                         runner_source={'commit': runner_sha, 'tree': tree,
-                                        'image_id': image[0], 'image_ref': image_ref})
+            image_id = image[0]
+            runner_result = None
+            runner_error = None
+            try:
+                runner_result = run(
+                    candidate, state, b09_config=config, image_ref=image_ref,
+                    runner_source={'commit': runner_sha, 'tree': tree,
+                                   'image_id': image_id, 'image_ref': image_ref})
+            except Exception as exc:
+                runner_error = type(exc).__name__
+                runner_result = {'status': 'failure'}
+            image_cleanup = _cleanup_b09_once_image(
+                image_ref, image_id, runner_sha, command_runner=command_runner)
+            run_status = runner_result.get('status', 'unknown')
+            final_status = ('success' if run_status == 'success'
+                            and image_cleanup['status'] == 'removed_exact_tag' else 'failure')
             result_path = (state / 'runs' /
                            f'b09-pr-{B09_TARGET_PR}-{config["head_sha"][:12]}-'
                            f'{config["base_sha"][:12]}' / 'result.json')
-            print(f'B09 one-shot {result.get("status", "unknown")}; receipt={result_path}')
-            return 0 if result.get('status') == 'success' else 1
+            receipt_path = state / 'qualification.json'
+            atomic_json(receipt_path, {
+                'schema_version': 1, 'status': final_status, 'pr': B09_TARGET_PR,
+                'pr_head_sha': config['head_sha'], 'base_sha': config['base_sha'],
+                'runner_source': {'commit': runner_sha, 'tree': tree},
+                'image_ref': image_ref, 'image_id': image_id,
+                'image_cleanup': image_cleanup, 'runner_status': run_status,
+                'runner_error_class': runner_error, 'result_path': str(result_path),
+            })
+            print(f'B09 one-shot {final_status}; receipt={receipt_path}; run_result={result_path}')
+            return 0 if final_status == 'success' else 1
         finally:
             one_shot_lock.close()
     finally:

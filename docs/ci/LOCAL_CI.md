@@ -119,8 +119,11 @@ It does not write GitHub statuses or stop/replace the systemd timer/service.
 The shared worker lock prevents overlap with the ordinary publisher; the timer
 may attempt and quickly skip a tick while the lock is held. Evidence is written
 under the one-shot state tree and the command prints its exact `result.json`
-path. The per-run controller receipt includes exact PR/base/tested-source
-identity, source-specific image digest, cgroup-v2 canary JUnit, nested daemon
+path. After the guest run, it rechecks the one-shot image digest, source label,
+and sole tag before removing only that exact tag. Cleanup mismatch or failure
+keeps a failure disposition in `qualification.json`. The per-run controller
+receipt includes exact PR/base/tested-source identity, source-specific image
+digest, cgroup-v2 canary JUnit, nested daemon
 version/cgroup driver/version, and (for exit 125) outer cgroup and
 `/sys/fs/cgroup/docker` type/controller/subtree-control fields.
 

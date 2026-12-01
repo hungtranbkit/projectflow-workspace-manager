@@ -368,6 +368,9 @@ def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path,
             return git_result
         if args[:3] == ['docker', 'image', 'inspect'] and '--format' not in args:
             return SimpleNamespace(returncode=1, stdout='', stderr='not found')
+        if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == '{{json .RepoTags}}':
+            return SimpleNamespace(returncode=0,
+                                   stdout=json.dumps([run_calls[0][3]]) + '\n', stderr='')
         if args[:2] == ['docker', 'build']:
             context = Path(args[-1])
             assert context.is_relative_to(state_root)
@@ -377,6 +380,8 @@ def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path,
         if args[:3] == ['docker', 'image', 'inspect']:
             return SimpleNamespace(returncode=0,
                                    stdout='sha256:'+'d'*64+'|'+runner_sha+'\n', stderr='')
+        if args[:3] == ['docker', 'image', 'rm']:
+            return SimpleNamespace(returncode=0, stdout='removed', stderr='')
         raise AssertionError(f'unexpected one-shot command: {args}')
 
     def fake_run(pr, state, *, b09_config, image_ref, runner_source):
@@ -398,7 +403,55 @@ def test_b09_one_shot_builds_distinct_image_and_never_publishes_status(tmp_path,
                                'image_id': 'sha256:'+'d'*64,
                                'image_ref': run_calls[0][3]}
     assert any(args[:2] == ['docker', 'build'] for args, _ in calls)
+    assert ['docker', 'image', 'rm', run_calls[0][3]] in [args for args, _ in calls]
+    receipt = json.loads((run_calls[0][1] / 'qualification.json').read_text())
+    assert receipt['status'] == 'success'
+    assert receipt['image_cleanup']['status'] == 'removed_exact_tag'
     assert not any('status' in args and args[:2] == ['gh', 'api'] for args, _ in calls)
+
+
+@pytest.mark.parametrize('bad_identity', ['source_label', 'extra_tag'])
+def test_b09_one_shot_refuses_to_remove_image_when_identity_mismatches(tmp_path, bad_identity):
+    official = b09_official_state(tmp_path)
+    state_root = tmp_path / 'one-shot'
+    runner_sha, runner_tree = 'a'*40, 'b'*40
+
+    def command_runner(args, **kwargs):
+        git_result = b09_git_command_response(args, runner_sha, runner_tree)
+        if git_result:
+            return git_result
+        if args[:3] == ['docker', 'image', 'inspect'] and '--format' not in args:
+            return SimpleNamespace(returncode=1, stdout='', stderr='not found')
+        if args[:2] == ['docker', 'build']:
+            return SimpleNamespace(returncode=0, stdout='built', stderr='')
+        if args[:3] == ['docker', 'image', 'inspect'] and args[-1] == '{{json .RepoTags}}':
+            return SimpleNamespace(returncode=0,
+                                   stdout=json.dumps([
+                                       f'projectflow-local-ci:b09-once-{runner_sha[:12]}',
+                                       'foreign:tag',
+                                   ]) + '\n', stderr='')
+        if args[:3] == ['docker', 'image', 'inspect']:
+            label = 'c'*40 if bad_identity == 'source_label' else runner_sha
+            return SimpleNamespace(returncode=0,
+                                   stdout='sha256:'+'d'*64+'|'+label+'\n', stderr='')
+        if args[:3] == ['docker', 'image', 'rm']:
+            pytest.fail('must not remove an image whose source label mismatches')
+        raise AssertionError(f'unexpected command: {args}')
+
+    result = ci.run_b09_once(
+        config_path=tmp_path / 'private-config.json', state_root=state_root,
+        runner_sha=runner_sha, official_state=official, command_runner=command_runner,
+        api_get=lambda path: b09_exact_pr(),
+        run=(lambda *args, **kwargs: {'status': 'success'}) if bad_identity == 'extra_tag'
+        else (lambda *args, **kwargs: pytest.fail('unverified source image must not execute')),
+        config_loader=lambda _: b09_exact_config_map())
+
+    assert result == 1
+    receipts = list(state_root.glob('b09-pr-107-*/qualification.json'))
+    assert len(receipts) == 1
+    receipt = json.loads(receipts[0].read_text())
+    assert receipt['status'] == 'failure'
+    assert receipt['image_cleanup']['status'] == 'identity_unverified'
 
 
 def test_b09_cgroup_canary_refuses_changed_engine_before_mutating_it(tmp_path):
