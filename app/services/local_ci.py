@@ -93,7 +93,7 @@ _TOKEN_SHAPES = [
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),
-    re.compile(r"sk-[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"(?<![A-Za-z0-9])sk-[A-Za-z0-9_\-]{20,}"),
     re.compile(r"AIza[0-9A-Za-z_\-]{30,}"),
     re.compile(r"npm_[A-Za-z0-9]{30,}"),
     re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),
@@ -133,7 +133,9 @@ def git(repo: Path, *args: str, check: bool = True, env: dict | None = None, ope
     repo = Path(repo)
     svc = GitWorkspaceService(repo if repo.is_dir() else repo.parent, timeout=600)
     safe_env = {} if operator_config else _GIT_SAFE_ENV  # only `fetch` needs the operator's credential helper
-    return svc.git(repo, *_GIT_SAFE_ARGS, *args, check=check, env={**os.environ, **(env or {}), **safe_env})
+    # Inherited GIT_DIR/GIT_WORK_TREE/GIT_CONFIG_* (e.g. launched from a hook) would retarget every call.
+    base = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    return svc.git(repo, *_GIT_SAFE_ARGS, *args, check=check, env={**base, **(env or {}), **safe_env})
 
 
 def load_host_config(path: Path | None = None) -> dict:
@@ -425,6 +427,9 @@ class LocalCiRunner:
             log(f"[setup] creating venv {venv} for {len(reqs)} requirement(s) (network used here only)")
             shutil.rmtree(venv, ignore_errors=True)
             subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
+            bad = [r for r in reqs if not r or r.lstrip().startswith("-")]
+            if bad:
+                raise RuntimeError(f"requirement strings that look like pip options are refused: {bad}")
             proc = subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", *reqs],
                                   capture_output=True, text=True)
             log(self.redact(proc.stdout + proc.stderr))
@@ -470,12 +475,13 @@ class LocalCiRunner:
                 timed_out = True
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGTERM)
-                try:
+                with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(10)
-                except subprocess.TimeoutExpired:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
+                # Always SIGKILL the group after the grace period: children that
+                # ignore TERM must not outlive the step even if bash exited.
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
                 break
             if not sel.select(min(remaining, 1.0)):
                 if proc.poll() is not None:
@@ -580,6 +586,9 @@ class LocalCiRunner:
                 return [], f"step '{name}' has neither a run script nor uses"
             if "uses" in st:
                 if _CHECKOUT.match(st["uses"]):
+                    extra = sorted(set((st.get("with") or {})) - {"fetch-depth"})
+                    if extra:
+                        return [], f"step '{name}' checks out with {extra}; only the tested tree is emulated"
                     steps.append({"name": name, "uses": st["uses"], "note": "satisfied by verified clean checkout"})
                     continue
                 if _SETUP_PYTHON.match(st["uses"]):
@@ -588,7 +597,7 @@ class LocalCiRunner:
                                   "note": f"local python used; workflow pins {want} (version mismatch is recorded, not hidden)"})
                     continue
                 return [], f"step '{name}' uses unsupported action {st['uses']}; not emulated"
-            if "${{" in st["run"]:
+            if "${{" in st["run"] + str(st.get("env") or "") + str(st.get("working-directory") or "") + str(job_env):
                 return [], f"step '{name}' uses ${{{{ }}}} expressions, which are not emulated"
             steps.append({"name": name, "run": st["run"], "cwd": st.get("working-directory", "."),
                           "env": {**job_env, **{k: str(v) for k, v in (st.get("env") or {}).items()}}})
@@ -913,6 +922,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     ap.add_argument("--label", default="")
     args = ap.parse_args(argv)
+    for k in [k for k in os.environ if k.startswith("GIT_")]:
+        os.environ.pop(k)  # also covers GitWorkspaceService.validate_repo; see git()
     try:
         manifest = load_manifest(args.manifest)
         runner = LocalCiRunner(manifest, args.repo, args.state_dir, isolation=args.isolation,

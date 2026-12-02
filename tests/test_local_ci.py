@@ -396,3 +396,42 @@ def test_host_git_ignores_operator_global_config(tmp_path, monkeypatch):
     sh(tmp_path, "git", "init", "-q", str(repo))
     assert local_ci.git(repo, "localciprobe", check=False).returncode != 0
     assert not (repo / "PWNED").exists()
+
+
+def test_term_ignoring_child_does_not_outlive_timeout(repos, tmp_path):
+    _, local = repos
+    marker = tmp_path / "survivor"
+    m = manifest(gates=[{"id": "t", "kind": "command", "required": True, "timeout_seconds": 2,
+                         "command": f"(trap '' TERM; sleep 13; touch {marker}) & sleep 60"}])
+    code, _, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    assert s["gates"][0]["status"] == "TIMEOUT"
+    time.sleep(2)
+    assert not marker.exists()
+
+
+def test_repo_local_fsmonitor_and_inherited_git_env_are_ignored(tmp_path, monkeypatch):
+    repo, other = tmp_path / "r", tmp_path / "o"
+    for r in (repo, other):
+        sh(tmp_path, "git", "init", "-q", str(r))
+    sh(repo, "git", "config", "core.fsmonitor", f"touch {tmp_path}/PWNED; false")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    local_ci.git(repo, "status", "--porcelain", check=False)
+    assert not (tmp_path / "PWNED").exists()
+    out = local_ci.git(repo, "rev-parse", "--absolute-git-dir").stdout.strip()
+    assert Path(out).resolve() == (repo / ".git").resolve()
+
+
+def test_redaction_has_no_false_positive_on_words():
+    r = local_ci.Redactor({})
+    assert r("risk-assessment-for-something-long") == "risk-assessment-for-something-long"
+    assert "REDACTED" in r("key sk-" + "a" * 30)
+
+
+def test_checkout_of_other_repo_is_not_emulated(repos, tmp_path):
+    upstream, local = repos
+    wf = yaml.safe_dump({"on": {"pull_request": None}, "jobs": {"unit": {"runs-on": "x", "steps": [
+        {"uses": "actions/checkout@v4", "with": {"repository": "other/repo"}}, {"run": "true"}]}}})
+    commit(upstream, {".github/workflows/ci.yml": wf}, "wf")
+    sh(local, "git", "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+    code, _, s = run(local, tmp_path, manifest(), head="origin/main", subject="head")
+    assert s["gates"][0]["status"] == "NOT_RUN" and "repository" in s["gates"][0]["reason"]
