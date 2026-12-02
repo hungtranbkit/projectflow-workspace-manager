@@ -13,7 +13,6 @@ import pytest
 from app.launchers import AgentLauncher
 from app.services.planner_service import PlannerAgentError, PlannerAgentInvoker
 from tests.pfs_test_helpers import cleanup_test_agent_sessions, cleanup_test_client, install_fake_invoker_runner
-import tests.pfs_test_helpers as pfs_test_helpers
 from tests.conftest import build_client, native_acceptance_block_reason
 from app.config import Settings
 
@@ -224,7 +223,7 @@ def test_deselected_native_acceptance_does_not_require_opt_in(tmp_path):
     assert not marker.exists(), "a deselected native-marked fixture ran"
 
 
-def test_pty_cleanup_does_not_escalate_after_session_ownership_is_lost(monkeypatch):
+def test_pty_cleanup_never_signals_recycled_pid_after_leader_reap(monkeypatch):
     release_reader = threading.Event()
     reader = threading.Thread(target=release_reader.wait, daemon=True)
     session = SimpleNamespace(_thread=reader, closed=False, pid=12345)
@@ -232,13 +231,16 @@ def test_pty_cleanup_does_not_escalate_after_session_ownership_is_lost(monkeypat
 
     class Manager:
         _live = live
+        leader_reaped = False
 
         def get(self, sid):
             return self._live.get(sid)
 
         def stop(self, sid):
-            session.closed = True
-            self._live.pop(sid, None)
+            # Model _finish's waitpid succeeding before it publishes closed
+            # or removes this session. The numeric PID is already recycled
+            # into a different process group with the same leader ID.
+            self.leader_reaped = True
 
     class Database:
         def one(self, _query, _args):
@@ -250,17 +252,28 @@ def test_pty_cleanup_does_not_escalate_after_session_ownership_is_lost(monkeypat
         )
     )
     reader.start()
+    manager = client.app.state.agent_sessions
+    getpgid_calls = []
+    killpg_calls = []
     monkeypatch.setattr(
-        pfs_test_helpers.os,
+        os,
+        "getpgid",
+        lambda pid: getpgid_calls.append(pid) or pid,
+    )
+    monkeypatch.setattr(
+        os,
         "killpg",
-        lambda *_args: pytest.fail("cleanup signalled a process group after ownership ended"),
+        lambda pgid, sig: killpg_calls.append((pgid, sig)),
     )
     try:
-        with pytest.raises(AssertionError, match="did not stop after owned cleanup"):
+        with pytest.raises(AssertionError, match="did not stop"):
             cleanup_test_agent_sessions(client, timeout=0.01)
     finally:
         release_reader.set()
         reader.join(1)
+    assert manager.leader_reaped
+    assert getpgid_calls == []
+    assert killpg_calls == []
     assert not reader.is_alive()
 
 

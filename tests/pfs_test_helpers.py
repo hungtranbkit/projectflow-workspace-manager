@@ -6,8 +6,6 @@ dependencies unchanged.
 """
 from __future__ import annotations
 
-import os
-import signal
 import time
 
 from app.launchers import AgentLauncher
@@ -57,26 +55,10 @@ def cleanup_test_agent_sessions(client, timeout: float = 2.0) -> None:
             continue
         session._thread.join(timeout)
         if session._thread.is_alive():
-            # The reader thread may have completed the session concurrently
-            # with the join timeout. Escalate only while this exact session
-            # is still live and owned by this manager; never use a stale PID
-            # after on_exit removed it from _live.
-            row = db.one("SELECT status FROM agent_sessions WHERE id=?", (sid,))
-            if (
-                not session.closed
-                and manager.get(sid) is session
-                and row
-                and row["status"] in ("STARTING", "RUNNING", "WAITING_FOR_INPUT")
-            ):
-                try:
-                    process_group = os.getpgid(session.pid)
-                    if process_group == session.pid:
-                        os.killpg(process_group, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            session._thread.join(timeout)
-        if session._thread.is_alive():
-            raise AssertionError(f"test-owned PTY session {sid} did not stop after owned cleanup")
+            raise AssertionError(
+                f"test-owned PTY session {sid} did not stop within {timeout:g}s after manager.stop(); "
+                "refusing unsafe PID/process-group escalation"
+            )
 
     deadline = time.monotonic() + timeout
     for sid, _session in sessions:
