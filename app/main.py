@@ -33,6 +33,7 @@ from app.services.sandboxed_exec import SandboxedCommandRunner
 from app.services.agent_session_manager import AgentSessionManager, SessionError
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
+from app.services import wayfinder_adapter
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -2668,9 +2669,44 @@ def create_app(settings=None):
         if settings.auth_mode == "required" and not current_user(request):
             return RedirectResponse("/auth/login",303)
         response=render(request,"skills_center.html",catalog=catalog_view(),
-                        deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)))
+                        deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)),
+                        wayfinder_mode=wayfinder_adapter.mode())
         response.headers["Cache-Control"]="no-store"
         return response
+
+    def _wayfinder_plan():
+        """Recompute the read-only Wayfinder plan from the stored source
+        snapshot on every request; evaluate frontier tickets against this
+        service's existing dispatch gate (None on builds without it)."""
+        snap=wayfinder_adapter.read_snapshot(settings.state_dir)
+        if snap is None: return None
+        try:
+            return wayfinder_adapter.dry_run(snap["body"],repository=snap["repository"],issue=snap["issue"],
+                source={k:snap.get(k) for k in ("url","fetched_at","issue_updated_at")},
+                gate=getattr(decision,"dispatch_gate",None))
+        except (ValueError,KeyError,TypeError):
+            logging.getLogger(__name__).warning("Wayfinder snapshot rejected")
+            return None
+
+    @app.get("/skills/wayfinder",response_class=HTMLResponse)
+    def wayfinder_dashboard(request:Request):
+        # Feature flag OFF (default, and the rollback) hides the surface entirely.
+        if wayfinder_adapter.mode()!=wayfinder_adapter.MODE_DRY_RUN: raise HTTPException(404)
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        response=render(request,"wayfinder.html",plan=_wayfinder_plan(),flag=wayfinder_adapter.FLAG)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/wayfinder/dry-run")
+    def wayfinder_dry_run_api(request:Request):
+        if wayfinder_adapter.mode()!=wayfinder_adapter.MODE_DRY_RUN: raise HTTPException(404)
+        if settings.auth_mode == "required" and not current_user(request):
+            return JSONResponse({"ok":False,"code":"AUTH_REQUIRED"},status_code=401)
+        plan=_wayfinder_plan()
+        if plan is None:
+            return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})
+        return JSONResponse({"ok":True,"plan":plan},headers={"Cache-Control":"no-store"})
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):

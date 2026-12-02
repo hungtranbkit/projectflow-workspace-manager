@@ -145,6 +145,40 @@
         "codex",
         "claude-code"
       ]
+    },
+    {
+      "id": "wayfinder",
+      "version": "1.0.0",
+      "triggers": [
+        "wayfinder",
+        "chart blockers",
+        "decision map"
+      ],
+      "timeout_seconds": 900,
+      "capabilities": [
+        "read-tracker",
+        "dry-run-plan"
+      ],
+      "evidence": [
+        "tracker_issue",
+        "source_body_sha256",
+        "adapter_version",
+        "upstream_commit",
+        "frontier",
+        "blocked",
+        "edge_provenance",
+        "dispatch_gate_readiness"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ],
+      "upstream": {
+        "repository": "https://github.com/mattpocock/skills",
+        "commit": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+        "path": "skills/engineering/wayfinder/SKILL.md",
+        "license": "MIT"
+      }
     }
   ]
 }

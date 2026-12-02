@@ -14,7 +14,7 @@ def test_catalog_and_flag(monkeypatch):
     monkeypatch.delenv(FLAG, raising=False)
     v = catalog_view()
     assert v["available"] and not v["pilot_enabled"]
-    assert len(v["skills"]) == 5
+    assert len(v["skills"]) == 6
     assert {r["id"] for r in v["skills"] if r["pilot_route"]} == {"fix-blocker", "esp32-acceptance"}
     monkeypatch.setenv(FLAG, "1")
     assert catalog_view()["pilot_enabled"]
@@ -29,7 +29,7 @@ def test_catalog_rejects_symlink(tmp_path):
     shutil.copytree(ROOT / "config", tmp_path / "config")
     skills = tmp_path / ".agents/skills"
     skills.mkdir(parents=True)
-    for name in ("fix-blocker", "esp32-acceptance", "session-cleanup", "merge-deploy", "knowledge-save"):
+    for name in ("fix-blocker", "esp32-acceptance", "session-cleanup", "merge-deploy", "knowledge-save", "wayfinder"):
         shutil.copytree(ROOT / ".agents/skills" / name, skills / name)
     p = skills / "fix-blocker/SKILL.md"
     external = tmp_path / "external.md"

@@ -38,7 +38,7 @@ EXCLUDED_PREFIXES = (
 KNOWN_LIST_ROUTES = {
     ("GET", "/"), ("GET", "/repositories"), ("GET", "/api/repositories"),
     ("GET", "/workspaces"), ("GET", "/api/workspaces"), ("GET", "/agents/live"),
-    ("GET", "/skills"),
+    ("GET", "/skills"), ("GET", "/skills/wayfinder"), ("GET", "/api/wayfinder/dry-run"),
     ("GET", "/integrations"), ("GET", "/api/integrations"), ("GET", "/test-runs"),
     ("GET", "/tasks"), ("GET", "/kanban"), ("GET", "/api/tasks"),
     ("GET", "/changes"), ("GET", "/api/changes"),
