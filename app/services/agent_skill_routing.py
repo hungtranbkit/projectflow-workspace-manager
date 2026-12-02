@@ -29,7 +29,9 @@ ROUTES = {
     "esp32-acceptance": ("esp32", "gm65", "uart", "qr kiosk", "ota firmware"),
 }
 MAX_CATALOG = 64 * 1024
-MAX_SKILL = 12 * 1024
+# 24 KiB: the vendored Wayfinder skill carries its upstream text and MIT
+# notice verbatim (about 15 KiB). Still a hard bound on every catalog read.
+MAX_SKILL = 24 * 1024
 
 
 def normalized(text: str) -> str:

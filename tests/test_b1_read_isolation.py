@@ -38,7 +38,7 @@ EXCLUDED_PREFIXES = (
 KNOWN_LIST_ROUTES = {
     ("GET", "/"), ("GET", "/repositories"), ("GET", "/api/repositories"),
     ("GET", "/workspaces"), ("GET", "/api/workspaces"), ("GET", "/agents/live"),
-    ("GET", "/skills"),
+    ("GET", "/skills"), ("GET", "/skills/wayfinder"), ("GET", "/api/wayfinder/dry-run"),
     ("GET", "/integrations"), ("GET", "/api/integrations"), ("GET", "/test-runs"),
     ("GET", "/tasks"), ("GET", "/kanban"), ("GET", "/api/tasks"),
     ("GET", "/changes"), ("GET", "/api/changes"),
@@ -139,6 +139,27 @@ def test_skills_center_receipts_are_scoped_to_each_org(two_org_fixture):
     response = anonymous.get("/skills", follow_redirects=False)
     assert response.status_code == 303
     assert response.headers["location"] == "/auth/login"
+
+
+def test_wayfinder_routes_are_not_served_in_hosted_mode(two_org_fixture, monkeypatch):
+    """The Wayfinder snapshot is service-wide and bound to no repository,
+    so it has no tenant scope: in AUTH_MODE=required every user, owner
+    included, gets 404 even with the flag on and a valid snapshot present."""
+    from pathlib import Path
+    from app.services import wayfinder_adapter as wf
+
+    f = two_org_fixture
+    monkeypatch.setenv(wf.FLAG, "dry-run")
+    body = (Path(__file__).parent / "fixtures/wayfinder/issue-97-body.md").read_text(encoding="utf-8")
+    wf.write_snapshot(f["owner"].app.state.settings.state_dir, repository="hungtranbkit/projectflow-workspace-manager",
+                      issue=97, body=body, url="https://github.com/hungtranbkit/projectflow-workspace-manager/issues/97",
+                      fetched_at="2026-12-02T00:00:00Z", updated_at=None)
+    for who in ("owner", "member", "viewer", "outsider"):
+        for path in ("/skills/wayfinder", "/api/wayfinder/dry-run"):
+            r = f[who].get(path)
+            assert r.status_code == 404, (who, path, r.status_code)
+            assert "B01" not in r.text and "frontier" not in r.text
+        assert "/skills/wayfinder" not in f[who].get("/skills").text
 
 
 # ================================================================ B1.1(a): per-id GET routes

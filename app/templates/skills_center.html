@@ -14,6 +14,7 @@
     <div><small>Builder routing pilot</small><b>{{'ON' if catalog.pilot_enabled else 'OFF'}}</b></div>
     <div><small>Hướng dẫn đã giao có bằng chứng (tối đa 100)</small><b>{{deliveries|length}}</b></div>
   </div>
+  {% if wayfinder_mode == "dry-run" %}<p><a href="/skills/wayfinder">Mở bản đồ Wayfinder (dry-run)</a></p>{% endif %}
   <p class="info">Chế độ chỉ đọc. Bật/tắt pilot bằng cấu hình service PROJECTFLOW_BUILDER_SKILLS theo quy trình triển khai được duyệt. Không cấp quyền thực thi qua màn hình này.</p>
   <div class="table-scroll"><table><thead><tr><th>Skill / phiên bản</th><th>Mô tả</th><th>Provider theo catalog</th><th>Định tuyến Builder</th><th>Bằng chứng yêu cầu</th></tr></thead><tbody>
   {% for s in catalog.skills %}
