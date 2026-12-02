@@ -50,6 +50,7 @@ from app.services.change_service import ChangeService, ChangeError, CHANGE_TYPES
 from app.services.change_list_summary_service import ChangeListSummaryService
 from app.services.simple_view_service import SimpleViewService, t as simple_t
 from app.services.auth_service import AuthService, AuthError
+from app.services.qm_agent import normalize_authorized_qm_origin, qm_local_health_ok
 from app.services.organization_service import OrganizationService, OrganizationError, ROLES as ORG_ROLES
 from app.services.authz_service import AuthzService, ROLE_LEVEL
 from app.services.secrets_service import SecretsService, SecretsError
@@ -521,8 +522,13 @@ def create_app(settings=None):
             auth_logger.warning("B0.2_MIGRATION: %s -- no repository was auto-assigned.", migration_result["reason"])
 
     cleanup_worker.start(); agent_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
+    qm_authorized_url = normalize_authorized_qm_origin(settings.qm_authorized_url)
     def render(request, name, **ctx):
-        resp = templates.TemplateResponse(request=request, name=name, context={"settings": settings, "mode": _ui_mode(request), **ctx})
+        qm_visible_url = qm_authorized_url
+        if settings.auth_mode == "required" and not current_user(request):
+            qm_visible_url = None
+        resp = templates.TemplateResponse(request=request, name=name, context={
+            "settings": settings, "mode": _ui_mode(request), "qm_authorized_url": qm_visible_url, **ctx})
         _apply_mode_cookie(request, resp)
         return resp
 
@@ -2658,6 +2664,23 @@ def create_app(settings=None):
             row["activity_hint"]=activity_summary(row["id"], 160)
             row["possibly_stuck"]=session_possibly_stuck(row)
         return render(request,"agents_live.html",sessions=rows)
+    @app.get("/qm-agent", response_class=HTMLResponse)
+    def qm_agent_page(request: Request):
+        if settings.auth_mode == "required":
+            user = _require_login_redirect(request)
+            if not isinstance(user, dict):
+                return user
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return render(request, "qm_agent.html", qm_authorized_url=qm_authorized_url)
+    @app.get("/api/qm-agent/status")
+    def qm_agent_status(request: Request):
+        if settings.auth_mode == "required" and not current_user(request):
+            raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return JSONResponse({"configured": True, "healthy": qm_local_health_ok()},
+                            headers={"Cache-Control": "no-store"})
     @app.get("/workspaces/{wid}/sessions/{sid}",response_class=HTMLResponse)
     def session_detail(request:Request,wid:int,sid:int, _authz: None = Depends(require_read_role("workspace", "wid"))):
         w=agent_row(wid); s=session_row(sid)
