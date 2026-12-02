@@ -71,6 +71,7 @@ def set_fake(client, payload):
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
 
 
 def arch_payload(**overrides):
@@ -317,6 +318,7 @@ def test_technical_design_incorporates_approved_architecture(client, git_repo, a
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
     client.post(f"/api/changes/{cid}/design/technical", data={"provider": "claude"})
     assert "architecture_analysis" in captured["prompt"]
 
@@ -452,6 +454,7 @@ def test_bounded_design_refinement_loop_never_infinite(client, git_repo, arch_en
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = cycling_runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
 
     result = client.app.state.architecture_design_service.run_design(cid, provider="claude")
     assert result["outcome"] == "NEEDS_REFINEMENT"

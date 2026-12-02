@@ -48,6 +48,7 @@ def set_fake_plan(client, plan_dict):
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = fake_runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
 
 
 def minimal_valid_plan(**overrides):
@@ -179,6 +180,7 @@ def test_malformed_envelope_produces_execution_failed_no_plan_row(client, git_re
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = bad_runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     assert r.json()["outcome"] == "PLANNER_EXECUTION_FAILED"
     assert r.json()["plan"] is None
@@ -199,6 +201,7 @@ def test_malformed_inner_result_produces_output_invalid_no_plan_row(client, git_
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     assert r.json()["outcome"] == "PLANNER_OUTPUT_INVALID"
     assert client.get(f"/api/changes/{cid}/plans").json() == []

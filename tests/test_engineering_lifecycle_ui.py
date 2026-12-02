@@ -77,6 +77,7 @@ def set_fake(client, payload):
             stderr = ""
         return R()
     client.app.state.planner_service.invoker.runner = runner
+    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
 
 
 def create_workflow(client, cid, profile="CONTROLLED"):
