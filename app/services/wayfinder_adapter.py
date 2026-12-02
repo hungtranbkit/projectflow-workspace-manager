@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 import os
 from pathlib import Path
 import re
+import tempfile
 
 from app.services.agent_skill_routing import select_builder_skill
 
@@ -36,6 +38,9 @@ UPSTREAM_PATH = ROOT / ".agents/skills/wayfinder/UPSTREAM.json"
 OVERLAY_DIR = ROOT / "config/wayfinder"
 MAX_BODY = 256 * 1024
 MAX_OVERLAY = 64 * 1024
+MAX_LINE = 8 * 1024  # longer lines are never parsed as tickets (integrity reports them missing)
+# ensure_ascii=False plus JSON escaping of control characters bounds the file.
+MAX_SNAPSHOT = MAX_BODY * 6 + 64 * 1024
 SNAPSHOT_SCHEMA = 1
 WRITE_POLICY = (
     "READ_ONLY: the tracker issue is the single source of truth. No map issue, "
@@ -44,10 +49,10 @@ WRITE_POLICY = (
 )
 
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\Z")
-ITEM_RE = re.compile(
-    r"^- \[(?P<state>[ xX])\] \*\*(?P<id>B\d{2}) / (?P<priority>P\d)(?P<priority_note>[^*]*?)"
-    r" — (?P<title>.+?)\*\*(?P<rest>.*)$"
-)
+# Only an anchored, fixed-width prefix is matched by regex; the rest of the
+# line is split with str.find so parsing stays linear on hostile input.
+HEAD_RE = re.compile(r"- \[(?P<state>[ xX])\] \*\*(?P<id>B\d{2}) / (?P<priority>P\d)")
+TITLE_SEP = " \u2014 "
 ALIAS_RE = re.compile(r"\b(R\d-\d{2})\b")
 BID_RE = re.compile(r"\bB(\d{2})\b")
 ISSUE_RE = re.compile(r"(?<![\w/])#(\d{1,6})\b")
@@ -81,6 +86,25 @@ def _lane(rest: str) -> str:
     return text.split(". ", 1)[0]
 
 
+def _match_item(line: str) -> dict | None:
+    """``- [x] **B01 / P0<note> \u2014 <title>**<rest>`` in linear time."""
+    if len(line) > MAX_LINE:
+        return None
+    head = HEAD_RE.match(line)
+    if not head:
+        return None
+    tail = line[head.end():]
+    sep = tail.find(TITLE_SEP)
+    if sep < 0 or "*" in tail[:sep]:
+        return None
+    start = sep + len(TITLE_SEP)
+    end = tail.find("**", start + 1)
+    if end < 0:
+        return None
+    return {"state": head["state"], "id": head["id"], "priority": head["priority"],
+            "priority_note": tail[:sep], "title": tail[start:end], "rest": tail[end + 2:]}
+
+
 def parse_tracker(body: str) -> list[dict]:
     if not isinstance(body, str):
         raise WayfinderError("Tracker body must be text")
@@ -92,7 +116,7 @@ def parse_tracker(body: str) -> list[dict]:
         if line.startswith("## "):
             section = line[3:].strip()[:120]
             continue
-        match = ITEM_RE.match(line.strip())
+        match = _match_item(line.strip())
         if not match:
             continue
         title = match["title"].strip().rstrip(".")
@@ -133,9 +157,15 @@ def load_overlay(repository: str, issue: int, directory: Path = OVERLAY_DIR) -> 
 
 
 def build_graph(body: str, overlay: dict | None = None) -> dict:
-    tickets = parse_tracker(body)
+    parsed = parse_tracker(body)
+    occurrences = Counter(t["id"] for t in parsed)
+    # First occurrence wins; any duplicate fails integrity, which withholds
+    # the frontier and dispatch evaluation below.
+    by_id: dict[str, dict] = {}
+    for t in parsed:
+        by_id.setdefault(t["id"], t)
+    tickets = list(by_id.values())
     ids = [t["id"] for t in tickets]
-    by_id = {t["id"]: t for t in tickets}
     aliases = {t["alias"]: t["id"] for t in tickets if t["alias"]}
     edges: list[dict] = []
     rejected: list[dict] = []
@@ -186,7 +216,7 @@ def build_graph(body: str, overlay: dict | None = None) -> dict:
     for e in edges:
         blockers[e["ticket"]].append(e["blocked_by"])
     cycles = _cycles(ids, blockers)
-    cyclic = {n for c in cycles for n in c}
+    cyclic = _cyclic_nodes(ids, blockers)
     depth = _depths(ids, blockers, cyclic)
 
     frontier, blocked = [], []
@@ -213,9 +243,17 @@ def build_graph(body: str, overlay: dict | None = None) -> dict:
         "parsed": len(ids),
         "missing": sorted(set(expected) - set(ids)),
         "unexpected": sorted(set(ids) - set(expected)) if expected else [],
-        "duplicates": sorted({i for i in ids if ids.count(i) > 1}),
+        "duplicates": sorted(i for i, n in occurrences.items() if n > 1),
     }
-    integrity["ok"] = bool(ids) and not (integrity["missing"] or integrity["unexpected"] or integrity["duplicates"] or cycles)
+    integrity["ok"] = bool(ids) and not (integrity["missing"] or integrity["unexpected"] or integrity["duplicates"] or cyclic)
+    withheld = not integrity["ok"]
+    if withheld:
+        # Fail closed: a tracker that fails integrity yields no frontier,
+        # so nothing is offered to the dispatch gate.
+        for t in tickets:
+            if t["state"] == "frontier":
+                t["state"] = "withheld"
+        frontier = []
     return {
         "tickets": tickets,
         "edges": edges,
@@ -223,6 +261,7 @@ def build_graph(body: str, overlay: dict | None = None) -> dict:
         "unresolved_references": unresolved,
         "cycles": cycles,
         "frontier": frontier,
+        "frontier_withheld": withheld,
         "blocked": blocked,
         "counts": {
             "total": len(tickets),
@@ -258,6 +297,22 @@ def _cycles(ids: list[str], blockers: dict[str, list[str]]) -> list[list[str]]:
         if color.get(i) is None:
             visit(i)
     return found
+
+
+def _cyclic_nodes(ids: list[str], blockers: dict[str, list[str]]) -> set[str]:
+    """Every node that can reach itself (bounded: IDs are B00-B99)."""
+    cyclic = set()
+    for start in ids:
+        seen, stack = set(), list(blockers.get(start, []))
+        while stack:
+            node = stack.pop()
+            if node == start:
+                cyclic.add(start)
+                break
+            if node not in seen:
+                seen.add(node)
+                stack.extend(blockers.get(node, []))
+    return cyclic
 
 
 def _depths(ids, blockers, cyclic) -> dict[str, int]:
@@ -360,29 +415,41 @@ def snapshot_path(state_dir: Path) -> Path:
 
 def write_snapshot(state_dir: Path, *, repository: str, issue: int, body: str, url: str,
                    fetched_at: str, updated_at: str | None) -> Path:
-    if not REPO_RE.fullmatch(repository) or len(body.encode("utf-8")) > MAX_BODY:
+    if (not isinstance(repository, str) or not REPO_RE.fullmatch(repository) or not isinstance(issue, int)
+            or issue <= 0 or not isinstance(body, str) or len(body.encode("utf-8")) > MAX_BODY):
         raise WayfinderError("Invalid snapshot input")
     path = snapshot_path(state_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    data = {"schema": SNAPSHOT_SCHEMA, "repository": repository, "issue": int(issue), "url": url,
+    data = {"schema": SNAPSHOT_SCHEMA, "repository": repository, "issue": issue, "url": url,
             "fetched_at": fetched_at, "issue_updated_at": updated_at, "body": body, "body_sha256": sha256(body)}
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=".latest-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 
 def read_snapshot(state_dir: Path) -> dict | None:
     path = snapshot_path(state_dir)
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_BODY * 2:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_SNAPSHOT:
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     if (not isinstance(data, dict) or data.get("schema") != SNAPSHOT_SCHEMA
-            or not isinstance(data.get("body"), str) or data.get("body_sha256") != sha256(data["body"])
+            or not isinstance(data.get("body"), str) or len(data["body"].encode("utf-8")) > MAX_BODY
+            or data.get("body_sha256") != sha256(data["body"])
             or not isinstance(data.get("repository"), str) or not REPO_RE.fullmatch(data["repository"])
-            or not isinstance(data.get("issue"), int)):
+            or not isinstance(data.get("issue"), int) or data["issue"] <= 0):
         return None
     return data

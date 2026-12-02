@@ -2670,7 +2670,7 @@ def create_app(settings=None):
             return RedirectResponse("/auth/login",303)
         response=render(request,"skills_center.html",catalog=catalog_view(),
                         deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)),
-                        wayfinder_mode=wayfinder_adapter.mode())
+                        wayfinder_mode=wayfinder_adapter.mode() if _visible_repo_ids(request) is None else "off")
         response.headers["Cache-Control"]="no-store"
         return response
 
@@ -2694,6 +2694,10 @@ def create_app(settings=None):
         if wayfinder_adapter.mode()!=wayfinder_adapter.MODE_DRY_RUN: raise HTTPException(404)
         if settings.auth_mode == "required" and not current_user(request):
             return RedirectResponse("/auth/login",303)
+        # The snapshot is service-wide and bound to no ProjectFlow repository,
+        # so it has no tenant scope: in hosted mode (any restricted visibility
+        # set) it is not served to anyone. Single-user mode only.
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
         response=render(request,"wayfinder.html",plan=_wayfinder_plan(),flag=wayfinder_adapter.FLAG)
         response.headers["Cache-Control"]="no-store"
         return response
@@ -2703,6 +2707,7 @@ def create_app(settings=None):
         if wayfinder_adapter.mode()!=wayfinder_adapter.MODE_DRY_RUN: raise HTTPException(404)
         if settings.auth_mode == "required" and not current_user(request):
             return JSONResponse({"ok":False,"code":"AUTH_REQUIRED"},status_code=401)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
         plan=_wayfinder_plan()
         if plan is None:
             return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})

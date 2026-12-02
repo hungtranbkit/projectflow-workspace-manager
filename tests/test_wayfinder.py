@@ -134,8 +134,10 @@ def test_cycle_and_integrity_fail_closed():
     g = wf.build_graph(SYNTH, {"expected_ids": ["B01", "B02", "B03", "B04", "B05"]})
     assert g["cycles"] and set(g["cycles"][0]) == {"B02", "B03"}
     states = {t["id"]: t["state"] for t in g["tickets"]}
-    assert states == {"B01": "decided", "B02": "cycle", "B03": "cycle", "B04": "frontier"}
+    # Integrity failed (cycle + missing B05), so the frontier is withheld.
+    assert states == {"B01": "decided", "B02": "cycle", "B03": "cycle", "B04": "withheld"}
     assert g["integrity"]["missing"] == ["B05"] and g["integrity"]["ok"] is False
+    assert g["frontier"] == [] and g["frontier_withheld"] is True
 
 
 def test_untrusted_input_bounds():
@@ -254,3 +256,77 @@ def test_dashboard_requires_login_in_auth_mode(git_repo, tmp_path, monkeypatch):
     r = c.get("/skills/wayfinder", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/auth/login"
     assert c.get("/api/wayfinder/dry-run").status_code == 401
+
+
+# ---------------------------------------------------------------- review regressions
+def test_hostile_lines_parse_in_linear_time():
+    import time
+    for body in ("- [ ] **B01 / P1" + " \u2014 " * 52000, "x \u2014 " * 52000,
+                 "- [ ] **B01 / P1 \u2014 " + "a" * (wf.MAX_BODY - 64)):
+        start = time.monotonic()
+        wf.build_graph(body[: wf.MAX_BODY // 3])
+        assert time.monotonic() - start < 2.0
+    dup = "\n".join("- [ ] **B01 / P1 \u2014 dup.** #1." for _ in range(8000))
+    start = time.monotonic()
+    g = wf.build_graph(dup)
+    assert time.monotonic() - start < 2.0 and g["integrity"]["duplicates"] == ["B01"]
+
+
+def test_parser_matches_previous_semantics_on_real_tracker():
+    tickets = wf.parse_tracker(body97())
+    assert len(tickets) == 27
+    b26 = next(t for t in tickets if t["id"] == "B26")
+    assert b26["priority"] == "P0" and b26["priority_note"] == "at private API boundary"
+    assert b26["title"].startswith("authorization/source/sensitive data proof missing")
+    assert wf._match_item("- [ ] **B01 / P1 *x \u2014 t**") is None  # '*' before separator
+    assert wf._match_item("- [ ] **B01 / P1 \u2014 no close") is None
+
+
+def test_non_ascii_snapshot_round_trips(tmp_path):
+    body = "\u01b0" * (wf.MAX_BODY // 2 - 16)  # ~2 bytes each in UTF-8
+    wf.write_snapshot(tmp_path, repository=REPO, issue=97, body=body, url="u", fetched_at="t", updated_at=None)
+    assert wf.read_snapshot(tmp_path)["body"] == body
+    assert not list((tmp_path / "wayfinder").glob("*.tmp"))
+    with pytest.raises(wf.WayfinderError):
+        wf.write_snapshot(tmp_path, repository=REPO, issue=0, body="x", url="u", fetched_at="t", updated_at=None)
+
+
+def test_duplicate_ids_withhold_frontier_and_dispatch():
+    body = """- [ ] **B01 / P1 \u2014 first.** B02.
+- [ ] **B02 / P1 \u2014 open.** #1.
+- [x] **B02 / P1 \u2014 forged closed copy.** #1.
+"""
+    seen = []
+
+    class Gate:
+        def evaluate(self, task):
+            seen.append(task)
+            return {"ready": True}
+
+    plan = wf.dry_run(body, repository=REPO, issue=5, gate=Gate())
+    by = {t["id"]: t for t in plan["tickets"]}
+    assert by["B02"]["status"] == "open" and by["B02"]["title"] == "open"  # first occurrence wins
+    assert by["B01"]["state"] == "blocked"
+    assert plan["integrity"]["ok"] is False and plan["frontier_withheld"] is True
+    assert plan["frontier"] == [] and plan["dispatch"]["results"] == {} and seen == []
+
+
+def test_every_cycle_member_is_marked():
+    body = """- [ ] **B01 / P1 \u2014 a.** B02 B04.
+- [ ] **B02 / P1 \u2014 b.** B03.
+- [ ] **B03 / P1 \u2014 c.** B01.
+- [ ] **B04 / P1 \u2014 d.** B02.
+- [ ] **B05 / P1 \u2014 e.** B04.
+"""
+    g = wf.build_graph(body)
+    states = {t["id"]: t["state"] for t in g["tickets"]}
+    assert states["B04"] == "cycle" and {states[i] for i in ("B01", "B02", "B03")} == {"cycle"}
+    assert states["B05"] == "blocked" and g["integrity"]["ok"] is False and g["frontier"] == []
+
+
+def test_dashboard_link_only_for_github(client, monkeypatch):
+    monkeypatch.setenv(wf.FLAG, "dry-run")
+    wf.write_snapshot(client.app.state.settings.state_dir, repository=REPO, issue=97, body=body97(),
+                      url="javascript:alert(1)", fetched_at="t", updated_at=None)
+    page = client.get("/skills/wayfinder").text
+    assert 'href="javascript:' not in page
