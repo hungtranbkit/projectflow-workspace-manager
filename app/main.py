@@ -2703,15 +2703,23 @@ def create_app(settings=None):
         mode="VIEW_ONLY" if mode=="VIEW_ONLY" else "INTERACTIVE"
         task=task_row(w["task_id"]) if w.get("task_id") else None
         if task and task.get("task_contract_version")=="V2" and agent_sessions.supports_final_output(w["agent"]):
-            payload=_builder_prompt_payload(w,note_exited_without_report)
+            skill_receipt={}
+            payload=_builder_prompt_payload(w,note_exited_without_report,skill_receipt=skill_receipt)
             if not payload:
                 raise GitSafetyError("Trusted executor prompt is unavailable")
             t,prompt,source=payload
             _save_builder_prompt_snapshot(w,t,prompt)
+            # start() writes the whole prompt to stdin and marks it
+            # DELIVERED, or raises; only then is the guidance receipt due.
             sid=agent_sessions.start(task_id=w["task_id"],workspace_id=w["id"],agent=w["agent"],worktree_path=w["worktree_path"],mode=mode,
                                      initial_prompt=prompt,prompt_source=source,prompt_version=t["brief_version"])
             db.event("agent",w["id"],"SESSION_STARTED",f"session={sid} mode=VIEW_ONLY transport=CODEX_EXEC")
             db.event("agent",w["id"],"PROMPT_DELIVERED",f"session={sid} transport=CODEX_EXEC_STDIN")
+            if skill_receipt:
+                try:
+                    record_delivery_receipt(db, sid, skill_receipt, prompt)
+                except Exception:
+                    logging.getLogger(__name__).warning("Skill receipt unavailable for session %s", sid)
             return sid
         sid=agent_sessions.start(task_id=w["task_id"],workspace_id=w["id"],agent=w["agent"],worktree_path=w["worktree_path"],mode=mode)
         db.event("agent",w["id"],"SESSION_STARTED",f"session={sid} mode={mode}")

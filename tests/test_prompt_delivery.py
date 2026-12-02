@@ -230,3 +230,45 @@ def test_opt_in_skill_guidance_is_in_actual_delivery_snapshot(client, git_repo, 
     assert "Đã giao hướng dẫn" in page.text
     assert f'/workspaces/{w["id"]}/sessions/{session["id"]}' in page.text
     assert intent not in page.text
+
+
+import pytest
+
+
+@pytest.mark.parametrize("flag,expect_receipt", [("1", True), ("", False)])
+def test_codex_exec_v2_start_records_skill_receipt_only_with_guidance(client, git_repo, monkeypatch, tmp_path, flag, expect_receipt):
+    """V2 Tasks on a CODEX_EXEC launcher get their prompt on stdin at
+    start(); the guidance receipt follows that confirmed write exactly
+    like the PTY path, and is absent when skill guidance is off."""
+    import hashlib
+    import json
+    if flag:
+        monkeypatch.setenv("PROJECTFLOW_BUILDER_SKILLS", flag)
+    else:
+        monkeypatch.delenv("PROJECTFLOW_BUILDER_SKILLS", raising=False)
+    root, repo = git_repo
+    register(client, repo, "demo")
+    rid = client.get("/api/repositories").json()[0]["id"]
+    fake = tmp_path / "fake-codex"
+    fake.write_text("#!/bin/bash\ncat > /dev/null\necho '{\"type\":\"turn.completed\"}'\n")
+    fake.chmod(0o755)
+    client.app.state.agent_sessions.launchers = {"codex": AgentLauncher("Codex", str(fake), (), completion_mode="CODEX_EXEC")}
+    tid = create_task(client, "Sửa lỗi ESP32 GM65", rid, agent="codex", prompt="Investigate the synthetic failure.")
+    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    r = client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "codex"}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
+    assert session["completion_transport"] == "CODEX_EXEC"
+    assert session["prompt_status"] == "DELIVERED"
+    prompt = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))["content"]
+    assert ("Skill: esp32-acceptance v1.0.0" in prompt) is expect_receipt
+    receipt = client.app.state.db.one(
+        "SELECT details FROM workspace_events WHERE entity_type='agent_session' AND entity_id=? AND action='BUILDER_SKILL_GUIDANCE_DELIVERED'",
+        (session["id"],))
+    if not expect_receipt:
+        assert receipt is None
+        return
+    assert receipt
+    detail = json.loads(receipt["details"])
+    assert detail["skill_id"] == "esp32-acceptance"
+    assert detail["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
