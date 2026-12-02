@@ -1,0 +1,12 @@
+{
+  "tracking_issue": "https://github.com/hungtranbkit/projectflow-workspace-manager/issues/75",
+  "owner_authorization": "https://github.com/hungtranbkit/projectflow-workspace-manager/issues/75#issuecomment-7334569434",
+  "task_spec_form": {
+    "classification": "NEW_FEATURE",
+    "feature_id": "FEAT-FLEET-TASK-PROVENANCE",
+    "spec_version": "1",
+    "requirement_ids": "REQ-FTP-001,REQ-FTP-002,REQ-FTP-003,REQ-FTP-004,REQ-FTP-005",
+    "acceptance_ids": "AC-FTP-001,AC-FTP-002,AC-FTP-003,AC-FTP-004,AC-FTP-005",
+    "invariant_ids": "INV-FTP-001,INV-FTP-002"
+  }
+}

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from app.services.steward_records import records
+from app.services.fleet_task_provenance import supervised_receipt
 from app.services.fleet_steward import Memory, VN, read_view
 
 COOKIE = "__Host-pf-steward"
@@ -34,10 +35,13 @@ def register(app, render, current_user, db, decision):
             raise HTTPException(503, "Quản gia chưa được cấu hình.")
         return Memory(filename)
 
-    def allowed(request, memory):
+    def named_operator(request):
         user = current_user(request)
         ids = os.getenv("PROJECTFLOW_STEWARD_OPERATOR_IDS", "").split(",")
-        return bool(user and str(user["id"]) in ids) or memory.authorized(
+        return user if user and str(user["id"]) in ids else None
+
+    def allowed(request, memory):
+        return bool(named_operator(request)) or memory.authorized(
             request.cookies.get(COOKIE)
         )
 
@@ -105,6 +109,20 @@ def register(app, render, current_user, db, decision):
             resp = render(request, "fleet_steward_login.html")
         resp.headers.update(PRIVATE)
         return resp
+
+    @router.get("/steward/task-provenance")
+    def task_provenance(request: Request, task_id: str = ""):
+        operator = named_operator(request)
+        receipt_operators = os.getenv("PROJECTFLOW_STEWARD_RECEIPT_OPERATOR_IDS", "").split(",")
+        if not operator or str(operator["id"]) not in receipt_operators:
+            raise HTTPException(401, headers=PRIVATE)
+        receipt = supervised_receipt(os.getenv("PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB"), task_id) if task_id else None
+        response = render(
+            request, "fleet_task_provenance.html", receipt=receipt, task_id=task_id,
+            stamp=lambda t: datetime.fromtimestamp(t, VN).isoformat(timespec="seconds") if t else None,
+        )
+        response.headers.update(PRIVATE)
+        return response
 
     @router.post("/steward/login")
     def login(request: Request, code: str = Form(...)):

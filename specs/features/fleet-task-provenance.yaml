@@ -1,0 +1,50 @@
+schema_version: 1
+id: FEAT-FLEET-TASK-PROVENANCE
+title: Verified fleet task provenance
+version: 1
+status: draft
+summary: >
+  Join a current Terminal MCP session instance to an attributable dispatch
+  receipt and show the result through existing private and public views.
+scope:
+  includes:
+    - Canonical managed dispatch receipts and bounded historic reconciliation
+    - Session instance fencing on initial input and recovery
+    - Existing authenticated ProjectFlow operator detail
+    - Public read-only aliases, linkage confidence and independent evidence
+  excludes:
+    - A second task ledger, dispatch scheduler or audit writer
+    - Expansion of controller, session or project permissions
+    - Attribution inferred from prompts, labels or tool metadata
+    - Public task IDs, actor identities, raw titles, prompts, paths and branch refs
+requirements:
+  - id: REQ-FTP-001
+    text: Persist the managed task and request digest before CLI input, then bind each attempt to the verified node and process instance. Fail closed if the receiver cannot enforce the pin.
+  - id: REQ-FTP-002
+    text: Attribute the authenticated channel or service separately from the verified human requester. Record unknown when the authenticated context provides no human identity.
+  - id: REQ-FTP-003
+    text: Show exact receipt-backed task fields and stage to an authorized private operator, with evidence and history distinct from current assignment.
+  - id: REQ-FTP-004
+    text: Public aliases remain stable across sort and change on replacement. Public projection exposes reviewed categories and confidence, with execution evidence scoped to one fresh instance.
+  - id: REQ-FTP-005
+    text: Reconcile existing tasks only from matching receipt and audit evidence. Distinguish unlinked, unmanaged and source unavailable.
+acceptance_criteria:
+  - id: AC-FTP-001
+    text: A real disposable tmux rejects text and activation after same-pane respawn; correct-instance send and duplicate retry are covered.
+  - id: AC-FTP-002
+    text: Actor spoofing, missing identity, restart, mirror outage, legacy rows, reassignments, and manual and continued work retain accurate lifecycle and access semantics.
+  - id: AC-FTP-003
+    text: A real authorized dispatch receipt reaches private detail and the public safe view. Unauthorized requests cannot read private data; public SSE and desktop/mobile DOM contain no private fields.
+  - id: AC-FTP-004
+    text: Reordering, stale proof, generation and process changes demonstrate no alias or progress transfer. Report observed fleet coverage and unresolved rows.
+  - id: AC-FTP-005
+    text: Exact-head required CI, independent review and compatible release and rollback gates pass with actual release receipts.
+invariants:
+  - id: INV-FTP-001
+    text: A label, ordinal, terminal text or caller-supplied identity cannot establish an assignment or actor.
+  - id: INV-FTP-002
+    text: Missing receipt or authorization evidence cannot be promoted to verified or completion.
+notes: >
+  Owner acceptance is ProjectFlow issue 75 comment 7334074077, with feature
+  authorization in comment 7334569434. Coordinate ProjectFlow issues 36 and
+  97 and Terminal MCP issue 106. Draft status requires normal review.

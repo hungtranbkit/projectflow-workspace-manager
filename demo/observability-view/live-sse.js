@@ -62,6 +62,8 @@
     if(d.schema_version===2){
       for(const s of d.sessions.items){
         if(!/^Session \d{2,3}$/.test(s.label)||!isNodeLabel(s.node)||!Object.hasOwn(agents,s.agent_type)||
+           (s.session_alias!=null&&!(typeof s.session_alias==="string"&&/^[a-f0-9]{24}$/.test(s.session_alias)))||
+           (s.task_link!==undefined&&!["instance_matched","receipt_unverified","unlinked","source_unavailable"].includes(s.task_link))||
            !Object.hasOwn(activity,s.activity_bucket)||!Object.hasOwn(execNames,s.execution_state)||
            !projects.has(s.project)||typeof s.task_hint!=="string"||s.task_hint.length>120||
            (s.git_dirty!==undefined&&s.git_dirty!==null&&typeof s.git_dirty!=="boolean")||
@@ -143,6 +145,13 @@
     set("live-signal",d.sessions.recent_activity_signals);
     set("live-one-minute",d.schema_version===2?d.sessions.recent_last_minute:"—");
     set("live-acceptance","UNKNOWN");set("live-ttl","UNKNOWN");
+    const privateView=document.getElementById("live-private-task-view");
+    const privateURL=d.transport?.private_task_view;
+    if(privateView){
+      privateView.hidden=typeof privateURL!=="string"||!/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}\/steward\/task-provenance$/.test(privateURL);
+      if(privateView.hidden)privateView.removeAttribute("href");
+      else privateView.setAttribute("href",privateURL);
+    }
     set("live-transport",stream?"SSE · khoảng 3 giây":fallback?"HTTP · khoảng 15 giây":"GitHub archive · có cache");
     const coverage=d.sessions.coverage;
     const coverageText=coverage&&coverage.covered_nodes.length
@@ -191,7 +200,7 @@
       set("live-active-count",activeCount);
       set("live-running-count",d.sessions.proven_running);
       set("live-task-coverage",int(d.sessions.task_label_verified)&&int(d.sessions.agent_identified)
-        ?"Task có nhãn chính thức: "+d.sessions.task_label_verified+"/"+d.sessions.open+
+        ?"Phiên có nhãn task: "+d.sessions.task_label_verified+"/"+d.sessions.open+
          " · Loại agent xác định: "+d.sessions.agent_identified+"/"+d.sessions.open
         :"Đang chờ số liệu xác minh nguồn task và agent.");
       set("live-running-note",activeCount
@@ -237,16 +246,22 @@
       for(const s of visible){
         const li=element("li","session-card"+(s.execution_state==="RUNNING_VERIFIED"?" running-first":""));
         const line=element("div","session-card-heading");
-        line.appendChild(element("strong","",s.session||s.label));
+        line.appendChild(element("strong","",s.session_alias?"Session "+s.session_alias:Object.hasOwn(s,"session_alias")?"Session":s.label));
         line.appendChild(element("span","session-state "+(s.execution_state==="RUNNING_VERIFIED"?"verified":"unverified"),
           s.evidence==="terminal_content_delta"&&s.execution_state==="BUSY_UNVERIFIED"?"RUNNING · Nội dung terminal thay đổi":execNames[s.execution_state]));
         li.appendChild(line);
         li.appendChild(element("div","session-context",s.project+" · "+s.node+" · "+agents[s.agent_type]));
         li.appendChild(element("p","session-work",s.task_source==="trusted_task_label"
-          ?(s.running_verified===true?"Đang thực thi: ":"Task được gắn gần nhất: ")+s.task_hint
+          ?"Nhãn task gần nhất: "+s.task_hint
           :s.task_source==="session_name_hint"
           ?"Task gợi ý theo tên phiên: "+s.task_hint
           :"Chưa có task được xác minh"));
+        if(s.task_link) li.appendChild(element("small","session-source",{
+          instance_matched:"Biên nhận khớp phiên hiện tại",
+          receipt_unverified:"Biên nhận chưa xác nhận thực thi",
+          unlinked:"Chưa liên kết với biên nhận",
+          source_unavailable:"Nguồn biên nhận chưa khả dụng"
+        }[s.task_link]));
         if(s.task_conflict) li.appendChild(element("small","session-source","Nhãn task được gắn không khớp dự án của phiên; đã bỏ nhãn sai."));
         li.appendChild(element("small","session-source",
           (s.task_source==="trusted_task_label"?"Nhãn task gắn qua Terminal MCP":s.task_source==="session_name_hint"?"Mục tiêu suy ra từ tên session":"Chưa có mô tả task")

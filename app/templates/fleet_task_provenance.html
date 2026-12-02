@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Biên nhận giao việc{% endblock %}
+{% block content %}
+<h2>Biên nhận giao việc</h2>
+<p><a href="/steward">Quản gia ProjectFlow</a></p>
+<form method="get" action="/steward/task-provenance">
+  <label for="task-id">Mã task Terminal MCP</label>
+  <input id="task-id" name="task_id" value="{{ task_id }}" maxlength="19" required>
+  <button>Tra cứu</button>
+</form>
+{% if receipt %}
+{% if receipt.source == "terminal_mcp_supervised_receipt" %}
+<dl>
+  <dt>Task</dt><dd><code>{{ receipt.task_id }}</code></dd>
+  <dt>Tiêu đề</dt><dd>{{ receipt.title or "Chưa ghi tiêu đề" }}</dd>
+  <dt>Mô tả yêu cầu</dt><dd><pre>{{ receipt.objective or "Chưa có dữ liệu" }}</pre></dd>
+  <dt>Người giao</dt><dd>{{ receipt.requester or "Chưa xác minh người giao" }}</dd>
+  <dt>Dịch vụ chuyển giao</dt><dd>{{ receipt.dispatcher or "Chưa xác minh dịch vụ" }}</dd>
+  <dt>Kênh</dt><dd>{{ receipt.channel or "Chưa xác minh kênh" }}</dd>
+  <dt>Lưu yêu cầu</dt><dd>{{ stamp(receipt.assigned_at) or "Chưa ghi nhận" }}</dd>
+  <dt>Gửi yêu cầu</dt><dd>{{ stamp(receipt.submitted_at) or "Chưa xác nhận" }}</dd>
+  <dt>Trạng thái trong biên nhận</dt><dd>{{ receipt.state }} · {{ receipt.receipt or "Chưa có xác nhận" }}</dd>
+  <dt>Quan sát thực thi</dt><dd>{{ stamp(receipt.execution_accepted_at) or "Chưa xác nhận" }}</dd>
+  <dt>Kết thúc</dt><dd>{{ stamp(receipt.completed_at) or "Chưa ghi nhận" }}</dd>
+  <dt>Liên kết phiên hiện tại</dt><dd>Chưa có nguồn xác minh trực tiếp</dd>
+</dl>
+{% elif receipt.source == "unlinked" %}
+<p>Không tìm thấy biên nhận cho mã task này trong nguồn đã cấu hình.</p>
+{% elif receipt.source == "invalid_task_id" %}
+<p>Mã task Terminal MCP không hợp lệ.</p>
+{% else %}
+<p>Nguồn biên nhận chưa khả dụng.</p>
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -154,17 +154,18 @@ def test_named_session_project_task_and_commit_reference_are_not_fabricated(tmp_
     assert len(ss)==1
     x=ss[0]
     assert x["project"]=="Zalo Group Hub"
-    assert x["session"]=="zgh-photo-capacity-fix-20261121"
+    assert x["session"] is None
     assert "ảnh" in x["task_hint"]
     assert x["task_source"]=="session_name_hint"
     assert x["execution_state"]=="OPEN_UNVERIFIED"
     assert x["running_verified"] is None
     assert x["evidence"]=="registry_only"
-    assert x["commit_ref"]=="abcdef123456"
-    assert x["branch_ref"]=="feat/photo-fix"
+    assert x["commit_ref"] is None
+    assert x["branch_ref"] is None
     assert d["sessions"]["proven_running"]==0
     raw=json.dumps(d)
-    assert "secret command" not in raw and "PRIVATE_HOST" not in raw
+    assert all(value not in raw for value in ("secret command", "PRIVATE_HOST",
+        "zgh-photo-capacity-fix-20261121", "feat/photo-fix", "abcdef123456"))
 
 
 def test_unapproved_session_is_not_published_as_raw_title(tmp_path):
@@ -210,9 +211,9 @@ def test_stale_checkpoint_cannot_fake_verified_running(tmp_path):
         ])
     d=detailed_snapshot(nodes,sessions,now=now)
     assert d["sessions"]["proven_running"]==1
-    by_session = {item["session"]: item for item in d["sessions"]["items"]}
-    stale = by_session["projectflow-regression-20261121"]
-    recent = by_session["projectflow-observability-20261121"]
+    by_agent = {item["agent_type"]: item for item in d["sessions"]["items"]}
+    stale = by_agent["codex"]
+    recent = by_agent["claude"]
     assert stale["execution_state"]=="OPEN_UNVERIFIED"
     assert stale["running_verified"] is None
     assert recent["execution_state"]=="RUNNING_VERIFIED"
@@ -250,7 +251,8 @@ def test_running_prioritized_across_more_than_24_sessions(tmp_path):
     assert data["sessions"]["hidden_count"] == 0
     assert data["sessions"]["proven_running"] == 1
     first = data["sessions"]["items"][0]
-    assert first["session"] == "zgh-photo-capacity-fix-zzlast"
+    assert first["project"] == "Zalo Group Hub"
+    assert first["session"] is None
     assert first["execution_state"] == "RUNNING_VERIFIED"
     assert first["running_verified"] is True
     assert first["label"] == "Session 01"
@@ -666,3 +668,103 @@ def test_esp32_m910_wrapped_agent_prefixes_and_specific_hint():
     private = classify_public_session("m910-codex-esp32-ota-private-token")
     assert private["session"] is None
     assert classify_public_session("unrelated-m910-codex-esp32-ota")["project"] == "Chưa phân loại"
+
+
+def test_public_alias_follows_session_instance_across_sort_and_reuse(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    nodes, sessions = _dbs(tmp_path)
+    monkeypatch.setenv("PROJECTFLOW_PUBLIC_SESSION_ALIAS_KEY", "0123456789abcdef" * 4)
+    with sqlite3.connect(nodes) as db:
+        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,?,?)",
+                   ("dell-linux", "online", now.isoformat(), "healthy", "EXECUTION_OK", "", ""))
+    with sqlite3.connect(sessions) as db:
+        db.executemany(
+            "INSERT INTO session_records(node_id,status,session_name,stable_session_id,last_activity_at) "
+            "VALUES('dell-linux','ACTIVE',?,?,?)",
+            [
+                ("private-alpha", "private-instance-a", now.isoformat()),
+                ("private-beta", "private-instance-b", (now - timedelta(seconds=5)).isoformat()),
+            ],
+        )
+
+    def items():
+        return detailed_snapshot(nodes, sessions, now=now)["sessions"]["items"]
+
+    before = items()
+    aliases = [row["session_alias"] for row in before]
+    assert len(set(aliases)) == 2 and all(aliases)
+    assert "private-" not in json.dumps(before)
+    with sqlite3.connect(sessions) as db:
+        db.execute("UPDATE session_records SET last_activity_at=? WHERE session_name='private-alpha'",
+                   ((now - timedelta(seconds=10)).isoformat(),))
+    assert [row["session_alias"] for row in items()] == aliases[::-1]
+    with sqlite3.connect(sessions) as db:
+        db.execute("UPDATE session_records SET generation=2 WHERE session_name='private-alpha'")
+    assert items()[1]["session_alias"] not in aliases
+    monkeypatch.delenv("PROJECTFLOW_PUBLIC_SESSION_ALIAS_KEY")
+    assert all(row["session_alias"] is None for row in items())
+
+
+def test_live_alias_requires_authenticated_pane_identity(tmp_path, monkeypatch):
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    nodes, sessions = _dbs(tmp_path)
+    monkeypatch.setenv("PROJECTFLOW_PUBLIC_SESSION_ALIAS_KEY", "0123456789abcdef" * 4)
+    with sqlite3.connect(nodes) as db:
+        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,?,?)",
+                   ("dell-linux", "online", now.isoformat(), "healthy", "EXECUTION_OK", "", ""))
+
+    class Reader:
+        def list_sessions(self):
+            return {"covered_nodes": ["dell-linux"], "sessions": [
+                {"node_id": "dell-linux", "session_name": "private-live-pane", "instance_hint": "1796180000"},
+            ]}
+
+    class Monitor:
+        reader = Reader()
+        identity = None
+
+        def snapshot(self, rows, now):
+            return {("dell-linux", "private-live-pane"): {"_session_instance": self.identity}}
+
+    monitor = Monitor()
+
+    def item():
+        return detailed_snapshot(nodes, sessions, now=now, monitor=monitor)["sessions"]["items"][0]
+
+    assert item()["session_alias"] is None
+    monitor.identity = "a" * 64
+    before = item()
+    assert before["session_alias"]
+    assert monitor.identity not in json.dumps(before)
+    monitor.identity = "b" * 64
+    assert item()["session_alias"] != before["session_alias"]
+    monitor.snapshot = lambda *args, **kwargs: {("dell-linux", "private-live-pane"): {
+        "task_source": "trusted_task_label", "task_hint": "private arbitrary prompt",
+    }}
+    assert "private arbitrary prompt" not in json.dumps(item())
+
+
+
+def test_public_link_contains_only_receipt_confidence_and_reviewed_private_route(tmp_path, monkeypatch):
+    from terminal_proof import read_task_link
+
+    nodes, sessions = _dbs(tmp_path)
+    receipt_db = tmp_path / "receipts.db"
+    instance = "c" * 64
+    private_task = "dt_" + "a" * 16
+    with sqlite3.connect(receipt_db) as db:
+        db.execute("CREATE TABLE direct_tasks(session_instance TEXT, receipt TEXT, completed_at REAL, task_id TEXT)")
+        db.execute("INSERT INTO direct_tasks VALUES (?, 'EXECUTION_ACCEPTED', NULL, ?)",
+                   (instance, private_task))
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB", str(receipt_db))
+    assert read_task_link(instance) == "instance_matched"
+    assert read_task_link("d" * 64) == "unlinked"
+    with sqlite3.connect(receipt_db) as db:
+        db.execute("UPDATE direct_tasks SET completed_at = 123")
+    assert read_task_link(instance) == "unlinked"
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_PUBLIC_ORIGIN", "https://steward.example.com")
+    rendered = detailed_snapshot(nodes, sessions)
+    assert rendered["transport"]["private_task_view"] == "https://steward.example.com/steward/task-provenance"
+    assert private_task not in json.dumps(rendered)
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_PUBLIC_ORIGIN", "https://steward.example.com?task=" + private_task)
+    assert "private_task_view" not in detailed_snapshot(nodes, sessions)["transport"]

@@ -12,7 +12,10 @@ from collections import Counter
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import argparse
+import hmac
 import json
+import os
+import re
 from pathlib import Path
 import socket
 import threading
@@ -21,7 +24,7 @@ from urllib.parse import urlsplit
 
 from export_live_snapshot import snapshot, _read, _instant, _recent, public_node_label
 from public_session_detail import classify_public_session
-from terminal_proof import TerminalProofMonitor, build_terminal_reader, PUBLIC_ACTIVITY_LABELS
+from terminal_proof import TerminalProofMonitor, build_terminal_reader, PUBLIC_ACTIVITY_LABELS, PUBLIC_TASK_TITLES
 
 ORIGIN = "https://hungtranbkit.github.io"
 PREFIX = "/projectflow-live/"
@@ -97,7 +100,7 @@ def _live_fleet_rows(registry_rows, observation, allowed_nodes):
                 all(ch.isascii() and (ch.isalnum() or ch in "._-") for ch in name)):
             continue
         row = dict(known.get((node, name), {}))
-        row.update(node_id=node, session_name=name)
+        row.update(node_id=node, session_name=name, live_discovery=True)
         for field in ("agent_type", "last_activity_at", "last_seen_at",
                       "last_known_state", "last_checkpoint_at", "last_commit",
                       "git_branch", "stable_session_id", "generation"):
@@ -113,6 +116,31 @@ def _live_fleet_rows(registry_rows, observation, allowed_nodes):
         "unreachable_nodes": [x for x in observation.get("unreachable_nodes", [])
                               if x in allowed_nodes],
     }
+
+
+def _public_alias(row, proof, key):
+    if key is None:
+        return None
+    if row.get("live_discovery"):
+        instance = (proof or {}).get("_session_instance")
+        if not isinstance(instance, str) or len(instance) != 64 or any(c not in "0123456789abcdef" for c in instance):
+            return None
+        identity = ["live", row["node_id"], row["session_name"], instance]
+    else:
+        instance, generation = row["stable_session_id"], row["generation"]
+        if not instance or generation is None:
+            return None
+        identity = ["registry", row["node_id"], instance, generation]
+    payload = json.dumps(identity, separators=(",", ":")).encode()
+    return hmac.digest(key, b"projectflow-public-session-v1:" + payload, "sha256").hex()[:24]
+
+
+def _alias_key():
+    try:
+        key = bytes.fromhex(os.getenv("PROJECTFLOW_PUBLIC_SESSION_ALIAS_KEY", ""))
+    except ValueError:
+        return None
+    return key if len(key) == 32 else None
 
 
 def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None):
@@ -143,6 +171,7 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
     per_node_fresh5 = Counter()
     per_node_count = Counter()
     session_details = []
+    alias_key = _alias_key()
     total_types = Counter()
     total_minute = 0
     total_fresh5 = 0
@@ -167,12 +196,13 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
             # both a known session project and a curated label project exist,
             # an explicit mismatch is NOT permission to claim a current task.
             title = proof.get("task_hint")
-            expected = _TASK_LABEL_PROJECTS.get(title)
-            if expected and summary["project"] != "Chưa phân loại" and expected != summary["project"]:
-                summary["task_conflict"] = True
-            else:
-                summary["task_hint"] = title
-                summary["task_source"] = "trusted_task_label"
+            if isinstance(title, str) and title in PUBLIC_TASK_TITLES:
+                expected = _TASK_LABEL_PROJECTS.get(title)
+                if expected and summary["project"] != "Chưa phân loại" and expected != summary["project"]:
+                    summary["task_conflict"] = True
+                else:
+                    summary["task_hint"] = title
+                    summary["task_source"] = "trusted_task_label"
         # Generic terminal content changes are activity signals, never
         # task checkpoints or proof of code progress.
         if monitor is not None:
@@ -196,10 +226,6 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
             per_node_fresh60[key] += 1
         total_types[agent] += 1
         per_node_types.setdefault(key, Counter())[agent] += 1
-        # Public source expansion must not leak previously unpublished
-        # remote tmux session names, even when a name matches a known task hint.
-        if fleet_coverage is not None and key != "hp-linux":
-            summary["session"] = None
         projects[summary["project"]] += 1
         if key in ids:
             if age is None:
@@ -213,10 +239,14 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
             session_details.append({
                 "label": "Session %02d" % (len(session_details) + 1),
                 "node": public_names[key],
+                "session_alias": _public_alias(dict(row), proof, alias_key),
+                "task_link": (proof["task_link"] if proof and proof.get("task_link") in
+                              {"instance_matched", "receipt_unverified", "unlinked"}
+                              else "source_unavailable"),
                 "agent_type": agent,
                 "activity_bucket": bucket,
                 "running_verified": summary["running_verified"],
-                "session": summary["session"],
+                "session": None,
                 "project": summary["project"],
                 "task_hint": summary["task_hint"],
                 "task_source": summary["task_source"],
@@ -226,8 +256,8 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
                               else None),
                 "execution_state": summary["execution_state"],
                 "evidence": summary["evidence"],
-                "commit_ref": summary["commit_ref"],
-                "branch_ref": summary["branch_ref"],
+                "commit_ref": None,
+                "branch_ref": None,
                 "last_activity_at": summary["last_activity_at"],
                 "last_checkpoint_at": summary["last_checkpoint_at"],
                 # Never publish raw/private terminal snippets or arbitrary
@@ -249,7 +279,7 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
             _age_seconds(item["last_checkpoint_at"], now) is not None else 99999999,
         _age_seconds(item["last_activity_at"], now) if
             _age_seconds(item["last_activity_at"], now) is not None else 99999999,
-        item["project"], item["node"], item["session"] or "",
+        item["project"], item["node"], item["session_alias"] or "",
     ))
     proven_running = sum(item["running_verified"] is True for item in session_details)
     task_label_verified = sum(item["task_source"] == "trusted_task_label" for item in session_details)
@@ -316,6 +346,9 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
     })
     base["fresh_window_seconds"] = 300
     base["transport"] = {"kind": "sse", "poll_seconds": 3, "state": "connected"}
+    steward_origin = os.getenv("PROJECTFLOW_STEWARD_PUBLIC_ORIGIN", "")
+    if re.fullmatch(r"https://[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,63}", steward_origin):
+        base["transport"]["private_task_view"] = steward_origin + "/steward/task-provenance"
     base["notes"].append(
         "Dữ liệu cập nhật mỗi 3 giây nhưng heartbeat hoặc phiên mở không chứng minh đang code. "
         "Tên task lấy từ quy tắc nhận dạng tên session, không phải task đã nghiệm thu."

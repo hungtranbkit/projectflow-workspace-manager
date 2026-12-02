@@ -154,3 +154,47 @@ def test_questions_find_a_repo_by_short_name(tmp_path):
     assert (
         read_view(memory, q="Quang Cao chạy ở đâu?")["project"] == "example/quang-cao"
     )
+
+
+def test_task_receipt_is_private_and_unverified_requester_is_explicit(tmp_path, monkeypatch):
+    import sqlite3
+    from cryptography.fernet import Fernet
+
+    memory = Memory(tmp_path / "steward.db")
+    memory.init()
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_DB", str(memory.path))
+    source = tmp_path / "controller.db"
+    task_id = "dt_" + "a" * 16
+    with sqlite3.connect(source) as db:
+        db.execute("CREATE TABLE direct_tasks (task_id TEXT, title TEXT, steps TEXT, "
+                   "dispatch_service TEXT, verified_requester TEXT, receipt TEXT)")
+        db.execute("INSERT INTO direct_tasks VALUES (?, ?, ?, ?, ?, ?)",
+                   (task_id, "Exact private title", json.dumps(["<script>private prompt</script>"]),
+                    "authenticated-service", None, "EXECUTION_ACCEPTED"))
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB", str(source))
+    root = tmp_path / "repo"
+    root.mkdir()
+    app = create_app(Settings(root, "127.0.0.1", 8765, tmp_path / "pf.db", 10,
+                              auth_mode="required", session_secret="test-only-session-secret",
+                              secret_encryption_keys=(Fernet.generate_key().decode(),)))
+    auth = app.state.auth_service
+    operator = auth.get_or_create_user("operator@example.com")
+    _, token = auth.create_api_token(operator["id"], "receipt-test")
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_OPERATOR_IDS", str(operator["id"]))
+    client = TestClient(app, base_url="https://testserver")
+    route = "/steward/task-provenance"
+    denied = client.get(route, params={"task_id": task_id})
+    assert denied.status_code == 401
+    assert "Exact private title" not in denied.text
+    ticket = memory.issue()
+    assert client.post("/steward/login", data={"code": ticket}, follow_redirects=False).status_code == 303
+    assert client.get(route, params={"task_id": task_id}).status_code == 401
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get(route, params={"task_id": task_id}, headers=headers).status_code == 401
+    monkeypatch.setenv("PROJECTFLOW_STEWARD_RECEIPT_OPERATOR_IDS", str(operator["id"]))
+    shown = client.get(route, params={"task_id": task_id}, headers=headers)
+    assert shown.status_code == 200 and shown.headers["cache-control"] == "private, no-store"
+    assert "Exact private title" in shown.text and "authenticated-service" in shown.text
+    assert "Chưa xác minh người giao" in shown.text
+    assert "&lt;script&gt;private prompt&lt;/script&gt;" in shown.text
+    assert "Chưa có nguồn xác minh trực tiếp" in shown.text
