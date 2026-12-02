@@ -207,6 +207,10 @@ class RecoveryDecisionService:
                 or any(not isinstance(proposal.get(k), str) for k in
                        ("cause", "owner", "target", "checkpoint", "expected_verification", "stop_condition", "rollback"))):
             return "AI_PROPOSAL_SCHEMA_INVALID"
+        for field, value in proposal.items():
+            max_length = RECOVERY_DECISION_SCHEMA["properties"].get(field, {}).get("maxLength")
+            if max_length is not None and len(value) > max_length:
+                return "AI_PROPOSAL_SCHEMA_INVALID"
         refs = proposal.get("evidence_refs")
         if not isinstance(refs, list):
             return "AI_PROPOSAL_SCHEMA_INVALID"

@@ -298,6 +298,60 @@ def test_b18_missing_model_request_does_not_infer_it_from_effective_model():
     }
 
 
+@pytest.mark.parametrize("field", [
+    "cause", "checkpoint", "expected_verification", "stop_condition", "rollback",
+])
+@pytest.mark.parametrize("length,expected", [(400, None), (401, "AI_PROPOSAL_SCHEMA_INVALID")])
+def test_b18_schema_string_limits_match_validator(field, length, expected):
+    policy, schema = RecoveryDecisionService._proposal_policy(INCIDENT, REFS)
+    proposal = _proposal()
+    proposal[field] = "x" * length
+
+    assert schema["properties"][field]["maxLength"] == 400
+    assert RecoveryDecisionService._proposal_rejection(
+        proposal, RecoveryDecisionService.fingerprint(INCIDENT), policy) == expected
+
+
+@pytest.mark.parametrize("field", [
+    "cause", "checkpoint", "expected_verification", "stop_condition", "rollback",
+])
+def test_b18_fresh_overlong_proposal_falls_back_without_replay(client, tmp_path, field):
+    db = client.app.state.db
+    _lease(db)
+    proposal = _proposal()
+    proposal[field] = "x" * 401
+    invoker = _Invoker(proposal)
+
+    first = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    second = _advisor(db, tmp_path, _Invoker()).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+
+    assert first == second == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
+                               "reason": "AI_PROPOSAL_SCHEMA_INVALID"}
+    assert invoker.calls == 1
+    assert [action for _, action, _ in _rows(db)].count("RECOVERY_AI_ATTEMPT") == 1
+
+
+@pytest.mark.parametrize("field", [
+    "cause", "checkpoint", "expected_verification", "stop_condition", "rollback",
+])
+def test_b18_overlong_cached_proposal_is_rejected_without_invocation(client, tmp_path, field):
+    db = client.app.state.db
+    _lease(db)
+    proposal = _proposal()
+    proposal[field] = "x" * 401
+    db.event("task", 9, "RECOVERY_AI_PROPOSAL", json.dumps({
+        "fingerprint": RecoveryDecisionService.fingerprint(INCIDENT), "proposal": proposal,
+        "provider_receipt": {"toolless_verified": True},
+    }))
+    invoker = _Invoker()
+
+    result = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+
+    assert result == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
+                      "reason": "AI_CACHED_SCOPE_CHANGED"}
+    assert invoker.calls == 0
+
+
 def test_sanitized_zero_tool_opus_invalid_response_is_not_retried(client, tmp_path):
     """Reproduce the recorded rejection without persisting or copying model output."""
     db = client.app.state.db
