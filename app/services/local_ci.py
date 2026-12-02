@@ -22,18 +22,16 @@ It reuses rather than duplicates:
 Trust boundary (fail closed, see docs/LOCAL_CI_PILOT.md "Trust boundary"):
 the code under test is classified before anything is cloned or executed.
 
-* ``merged``          head (and base) already reachable from a trusted ref;
-* ``attested``        the operator passed ``--attest-head <full sha>`` naming
-                      exactly the head they reviewed;
-* ``local-workspace`` ``--repo`` is a host-allowlisted workspace and the head is
-                      that checkout's own HEAD;
-* ``untrusted``       anything else, e.g. an unmerged PR head.
+* ``merged``    head and base are both reachable from a trusted ref;
+* ``attested``  the operator passed ``--attest-head <full sha>`` naming exactly
+                the head they reviewed (and the base is trusted);
+* ``untrusted`` anything else, e.g. an unmerged PR head: REFUSED (exit 4)
+                with nothing cloned, installed or executed.
 
-Untrusted code runs only inside a *verified* sandbox (bubblewrap: read-only
-system, home hidden, all namespaces unshared, no network). ``host`` mode only
-relocates ``/tmp``; it is NOT a sandbox, so it is only ever used for trusted
-code. If no sandbox is available an untrusted run is REFUSED (exit 4).
-``--repo`` must lie below a ``workspace_roots`` entry of the host config
+This pilot has NO sandbox backend. Trusted code runs as the operator on the
+host with an allowlisted environment; that is not isolation and is only ever
+used for code that is already merged or explicitly attested. ``--repo`` must
+be a git root below a host-config ``workspace_roots`` entry
 (``~/.config/local-ci/config.yaml``); with no host config nothing runs.
 
 What it deliberately never does: post a commit status or check (it cannot
@@ -76,7 +74,13 @@ STATUSES = ("PASS", "FAIL", "TIMEOUT", "NOT_RUN", "SKIPPED")
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE, EXIT_INCOMPLETE, EXIT_REFUSED = 0, 1, 2, 3, 4
 DEFAULT_STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local" / "state")) / "local-ci"
 DEFAULT_HOST_CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "local-ci" / "config.yaml"
-TRUSTED_LEVELS = ("merged", "attested", "local-workspace")
+TRUSTED_LEVELS = ("merged", "attested")
+_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+# Every git call: ignore the operator's global/system config (filters, merge
+# drivers, credential helpers), never run hooks or fsmonitor, never fetch LFS.
+_GIT_SAFE_ARGS = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+_GIT_SAFE_ENV = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_LFS_SKIP_SMUDGE": "1",
+                 "GIT_TERMINAL_PROMPT": "0"}
 _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 # Actions a github_job gate may meet. Anything else makes the gate NOT_RUN:
@@ -89,7 +93,11 @@ _TOKEN_SHAPES = [
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
     re.compile(r"sk-ant-[A-Za-z0-9_\-]{10,}"),
-    re.compile(r"sk-[A-Za-z0-9]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9_\-]{20,}"),
+    re.compile(r"AIza[0-9A-Za-z_\-]{30,}"),
+    re.compile(r"npm_[A-Za-z0-9]{30,}"),
+    re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}"),
+    re.compile(r"(?<=://)[^/\s:@]+:[^@\s/]+(?=@)"),
     re.compile(r"AKIA[0-9A-Z]{16}"),
     re.compile(r"xox[abprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"(?i)(authorization:\s*(?:bearer|token|basic)\s+)[^\s'\"]+"),
@@ -115,85 +123,38 @@ def sha256_file(path: Path) -> str:
 
 
 class RefusedError(RuntimeError):
-    """The run must not execute (untrusted code without a verified sandbox,
+    """The run must not execute (untrusted code,
     repository outside the allowlisted workspace roots, ...)."""
 
 
-def git(repo: Path, *args: str, check: bool = True, env: dict | None = None):
+def git(repo: Path, *args: str, check: bool = True, env: dict | None = None, operator_config: bool = False):
     """All git execution goes through GitWorkspaceService (argv, shell=False),
     per AGENTS.md. Paths are validated separately against workspace_roots."""
     repo = Path(repo)
     svc = GitWorkspaceService(repo if repo.is_dir() else repo.parent, timeout=600)
-    return svc.git(repo, *args, check=check, env=env)
+    safe_env = {} if operator_config else _GIT_SAFE_ENV  # only `fetch` needs the operator's credential helper
+    return svc.git(repo, *_GIT_SAFE_ARGS, *args, check=check, env={**os.environ, **(env or {}), **safe_env})
 
 
 def load_host_config(path: Path | None = None) -> dict:
     """Host-only trust config; never read from the repository under test."""
     path = Path(path) if path else DEFAULT_HOST_CONFIG
     if not path.is_file():
-        return {"workspace_roots": [], "trusted_workspaces": [], "_source": f"{path} (missing)"}
+        return {"workspace_roots": [], "_source": f"{path} (missing)"}
     data = yaml.safe_load(path.read_text()) or {}
     roots = [str(Path(os.path.expanduser(p)).resolve()) for p in data.get("workspace_roots") or []]
-    trusted = [str(Path(os.path.expanduser(p)).resolve()) for p in data.get("trusted_workspaces") or []]
-    return {"workspace_roots": roots, "trusted_workspaces": trusted, "_source": str(path)}
-
-
-# ------------------------------------------------------------------ sandbox
-def sandbox_argv(run_dir: Path, venv: Path | None, cwd: Path, tmp_dir: Path | None = None,
-                 extra_ro: list[Path] = ()) -> list[str]:
-    """Bubblewrap profile for untrusted code: read-only system dirs, every
-    user home hidden behind tmpfs, private /tmp, all namespaces unshared
-    (network included), no capabilities. Only the run directory is writable;
-    the venv and evidence sources are read-only."""
-    argv = ["bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL",
-            "--ro-bind", "/usr", "/usr"]
-    for d in ("/bin", "/lib", "/lib64", "/sbin", "/etc"):
-        argv += ["--ro-bind-try", d, d]
-    argv += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/home", "--tmpfs", "/root",
-             "--tmpfs", "/run", "--tmpfs", "/var", "--bind", str(run_dir), str(run_dir)]
-    # One private /tmp per gate, shared by its steps as on a hosted runner.
-    argv += ["--bind", str(tmp_dir), "/tmp"] if tmp_dir else ["--tmpfs", "/tmp"]
-    if venv:
-        argv += ["--ro-bind", str(venv), str(venv)]
-    for p in extra_ro:
-        argv += ["--ro-bind", str(p), str(p)]
-    return argv + ["--chdir", str(cwd), "--"]
-
-
-def sandbox_probe(state_dir: Path) -> tuple[bool, str]:
-    """Verify, not assume: the profile must hide a canary outside the run dir,
-    deny network and refuse writes to system dirs."""
-    if not shutil.which("bwrap"):
-        return False, "bwrap not installed"
-    state_dir.mkdir(parents=True, exist_ok=True)
-    probe_dir = state_dir / "probe-run"
-    shutil.rmtree(probe_dir, ignore_errors=True)
-    probe_dir.mkdir()
-    canary = state_dir / "probe-canary"
-    canary.write_text("must-not-be-visible")
-    script = (f'test ! -e "{canary}" || {{ echo canary-visible; exit 10; }}; '
-              f'test ! -e "{Path.home()}" || [ -z "$(ls -A "{Path.home()}" 2>/dev/null)" ] || {{ echo home-visible; exit 11; }}; '
-              '! (exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null || { echo network-reachable; exit 12; }; '
-              '! touch /usr/.local-ci-probe 2>/dev/null || { echo usr-writable; exit 13; }; echo sandbox-ok')
-    try:
-        proc = subprocess.run([*sandbox_argv(probe_dir, None, probe_dir), "bash", "--noprofile", "--norc", "-c", script],
-                              capture_output=True, text=True, timeout=20, env={"PATH": "/usr/bin:/bin"})
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"probe error: {exc}"
-    finally:
-        shutil.rmtree(probe_dir, ignore_errors=True)
-        canary.unlink(missing_ok=True)
-    out = (proc.stdout + proc.stderr).strip().splitlines()
-    if proc.returncode == 0 and out and out[-1] == "sandbox-ok":
-        return True, "verified: canary hidden, home hidden, network denied, /usr read-only"
-    return False, f"bwrap probe failed (exit {proc.returncode}): {(out or ['no output'])[-1][:200]}"
+    if data.get("trusted_workspaces"):
+        raise ManifestError("host config 'trusted_workspaces' is not supported: a checked-out PR would become "
+                            "trusted; use --attest-head <sha> for unmerged local work")
+    return {"workspace_roots": roots, "_source": str(path)}
 
 
 def runner_commit() -> str:
     """Commit of the runner's own checkout, '+dirty' when it has local edits."""
     here = Path(__file__).resolve().parent
     head = git(here, "rev-parse", "HEAD", check=False).stdout.strip() or "unknown"
-    dirty = git(here, "status", "--porcelain", "--", "local_ci.py", "../../config/local_ci", check=False).stdout.strip()
+    dirty = git(here, "status", "--porcelain", "--", "local_ci.py", "git_workspace.py", "project_contract.py",
+                "../../config/local_ci", "../../scripts/local-ci.sh", check=False).stdout.strip()
     return head + ("+dirty" if dirty else "")
 
 
@@ -295,10 +256,11 @@ class LocalCiRunner:
         # max_processes defaults off: RLIMIT_NPROC counts every process of the user.
         self.limits = {"memory_mb": 3072, "max_processes": 0, "cpu_seconds": 0, "nice": 10,
                        **(manifest.get("limits") or {})}
-        if isolation not in ("auto", "sandbox", "host"):
-            raise ManifestError(f"unknown isolation {isolation!r}")
-        self.requested_isolation = isolation
-        self.isolation = "host"  # decided per run from trust + verified sandbox
+        if isolation != "host":
+            raise ManifestError("this pilot has no sandbox backend; only trusted code runs, on the host")
+        if not _SLUG.match(str(manifest.get("project", ""))):
+            raise ManifestError("manifest project must be a slug")
+        self.isolation = "host"
         self.host_config = load_host_config() if host_config is None else host_config
         self.venv = None
 
@@ -333,11 +295,8 @@ class LocalCiRunner:
             level, detail = "merged", f"head reachable from {head_ref}"
         elif attest and _FULL_SHA.match(attest) and attest == ids["head_sha"]:
             level, detail = "attested", f"operator attested exact head {attest}"
-        elif (str(self.source) in (self.host_config.get("trusted_workspaces") or [])
-              and git(self.source, "rev-parse", "HEAD").stdout.strip() == ids["head_sha"]):
-            level, detail = "local-workspace", f"head is HEAD of allowlisted workspace {self.source}"
         else:
-            level, detail = "untrusted", "head is not merged, attested, or an allowlisted workspace HEAD"
+            level, detail = "untrusted", "head is neither reachable from a trusted ref nor attested"
         if attest and level != "attested" and attest != ids["head_sha"]:
             detail += f"; --attest-head {attest[:12]} does not match head {ids['head_sha'][:12]}"
         if level != "untrusted" and not base_ref and ids["base_sha"] != ids["head_sha"]:
@@ -345,28 +304,14 @@ class LocalCiRunner:
         return {"level": level, "detail": detail, "trusted_refs": refs, "base_trusted_via": base_ref}
 
     def decide_isolation(self, trust: dict) -> dict:
-        trusted = trust["level"] in TRUSTED_LEVELS
-        ok, why = (False, "not probed (trusted code, host mode requested)")
-        if self.requested_isolation in ("auto", "sandbox") or not trusted:
-            ok, why = sandbox_probe(self.state_dir)
-        if ok and self.requested_isolation in ("auto", "sandbox"):
-            mode = "sandbox"
-        elif self.requested_isolation == "sandbox":
-            raise RefusedError(f"--isolation sandbox requested but no verified sandbox: {why}")
-        elif not trusted:
-            raise RefusedError(f"untrusted code ({trust['detail']}) needs a verified sandbox, none available: {why}")
-        else:
-            mode = "host"
-        self.isolation = mode
-        if mode == "sandbox":
-            return {"mode": "sandbox", "verified": why, "tmp": "private tmpfs", "network": "unshared (none)",
-                    "filesystem": "read-only system, homes hidden, only run dir writable"}
-        return {"mode": "host", "verified": why, "tmp": "per-gate dir; '/tmp/' path tokens remapped",
+        if trust["level"] not in TRUSTED_LEVELS:
+            raise RefusedError(f"untrusted code ({trust['detail']}); this pilot has no sandbox and will not run it. "
+                               "Review the diff and pass --attest-head <full sha>, or wait until it merges.")
+        return {"mode": "host", "tmp": "per-gate dir; '/tmp/' path tokens remapped",
                 "network": "NOT isolated (host network)",
-                "filesystem": "NOT isolated: host user's files readable; allowed only for trusted code",
+                "filesystem": "NOT isolated: operator's files readable; trusted (merged/attested) code only",
                 "note": "host mode is not a sandbox"}
 
-    # -- resolution -------------------------------------------------------
     def resolve(self, head: str, base: str | None, pr: int | None, fetch: bool) -> dict:
         remote = self.m["repository"].get("remote", "origin")
         branch = self.m["repository"]["default_branch"]
@@ -374,7 +319,8 @@ class LocalCiRunner:
             refspecs = [f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"]
             if pr is not None:
                 refspecs.append(f"+refs/pull/{pr}/head:refs/remotes/{remote}/pr/{pr}")
-            git(self.source, "fetch", "--quiet", remote, *refspecs)
+            # fetch transfers objects only; no tree content is checked out or executed.
+            git(self.source, "fetch", "--quiet", "--no-recurse-submodules", remote, *refspecs, operator_config=True)
         if pr is not None and head in ("", "HEAD", None):
             head = f"refs/remotes/{remote}/pr/{pr}"
         base = base or f"refs/remotes/{remote}/{branch}"
@@ -386,7 +332,7 @@ class LocalCiRunner:
     def prepare_checkout(self, run_dir: Path, ids: dict, subject: str) -> dict:
         checkout = run_dir / "checkout"
         # Self-contained object store (no alternates into the source repo), so a
-        # sandboxed gate can use git without seeing the developer's checkout.
+        # gate's git cannot reach into the developer's checkout.
         git(self.source, "clone", "--quiet", "--no-hardlinks", "--no-checkout", str(self.source), str(checkout))
         info = dict(ids)
         mb = git(checkout, "merge-base", ids["base_sha"], ids["head_sha"], check=False)
@@ -394,6 +340,8 @@ class LocalCiRunner:
         mt = git(checkout, "merge-tree", "--write-tree", "--name-only", ids["base_sha"], ids["head_sha"], check=False)
         lines = mt.stdout.strip().splitlines()
         info["merge_tree_sha"] = lines[0] if lines else None
+        if mt.returncode not in (0, 1):
+            raise RuntimeError(f"git merge-tree failed (exit {mt.returncode}); git >= 2.38 required")
         info["merge_tree_clean"] = mt.returncode == 0
         info["merge_conflicts"] = [x for x in lines[1:] if x and not x.startswith("Auto-merging")] if mt.returncode == 1 else []
         if subject == "merge" and ids["head_sha"] != ids["base_sha"]:
@@ -426,8 +374,11 @@ class LocalCiRunner:
             if not shutil.which(exe, path=self._path()):
                 out[name] = "MISSING"
                 continue
-            proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=30,
-                                  env=self.gate_env(Path.cwd(), Path(os.environ.get("TMPDIR", "/tmp")), Path.home()))
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="local-ci-probe-") as empty:
+                # Empty cwd and HOME: no conftest/pytest.ini/sitecustomize from wherever we were launched.
+                proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=30, cwd=empty,
+                                      env=self.gate_env(Path(empty), Path(empty), Path(empty)))
             first = (proc.stdout or proc.stderr).strip().splitlines()
             out[name] = self.redact(first[0]) if first else f"exit {proc.returncode}"
         return out
@@ -446,37 +397,24 @@ class LocalCiRunner:
             env["VIRTUAL_ENV"] = str(venv)
         return env
 
-    def requirements(self, checkout: Path, base_sha: str, trusted: bool) -> tuple[list[str], str]:
-        """pip requirements for this run. Installing runs package code on the
-        host with network, so for untrusted code they come from the trusted
-        base's pyproject.toml, never from the tree under test."""
+    def requirements(self, checkout: Path) -> list[str]:
+        """pip requirements: manifest pins plus the tested tree's pyproject
+        extras. Only ever reached for trusted (merged/attested) code."""
         import tomllib
         spec = self.m.get("python") or {}
         reqs = list(spec.get("requirements") or [])
-        note = "manifest pins only"
         if spec.get("pyproject_extras") is not None:
-            def deps(text: str) -> list[str]:
-                proj = tomllib.loads(text)["project"]
-                out = list(proj.get("dependencies", []))
-                for extra in spec["pyproject_extras"]:
-                    out += proj.get("optional-dependencies", {}).get(extra, [])
-                return out
-            tested = deps((checkout / "pyproject.toml").read_text())
-            if trusted:
-                reqs += tested
-                note = "pyproject.toml of the tested tree (trusted)"
-            else:
-                base = deps(git(checkout, "show", f"{base_sha}:pyproject.toml").stdout)
-                reqs += base
-                note = "pyproject.toml of the trusted base (untrusted head)"
-                if sorted(set(base)) != sorted(set(tested)):
-                    note += "; head changes dependencies, which were NOT installed"
-        return sorted(set(reqs)), note
+            pp = checkout / "pyproject.toml"
+            if pp.is_symlink() or not pp.is_file():
+                raise RuntimeError("pyproject.toml is missing or not a regular file")
+            proj = tomllib.loads(pp.read_text())["project"]
+            reqs += proj.get("dependencies", [])
+            for extra in spec["pyproject_extras"]:
+                reqs += proj.get("optional-dependencies", {}).get(extra, [])
+        return sorted(set(reqs))
 
-    def ensure_python(self, checkout: Path, log, base_sha: str = "", trusted: bool = True) -> Path | None:
-        reqs, note = self.requirements(checkout, base_sha, trusted)
-        log(f"[setup] requirements source: {note}")
-        self.requirements_note = note
+    def ensure_python(self, checkout: Path, log) -> Path | None:
+        reqs = self.requirements(checkout)
         if not reqs:
             self.venv = None
             return None
@@ -515,8 +453,6 @@ class LocalCiRunner:
 
     def _exec(self, script: str, cwd: Path, env: dict, timeout: int, logfh) -> tuple[int | None, float, bool]:
         argv = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
-        if self.isolation == "sandbox":
-            argv = [*sandbox_argv(self.run_dir, self.venv, cwd, Path(env["TMPDIR"])), *argv]
         if shutil.which("ionice"):
             argv = ["ionice", "-c", "3", *argv]
         start = time.monotonic()
@@ -547,14 +483,30 @@ class LocalCiRunner:
                 continue
             chunk = os.read(proc.stdout.fileno(), 65536)
             if not chunk:
-                proc.wait()
                 break
             pending += chunk
             *lines, pending = pending.split(b"\n")
             for line in lines:
                 logfh.write(self.redact(line.decode("utf-8", "replace")) + "\n")
-        rest = proc.stdout.read() if not timed_out else b""
-        pending += rest or b""
+        if not timed_out:
+            # The step is over once bash exits. Kill background children left
+            # in its process group, so they neither outlive the timeout nor
+            # keep the log pipe open (previously a blocking read hung here).
+            try:
+                proc.wait(max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            if proc.poll() is None:
+                proc.wait()
+        os.set_blocking(proc.stdout.fileno(), False)
+        with contextlib.suppress(BlockingIOError, OSError):
+            while len(pending) < (1 << 24):
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                pending += chunk
         if pending:
             logfh.write(self.redact(pending.decode("utf-8", "replace")) + "\n")
         sel.close()
@@ -569,8 +521,6 @@ class LocalCiRunner:
         tokens (not '/var/tmp/' or 'x/tmp/'). Hosted runners start with an
         empty /tmp, so this is the faithful translation. Runner-supplied
         paths (evidence sources) are substituted only after this step."""
-        if self.isolation == "sandbox":
-            return script, 0
         return self._TMP_TOKEN.subn(str(tmp).replace("\\", "\\\\") + "/", script)
 
     def _missing(self, gate: dict) -> list[str]:
@@ -604,16 +554,30 @@ class LocalCiRunner:
             return [{"name": f"stage:{st}", "run": cmd, "cwd": wd, "env": {}, "timeout": to}
                     for st, cmd, wd, to in stages], ""
         wf_path = checkout / gate["workflow"]
-        if not wf_path.is_file():
+        if wf_path.is_symlink() or not wf_path.is_file():
             return [], f"workflow {gate['workflow']} not present in tested tree"
         wf = yaml.safe_load(wf_path.read_text()) or {}
         job = (wf.get("jobs") or {}).get(gate["job"])
         if not job:
             return [], f"job {gate['job']} not present in {gate['workflow']}"
+        if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
+            return [], f"job {gate['job']} has no steps list"
+        for key in ("if", "defaults", "container", "services", "strategy"):
+            if key in job:
+                return [], f"job uses '{key}:', which is not emulated"
+        if "env" in wf or "defaults" in wf:
+            return [], "workflow-level env/defaults are not emulated"
         job_env = {k: str(v) for k, v in (job.get("env") or {}).items()}
         steps = []
-        for i, st in enumerate(job.get("steps") or []):
-            name = st.get("name") or st.get("uses") or f"step {i + 1}"
+        for i, st in enumerate(job["steps"]):
+            if not isinstance(st, dict):
+                return [], f"step {i + 1} is not a mapping"
+            name = str(st.get("name") or st.get("uses") or f"step {i + 1}")
+            for key in ("if", "shell", "continue-on-error"):
+                if key in st:
+                    return [], f"step '{name}' uses '{key}:', which is not emulated"
+            if ("run" not in st and "uses" not in st) or not isinstance(st.get("run", ""), str):
+                return [], f"step '{name}' has neither a run script nor uses"
             if "uses" in st:
                 if _CHECKOUT.match(st["uses"]):
                     steps.append({"name": name, "uses": st["uses"], "note": "satisfied by verified clean checkout"})
@@ -624,8 +588,12 @@ class LocalCiRunner:
                                   "note": f"local python used; workflow pins {want} (version mismatch is recorded, not hidden)"})
                     continue
                 return [], f"step '{name}' uses unsupported action {st['uses']}; not emulated"
+            if "${{" in st["run"]:
+                return [], f"step '{name}' uses ${{{{ }}}} expressions, which are not emulated"
             steps.append({"name": name, "run": st["run"], "cwd": st.get("working-directory", "."),
                           "env": {**job_env, **{k: str(v) for k, v in (st.get("env") or {}).items()}}})
+        if not any("run" in st for st in steps):
+            return [], "job has no run steps; nothing would be tested"
         return steps, ""
 
     def run_gate(self, gate: dict, checkout: Path, run_dir: Path, previous_failed: bool) -> GateResult:
@@ -678,7 +646,7 @@ class LocalCiRunner:
                 for placeholder, value in (st.get("subst") or {}).items():
                     script = script.replace(placeholder, value)
                 remaining = budget - (time.monotonic() - started)
-                timeout = max(0, round(min(remaining, st.get("timeout", remaining))))
+                timeout = int(min(remaining, st.get("timeout", remaining)))
                 fh.write(f"\n## step: {st['name']}\n## cwd: {st['cwd']}  timeout: {timeout}s  tmp-remaps: {remapped}\n")
                 fh.write("## command:\n" + "\n".join("##   " + ln for ln in self.redact(st["run"]).splitlines()) + "\n")
                 fh.flush()
@@ -702,9 +670,13 @@ class LocalCiRunner:
         text = log_path.read_text(encoding="utf-8", errors="replace")
         res.tests = count_tests(text)
         for pattern in gate.get("artifacts") or []:
-            for p in sorted(checkout.glob(pattern)) + sorted(tmp.glob(pattern)):
-                if p.is_file():
-                    kept = run_dir / "artifacts" / gate["id"] / p.name
+            for root in (checkout, tmp):
+                real_root = root.resolve()
+                for p in sorted(root.glob(pattern)):
+                    # Never follow a symlink out of the tree (e.g. to ~/.config/gh/hosts.yml).
+                    if p.is_symlink() or not p.is_file() or real_root not in p.resolve().parents:
+                        continue
+                    kept = run_dir / "artifacts" / gate["id"] / ("tree" if root == checkout else "tmp") / p.relative_to(root)
                     kept.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(p, kept)
                     res.artifacts[str(kept.relative_to(run_dir))] = sha256_file(kept)
@@ -726,6 +698,8 @@ class LocalCiRunner:
         except BlockingIOError:
             raise RuntimeError("another local-ci run holds the lock (one run at a time)") from None
         try:
+            if label and not _SLUG.match(label):
+                raise RuntimeError("--label must be a slug ([A-Za-z0-9._-], max 64)")
             refused = None
             try:
                 self.check_workspace()
@@ -777,8 +751,7 @@ class LocalCiRunner:
                 else:
                     checkout = run_dir / "checkout"
                     try:
-                        self.ensure_python(checkout, log, ids["base_sha"], trust["level"] in TRUSTED_LEVELS)
-                        summary["requirements_source"] = getattr(self, "requirements_note", "")
+                        self.ensure_python(checkout, log)
                     except Exception as exc:  # setup failure is a FAIL, not a silent skip
                         log(f"[setup] FAILED: {exc}")
                         self.venv = None
@@ -794,7 +767,11 @@ class LocalCiRunner:
                             results.append(GateResult(g["id"], g["kind"], bool(g.get("required")), "NOT_RUN",
                                                       "environment setup failed"))
                             continue
-                        r = self.run_gate(g, checkout, run_dir, failed)
+                        try:
+                            r = self.run_gate(g, checkout, run_dir, failed)
+                        except Exception as exc:  # tree-controlled data must never skip the summary
+                            r = GateResult(g["id"], g["kind"], bool(g.get("required")), "FAIL",
+                                           f"runner error: {type(exc).__name__}: {self.redact(str(exc))[:300]}")
                         results.append(r)
                         if r.required and r.status in ("FAIL", "TIMEOUT"):
                             failed = True
@@ -826,7 +803,7 @@ class LocalCiRunner:
                    "started_at": utcnow(), "finished_at": utcnow(), "runner": "app/services/local_ci.py",
                    "runner_commit": runner_commit(), "runner_sha256": sha256_file(Path(__file__)),
                    "posts_github_status": False, "trust": trust,
-                   "isolation": {"mode": "none", "requested": self.requested_isolation},
+                   "isolation": {"mode": "none"},
                    "limits": self.limits, "revision": ids, "refused": reason,
                    "gates": [as_dict(GateResult(g["id"], g["kind"], bool(g.get("required")), "NOT_RUN",
                                                 f"run refused: {reason}")) for g in self.m["gates"]],
@@ -865,7 +842,11 @@ def junit_counts(path: Path) -> dict[str, int]:
     out: dict[str, int] = {}
     for suite in suites:
         for key in ("tests", "failures", "errors", "skipped"):
-            out[f"junit_{key}"] = out.get(f"junit_{key}", 0) + int(suite.get(key, 0) or 0)
+            try:
+                n = int(suite.get(key, 0) or 0)
+            except ValueError:
+                n = 0
+            out[f"junit_{key}"] = out.get(f"junit_{key}", 0) + n
     return out
 
 
@@ -925,9 +906,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="merge = test the merge of head into base, like GitHub pull_request (default)")
     ap.add_argument("--gate", action="append", help="run only these gate ids (others NOT_RUN)")
     ap.add_argument("--fetch", action="store_true", help="fetch base (and PR) refs first")
-    ap.add_argument("--isolation", choices=("auto", "sandbox", "host"), default="auto",
-                    help="auto: verified sandbox if available, else host (trusted code only)")
-    ap.add_argument("--attest-head", help="full head SHA you reviewed; lets that exact head run outside a sandbox")
+    ap.add_argument("--isolation", choices=("host",), default="host",
+                    help="host only: this pilot has no sandbox, so untrusted code is refused")
+    ap.add_argument("--attest-head", help="full head SHA you reviewed; lets that exact unmerged head run (on the host)")
     ap.add_argument("--host-config", type=Path, help=f"default {DEFAULT_HOST_CONFIG}")
     ap.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
     ap.add_argument("--label", default="")

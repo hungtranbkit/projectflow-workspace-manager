@@ -16,9 +16,9 @@ scripts/local-ci.sh --manifest config/local_ci/mesflow-esp32-kiosk.yaml \
 scripts/local-ci.sh --manifest config/local_ci/mesflow-esp32-kiosk.yaml \
   --repo ~/workspace/mesflow-esp32-kiosk --head origin/main --subject head
 
-# ProjectFlow itself
+# ProjectFlow itself: an unmerged head runs only when you attest its exact SHA
 scripts/local-ci.sh --manifest config/local_ci/projectflow-workspace-manager.yaml \
-  --repo . --head HEAD --subject head
+  --repo . --head HEAD --attest-head "$(git rev-parse HEAD)"
 ```
 
 Before the first run, create the host-only trust config. It is read from the
@@ -27,7 +27,6 @@ host and never from the repository under test:
 ```yaml
 # ~/.config/local-ci/config.yaml
 workspace_roots: [~/workspace]          # --repo must be a git root below one of these
-trusted_workspaces: []                  # optional: checkouts whose own HEAD you vouch for
 ```
 
 Exit codes:
@@ -38,7 +37,7 @@ Exit codes:
 | 1 | FAIL: a required gate failed or timed out, the merge conflicts, or setup failed |
 | 2 | usage error |
 | 3 | INCOMPLETE: nothing failed, but a required gate was NOT_RUN. **This is not PASS.** |
-| 4 | REFUSED: untrusted code without a verified sandbox, or a repository outside the allowlisted roots. Nothing was cloned, installed or executed. |
+| 4 | REFUSED: untrusted (unmerged, unattested) code, or a repository outside the allowlisted roots. Nothing was cloned, installed or executed. |
 
 ## Trust boundary (fail closed)
 
@@ -48,25 +47,30 @@ Before cloning or executing anything, each run classifies the code it would run:
 |---|---|
 | `merged` | head **and** base are reachable from a trusted ref (default `refs/remotes/<remote>/<default_branch>`, overridable via `trust.trusted_refs` in the manifest) |
 | `attested` | `--attest-head <40-hex sha>` equals the exact head: the operator reviewed that diff. This mirrors GitHub's "approve and run" for outside contributors. |
-| `local-workspace` | `--repo` is listed in the host config's `trusted_workspaces` and the head is that checkout's own `HEAD` (code the operator already runs by hand) |
 | `untrusted` | anything else, e.g. `--pr N` for an unmerged PR, an arbitrary SHA, or an untrusted `--base` |
 
-How each level may run:
+**This pilot has no sandbox.** Trusted code runs as your user on the host. Only `/tmp/` path tokens are remapped into a per-gate directory, which is **not isolation**: the gates can read your files and use the network. Untrusted code is therefore **REFUSED (exit 4)** before anything is cloned or executed. No flag runs it other than `--attest-head <exact sha>`, which records that you reviewed that diff.
 
-| isolation | what it is | allowed for |
-|---|---|---|
-| `sandbox` | bubblewrap, **verified by a probe on every run**: read-only `/usr`, `/etc` and so on; `/home`, `/root`, `/run` and `/var` hidden; only the run dir writable; venv read-only; all namespaces unshared including network; `--cap-drop ALL`; a per-gate private `/tmp`; a self-contained clone with no alternates into your checkout | any level |
-| `host` | gates run as your user. Only `/tmp/` path tokens are remapped. **This is not a sandbox:** your files and network are reachable. | trusted levels only |
+Why there is no bubblewrap backend: a draft profile was reviewed adversarially before merge and rejected. It had a writable run dir that held `.git/config`, which the host later read through `git status` (`core.fsmonitor` gives host code execution), and run-dir symlinks that would let host-side log, summary and artifact writes land anywhere. Unprivileged user namespaces are also blocked on this MacBook (`bwrap` exits 159), so a sandbox could not even be exercised here. A future backend must:
+- keep `.git` and every runner-written file outside the writable bind;
+- create files with `O_NOFOLLOW`;
+- be probed with the exact gate profile;
 
-An untrusted run with no verified sandbox is **REFUSED (exit 4)**. `--isolation sandbox` without a verified sandbox is also refused. There is no flag that runs untrusted code on the host other than attesting the exact SHA.
+and it must ship with a real escape test, not a mocked probe.
 
-Further boundaries:
-- **Dependencies:** for untrusted code, pip requirements come from the trusted base's `pyproject.toml`, not from the tested tree, because installing runs package code with network. Dependency changes in the head are reported as not installed.
-- **Credentials:** gates never receive developer credentials through the environment. The environment is an allowlist; `HOME` is the run dir; `GH_TOKEN`, `SSH_AUTH_SOCK`, `*_API_KEY` and similar are dropped and redacted.
-- **Real-provider tests are not reachable:** gate `PATH` is `venv:/usr/local/bin:/usr/bin:/bin`, so `~/.local/bin/claude` is not found, and the repository's real-provider tests (`skipif(which("claude") is None)`) skip instead of calling a provider with your account.
-- **Git:** all git execution goes through `GitWorkspaceService` (argv, `shell=False`). Toolchain probes are argv lists too. Only gate commands are shell, because they *are* the repository's shell steps.
-
-**State on the MacBook pilot host:** unprivileged user namespaces are blocked (`bwrap` exits 159, SIGSYS), so the sandbox probe fails. Only `merged`, `attested` and `local-workspace` runs execute here; unmerged PRs are refused.
+Other boundaries:
+- **Git:** all git execution goes through `GitWorkspaceService` (argv, `shell=False`). Every call adds `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, plus `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_LFS_SKIP_SMUDGE=1`, so your global filters, merge drivers and aliases never apply to a tree under test. The only exception is `--fetch`, which needs your credential helper and transfers objects only.
+- **Clones** are self-contained (`--no-hardlinks`, no alternates).
+- **Credentials:** gates get an allowlisted environment with `HOME` set to the run dir. `GH_TOKEN`, `SSH_AUTH_SOCK`, `*_API_KEY`, `*_KEY`, DSNs and similar are dropped, and their values are redacted from logs, as are token shapes (`ghp_`, `github_pat_`, `sk-…`, `AIza…`, `npm_…`, JWTs, `user:pass@` in URLs). Because this is host mode, **a gate could still read credential files in your real home**; that is exactly why only merged or attested code runs.
+- **Real-provider tests are not reachable:** gate `PATH` is `venv:/usr/local/bin:/usr/bin:/bin`, so `~/.local/bin/claude` is not found and the repository's real-provider tests skip.
+- **Toolchain probes** are argv lists run from an empty temp dir with an empty `HOME`.
+- **Robustness:**
+  - artifacts never follow symlinks out of the tree;
+  - workflow features that are not emulated (`if:`, `shell:`, `continue-on-error`, `${{ }}`, job `strategy/services/container/defaults`, workflow-level `env`) make the gate NOT_RUN instead of a misleading PASS;
+  - a runner error in one gate becomes FAIL with a reason, and the summary is always written;
+  - background processes are killed when a step's shell exits, so they cannot hang the run past its timeout;
+  - `--label` and `project` must be slugs.
+- **Residual (trusted code only):** a gate process that calls `setsid` escapes the process-group kill, and there are no disk or cgroup quotas.
 
 ## Relationship to the existing Dell `local-ci/verify` service
 
@@ -115,8 +119,8 @@ NOT_RUN with the reason. A required NOT_RUN gate makes the run INCOMPLETE.
   - RLIMIT_AS per process (`limits.memory_mb`), nice 10 and `ionice -c3`;
   - optional RLIMIT_NPROC / CPU seconds;
   - one run at a time (`flock`).
-- **Isolation:** see "Trust boundary" above. Every summary records trust level, isolation mode, the probe result, and the network/filesystem exposure.
-- **Never:** running untrusted code outside a verified sandbox, posting statuses or checks, push, merge, deploy, flash, or a firmware build unless the toolchain is present *and* `LOCAL_CI_ALLOW_FIRMWARE_BUILD` is set.
+- **Isolation:** none (see "Trust boundary"). Every summary records the trust level and states the network/filesystem exposure.
+- **Never:** running unmerged code that you have not attested, posting statuses or checks, push, merge, deploy, flash, or a firmware build unless the toolchain is present *and* `LOCAL_CI_ALLOW_FIRMWARE_BUILD` is set.
 
 ## Required GitHub checks still apply
 

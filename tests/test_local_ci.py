@@ -60,9 +60,8 @@ def manifest(**gates_and_more) -> dict:
     return data
 
 
-def host_cfg(tmp_path: Path, trusted: list[Path] = ()) -> dict:
-    return {"workspace_roots": [str(tmp_path.resolve())], "trusted_workspaces": [str(p.resolve()) for p in trusted],
-            "_source": "test"}
+def host_cfg(tmp_path: Path) -> dict:
+    return {"workspace_roots": [str(tmp_path.resolve())], "_source": "test"}
 
 
 def run(local: Path, tmp_path: Path, m: dict, env: dict | None = None, cfg: dict | None = None,
@@ -289,38 +288,26 @@ def _feature_with_marker(upstream: Path, local: Path, marker: Path) -> str:
     return head
 
 
-def test_untrusted_pr_is_refused_without_a_verified_sandbox(repos, tmp_path, monkeypatch):
+def test_untrusted_pr_is_refused_and_nothing_executes(repos, tmp_path):
     upstream, local = repos
     marker = tmp_path / "untrusted-code-ran"
     _feature_with_marker(upstream, local, marker)
-    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
-    for isolation in ("auto", "host", "sandbox"):
-        code, run_dir, s = run(local, tmp_path, manifest(), head="origin/feature", isolation=isolation)
-        assert code == local_ci.EXIT_REFUSED and s["overall"] == "REFUSED", isolation
+    for _ in range(2):
+        code, run_dir, s = run(local, tmp_path, manifest(), head="origin/feature")
+        assert code == local_ci.EXIT_REFUSED and s["overall"] == "REFUSED"
         assert s["trust"]["level"] == "untrusted"
         assert all(g["status"] == "NOT_RUN" for g in s["gates"])
         assert not (run_dir / "checkout").exists()
         assert not marker.exists()
 
 
-def test_wrong_attestation_does_not_trust(repos, tmp_path, monkeypatch):
+def test_wrong_attestation_does_not_trust(repos, tmp_path):
     upstream, local = repos
     marker = tmp_path / "ran"
     _feature_with_marker(upstream, local, marker)
-    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
     base = sh(local, "git", "rev-parse", "origin/main")
     code, _, s = run(local, tmp_path, manifest(), head="origin/feature", attest_head=base)
     assert code == local_ci.EXIT_REFUSED and "does not match" in s["trust"]["detail"] and not marker.exists()
-
-
-def test_allowlisted_workspace_head_is_trusted(repos, tmp_path, monkeypatch):
-    upstream, local = repos
-    marker = tmp_path / "ran"
-    _feature_with_marker(upstream, local, marker)
-    sh(local, "git", "checkout", "-q", "--detach", "origin/feature")
-    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
-    code, _, s = run(local, tmp_path, manifest(), head="HEAD", cfg=host_cfg(tmp_path, [local]))
-    assert code == 0 and s["trust"]["level"] == "local-workspace" and marker.exists()
 
 
 def test_repo_outside_workspace_roots_or_no_host_config_is_refused(repos, tmp_path):
@@ -332,63 +319,13 @@ def test_repo_outside_workspace_roots_or_no_host_config_is_refused(repos, tmp_pa
         assert code == local_ci.EXIT_REFUSED and not (run_dir / "checkout").exists()
 
 
-def test_untrusted_base_makes_run_untrusted(repos, tmp_path, monkeypatch):
+def test_untrusted_base_makes_run_untrusted(repos, tmp_path):
     upstream, local = repos
     marker = tmp_path / "ran"
     head = _feature_with_marker(upstream, local, marker)
-    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
     code, _, s = run(local, tmp_path, manifest(), head="origin/main", base="origin/feature")
     assert code == local_ci.EXIT_REFUSED and "base" in s["trust"]["detail"] and not marker.exists()
     assert head
-
-
-def test_untrusted_code_uses_sandbox_when_verified(repos, tmp_path, monkeypatch):
-    upstream, local = repos
-    _feature_with_marker(upstream, local, tmp_path / "ran")
-    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (True, "verified (test)"))
-    runner = LocalCiRunner(manifest(), local, tmp_path / "state", parent_env={}, isolation="auto",
-                           host_config=host_cfg(tmp_path))
-    ids = runner.resolve("origin/feature", None, None, False)
-    trust = runner.evaluate_trust(ids, None)
-    iso = runner.decide_isolation(trust)
-    assert trust["level"] == "untrusted" and iso["mode"] == "sandbox" and runner.isolation == "sandbox"
-    assert runner._remap("echo /tmp/x", tmp_path)[1] == 0  # real private /tmp, no rewriting
-
-
-def test_sandbox_profile_hides_homes_and_network(tmp_path):
-    argv = local_ci.sandbox_argv(tmp_path / "run", tmp_path / "venv", tmp_path / "run" / "checkout", tmp_path / "t")
-    joined = " ".join(argv)
-    assert "--unshare-all" in argv and "--cap-drop" in argv and "--die-with-parent" in argv
-    assert "--tmpfs /home" in joined and "--tmpfs /root" in joined
-    assert "--dev-bind / /" not in joined and "--bind / /" not in joined
-    assert f"--bind {tmp_path / 'run'} {tmp_path / 'run'}" in joined
-    assert f"--ro-bind {tmp_path / 'venv'} {tmp_path / 'venv'}" in joined
-    assert f"--bind {tmp_path / 't'} /tmp" in joined
-    assert argv.index("--tmpfs") < argv.index(str(tmp_path / "run"))  # homes hidden before run dir re-bound
-
-
-def test_sandbox_probe_reports_unavailable_honestly(tmp_path, monkeypatch):
-    monkeypatch.setattr(local_ci.shutil, "which", lambda name, path=None: None)
-    ok, why = local_ci.sandbox_probe(tmp_path)
-    assert ok is False and "bwrap not installed" in why
-
-
-def test_untrusted_dependencies_come_from_trusted_base(repos, tmp_path):
-    upstream, local = repos
-    commit(upstream, {"pyproject.toml": '[project]\nname="x"\nversion="0"\ndependencies=["safe==1"]\n'
-                      '[project.optional-dependencies]\ntest=["pytest==9.2.0"]\n'}, "deps")
-    sh(upstream, "git", "checkout", "-qb", "feature")
-    commit(upstream, {"pyproject.toml": '[project]\nname="x"\nversion="0"\ndependencies=["evil==6.6.6"]\n'}, "evil")
-    sh(upstream, "git", "checkout", "-q", "main")
-    sh(local, "git", "fetch", "-q", "origin", "feature:refs/remotes/origin/feature", "main:refs/remotes/origin/main")
-    sh(local, "git", "checkout", "-q", "--detach", "origin/feature")
-    m = manifest(python={"pyproject_extras": ["test"]})
-    runner = LocalCiRunner(m, local, tmp_path / "state", parent_env={}, isolation="host", host_config={})
-    base = sh(local, "git", "rev-parse", "origin/main")
-    reqs, note = runner.requirements(local, base, trusted=False)
-    assert reqs == ["pytest==9.2.0", "safe==1"] and "NOT installed" in note
-    reqs, note = runner.requirements(local, base, trusted=True)
-    assert reqs == ["evil==6.6.6"] and "trusted" in note
 
 
 def test_gate_commands_have_no_developer_credentials_in_env(repos, tmp_path):
@@ -401,3 +338,61 @@ def test_gate_commands_have_no_developer_credentials_in_env(repos, tmp_path):
     assert code == 0
     for name in ("GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "/home/dev"):
         assert name not in text
+
+
+def test_no_sandbox_modes_and_no_trusted_workspaces(repos, tmp_path):
+    _, local = repos
+    for iso in ("auto", "sandbox", "bwrap"):
+        with pytest.raises(local_ci.ManifestError):
+            LocalCiRunner(manifest(), local, tmp_path / "state", parent_env={}, isolation=iso, host_config={})
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"workspace_roots: [{tmp_path}]\ntrusted_workspaces: [{local}]\n")
+    with pytest.raises(local_ci.ManifestError):
+        local_ci.load_host_config(cfg)
+
+
+def test_background_child_cannot_hang_the_run(repos, tmp_path):
+    _, local = repos
+    m = manifest(gates=[{"id": "bg", "kind": "command", "required": True, "timeout_seconds": 5,
+                         "command": "(sleep 60 &); echo done"}])
+    t0 = time.monotonic()
+    code, _, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    assert time.monotonic() - t0 < 30 and s["gates"][0]["status"] == "PASS"
+
+
+def test_artifact_symlinks_out_of_the_tree_are_not_copied(repos, tmp_path):
+    upstream, local = repos
+    secret = tmp_path / "hosts.yml"
+    secret.write_text("oauth_token: gho_" + "S" * 36 + "\n")
+    m = manifest(gates=[{"id": "art", "kind": "command", "required": True, "artifacts": ["*.xml"],
+                         "command": f"ln -s {secret} leak.xml && echo '<testsuite tests=\"x\"/>' > real.xml"}])
+    code, run_dir, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    kept = s["gates"][0]["artifacts"]
+    assert code == 0 and any(k.endswith("real.xml") for k in kept) and not any("leak" in k for k in kept)
+
+
+@pytest.mark.parametrize("step", [{"name": "c", "if": "false", "run": "true"}, {"name": "s", "shell": "pwsh", "run": "x"},
+                                  {"name": "e", "run": "echo ${{ secrets.X }}"}, {"name": "n"}])
+def test_unemulated_workflow_features_are_not_run(repos, tmp_path, step):
+    upstream, local = repos
+    commit(upstream, {".github/workflows/ci.yml": workflow(step)}, "wf")
+    sh(local, "git", "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+    code, _, s = run(local, tmp_path, manifest(), head="origin/main", subject="head")
+    assert code == local_ci.EXIT_INCOMPLETE and s["gates"][0]["status"] == "NOT_RUN"
+
+
+def test_label_must_be_a_slug(repos, tmp_path):
+    _, local = repos
+    with pytest.raises(RuntimeError):
+        run(local, tmp_path, manifest(), head="origin/main", subject="head", label="../../escape")
+
+
+def test_host_git_ignores_operator_global_config(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text("[alias]\n\tlocalciprobe = !touch PWNED\n")
+    monkeypatch.setenv("HOME", str(home))
+    repo = tmp_path / "r"
+    sh(tmp_path, "git", "init", "-q", str(repo))
+    assert local_ci.git(repo, "localciprobe", check=False).returncode != 0
+    assert not (repo / "PWNED").exists()
