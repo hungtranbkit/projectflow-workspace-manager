@@ -159,6 +159,7 @@ def test_wayfinder_routes_are_not_served_in_hosted_mode(two_org_fixture, monkeyp
             r = f[who].get(path)
             assert r.status_code == 404, (who, path, r.status_code)
             assert "B01" not in r.text and "frontier" not in r.text
+        assert "/skills/wayfinder" not in f[who].get("/skills").text
 
 
 # ================================================================ B1.1(a): per-id GET routes

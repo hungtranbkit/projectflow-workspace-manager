@@ -2670,7 +2670,7 @@ def create_app(settings=None):
             return RedirectResponse("/auth/login",303)
         response=render(request,"skills_center.html",catalog=catalog_view(),
                         deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)),
-                        wayfinder_mode=wayfinder_adapter.mode())
+                        wayfinder_mode=wayfinder_adapter.mode() if _visible_repo_ids(request) is None else "off")
         response.headers["Cache-Control"]="no-store"
         return response
 
