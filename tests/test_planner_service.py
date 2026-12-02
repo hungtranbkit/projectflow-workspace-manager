@@ -8,9 +8,9 @@ Planner test" and is the only place a real `claude -p` subprocess is
 ever spawned in this suite."""
 from __future__ import annotations
 import json
-import shutil
 
 import pytest
+from tests.pfs_test_helpers import install_fake_invoker_runner
 
 from app.services.planner_service import PlannerAgentError
 
@@ -47,8 +47,7 @@ def set_fake_plan(client, plan_dict):
             stdout = json.dumps(envelope)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = fake_runner
-    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, fake_runner)
 
 
 def minimal_valid_plan(**overrides):
@@ -179,8 +178,7 @@ def test_malformed_envelope_produces_execution_failed_no_plan_row(client, git_re
             stdout = "not json at all {{{"
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = bad_runner
-    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, bad_runner)
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     assert r.json()["outcome"] == "PLANNER_EXECUTION_FAILED"
     assert r.json()["plan"] is None
@@ -200,8 +198,7 @@ def test_malformed_inner_result_produces_output_invalid_no_plan_row(client, git_
             stdout = json.dumps(envelope)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = runner
-    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, runner)
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     assert r.json()["outcome"] == "PLANNER_OUTPUT_INVALID"
     assert client.get(f"/api/changes/{cid}/plans").json() == []
@@ -540,7 +537,7 @@ def test_task_decision_service_unaffected_by_materialized_task(client, git_repo)
 
 # ============================================================= Real Planner test (E4.21)
 
-@pytest.mark.skipif(not shutil.which("claude"), reason="real `claude` CLI not available in this environment")
+@pytest.mark.native_acceptance
 def test_real_planner_invocation_end_to_end(client, git_repo):
     """E4.21: one safe, real, non-fake Planner invocation. Disposable
     Change/workflow, real `claude -p --json-schema` subprocess call, no

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from tests.pfs_test_helpers import install_fake_invoker_runner
 
 from app.services.architecture_design_service import (
     ARCHITECTURE_CLASSIFICATIONS, design_state_digest,
@@ -70,8 +71,7 @@ def set_fake(client, payload):
             stdout = json.dumps(env)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = runner
-    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, runner)
 
 
 def arch_payload(**overrides):
@@ -317,8 +317,7 @@ def test_technical_design_incorporates_approved_architecture(client, git_repo, a
             stdout = json.dumps(env)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = runner
-    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, runner)
     client.post(f"/api/changes/{cid}/design/technical", data={"provider": "claude"})
     assert "architecture_analysis" in captured["prompt"]
 
@@ -453,8 +452,7 @@ def test_bounded_design_refinement_loop_never_infinite(client, git_repo, arch_en
             stdout = json.dumps(env)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = cycling_runner
-    client.app.state.planner_service.invoker.which = lambda name: "/usr/bin/claude"  # fake runner => fake CLI; never the host's real claude
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, cycling_runner)
 
     result = client.app.state.architecture_design_service.run_design(cid, provider="claude")
     assert result["outcome"] == "NEEDS_REFINEMENT"
@@ -598,6 +596,7 @@ def test_production_specs_root_never_touched_by_this_suite():
     assert "feat-thing.yaml" not in names
 
 
+@pytest.mark.native_acceptance
 def test_real_architecture_design_lifecycle_end_to_end(client, git_repo, arch_env):
     """E6.23: one safe, real, non-fake Architecture & Design Lifecycle
     run against a disposable Change and an isolated tmp_path specs_root

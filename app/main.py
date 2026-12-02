@@ -31,6 +31,9 @@ from app.services.sandbox_manager import SandboxError, SandboxManager, SourceSpe
 from app.services.sandbox_runtime import SandboxRuntimeService
 from app.services.sandboxed_exec import SandboxedCommandRunner
 from app.services.agent_session_manager import AgentSessionManager, SessionError
+from app.services.agent_skill_routing import builder_skill_lines
+from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
+from app.services import wayfinder_adapter
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -1709,7 +1712,7 @@ def create_app(settings=None):
                 "- Do not modify unrelated behavior.",
                 "- If the implementation and this approved spec disagree, report SPEC_DRIFT instead of guessing.",""]
         return lines
-    def render_agent_prompt(t,repo_row=None,workspace=None,sandbox_line=None):
+    def render_agent_prompt(t,repo_row=None,workspace=None,sandbox_line=None,skill_receipt=None):
         """Deterministic template fill -- never an actual model call, and
         the user's own task intent text is NEVER rewritten, only wrapped
         with real, recorded context (trusted Workspace Manager execution
@@ -1769,6 +1772,8 @@ def create_app(settings=None):
                     p=Path(repo_row["repo_path"])/"AGENTS.md"
                     if p.is_file(): rules=p.read_text(errors="replace")[:6000].strip()
                 except Exception: rules=None
+            if workspace:
+                parts += builder_skill_lines(t["title"], workspace.get("agent"), receipt=skill_receipt)
             parts.append("## RULES")
             parts.append("Read AGENTS.md and PROJECT.yaml before modifying code.")
             if rules: parts+=["",rules]
@@ -1801,7 +1806,7 @@ def create_app(settings=None):
         db.execute("UPDATE tasks SET agent_prompt=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",(prompt,tid))
         db.event("task",tid,"PROMPT_GENERATED",f"brief_version={t['brief_version']}")
         return prompt
-    def workspace_agent_prompt(w,t=None,repo_row=None,note_exited_without_report=False):
+    def workspace_agent_prompt(w,t=None,repo_row=None,note_exited_without_report=False,skill_receipt=None):
         """Live per-Builder-Workspace effective prompt -- always freshly
         computed (never stored/cached), so a role/instructions/sandbox
         edit is reflected immediately with no separate staleness to
@@ -1824,7 +1829,7 @@ def create_app(settings=None):
         if repo_row is None:
             try: repo_row=repo(w["repository_id"])
             except HTTPException: repo_row=None
-        prompt=render_agent_prompt(t,repo_row,workspace=w,sandbox_line=sandbox_summary_line(w))
+        prompt=render_agent_prompt(t,repo_row,workspace=w,sandbox_line=sandbox_summary_line(w),skill_receipt=skill_receipt)
         review=decision.latest_review(w["id"])
         if review and review["status"]=="FIX_REQUIRED":
             findings=(review["findings"] or "").strip() or "(no written findings)"
@@ -2503,12 +2508,21 @@ def create_app(settings=None):
         if not w.get("task_id"): return False
         try:
             t=task_row(w["task_id"]); repo_row=repo(w["repository_id"])
-            prompt=workspace_agent_prompt(w,t,repo_row,note_exited_without_report=note_exited_without_report)
+            skill_receipt={}
+            prompt=workspace_agent_prompt(w,t,repo_row,note_exited_without_report=note_exited_without_report,skill_receipt=skill_receipt)
             review=decision.latest_review(w["id"])
             source="REPAIR" if review and review["status"]=="FIX_REQUIRED" else "TASK"
             db.execute("INSERT INTO prompts(task_id,workspace_id,prompt_type,brief_version,content) VALUES(?,?,?,?,?)",
                        (w["task_id"],w["id"],"BUILDER",t["brief_version"],prompt))
-            return agent_sessions.deliver_prompt(sid,prompt,source,t["brief_version"])
+            delivered=agent_sessions.deliver_prompt(sid,prompt,source,t["brief_version"])
+            if delivered and skill_receipt:
+                try:
+                    record_delivery_receipt(db, sid, skill_receipt, prompt)
+                except Exception:
+                    # The prompt was delivered. An observability failure must
+                    # not turn that confirmed delivery into a retry or resend.
+                    logging.getLogger(__name__).warning("Skill receipt unavailable for session %s", sid)
+            return delivered
         except Exception:
             return False  # snapshot/delivery is best-effort audit, never raises into the caller
     def _start_builder_session(w,mode="INTERACTIVE",note_exited_without_report=False):
@@ -2648,6 +2662,57 @@ def create_app(settings=None):
         if mode not in ("INTERACTIVE","VIEW_ONLY"): raise GitSafetyError("Invalid mode")
         agent_sessions.set_mode(sid,mode)
         return {"ok":True,"mode":mode}
+    @app.get("/skills",response_class=HTMLResponse)
+    def skills_center(request:Request):
+        # Same repository visibility boundary as Live Agents. Do not
+        # expose prompt text, terminal logs, task titles or machine paths.
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        response=render(request,"skills_center.html",catalog=catalog_view(),
+                        deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)),
+                        wayfinder_mode=wayfinder_adapter.mode() if _visible_repo_ids(request) is None else "off")
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    def _wayfinder_plan():
+        """Recompute the read-only Wayfinder plan from the stored source
+        snapshot on every request; evaluate frontier tickets against this
+        service's existing dispatch gate (None on builds without it)."""
+        snap=wayfinder_adapter.read_snapshot(settings.state_dir)
+        if snap is None: return None
+        try:
+            return wayfinder_adapter.dry_run(snap["body"],repository=snap["repository"],issue=snap["issue"],
+                source={k:snap.get(k) for k in ("url","fetched_at","issue_updated_at")},
+                gate=getattr(decision,"dispatch_gate",None))
+        except (ValueError,KeyError,TypeError):
+            logging.getLogger(__name__).warning("Wayfinder snapshot rejected")
+            return None
+
+    @app.get("/skills/wayfinder",response_class=HTMLResponse)
+    def wayfinder_dashboard(request:Request):
+        # Feature flag OFF (default, and the rollback) hides the surface entirely.
+        if wayfinder_adapter.mode()!=wayfinder_adapter.MODE_DRY_RUN: raise HTTPException(404)
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        # The snapshot is service-wide and bound to no ProjectFlow repository,
+        # so it has no tenant scope: in hosted mode (any restricted visibility
+        # set) it is not served to anyone. Single-user mode only.
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        response=render(request,"wayfinder.html",plan=_wayfinder_plan(),flag=wayfinder_adapter.FLAG)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/wayfinder/dry-run")
+    def wayfinder_dry_run_api(request:Request):
+        if wayfinder_adapter.mode()!=wayfinder_adapter.MODE_DRY_RUN: raise HTTPException(404)
+        if settings.auth_mode == "required" and not current_user(request):
+            return JSONResponse({"ok":False,"code":"AUTH_REQUIRED"},status_code=401)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        plan=_wayfinder_plan()
+        if plan is None:
+            return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})
+        return JSONResponse({"ok":True,"plan":plan},headers={"Cache-Control":"no-store"})
+
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
         rows=_filter_rows(db.all("SELECT s.*,w.agent workspace_agent,w.role,w.repository_id,r.repo_name,w.task_id tid,t.title task_title FROM agent_sessions s "

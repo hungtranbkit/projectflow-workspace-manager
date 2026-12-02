@@ -15,7 +15,7 @@ import threading
 from tests.test_baseline_waivers import build_task_with_integration, run_integration_test_and_wait
 
 
-def test_concurrent_reproduce_clicks_never_race_the_same_probe_worktree(client, git_repo):
+def test_concurrent_reproduce_clicks_never_race_the_same_probe_worktree(client, git_repo, monkeypatch):
     root, _ = git_repo
     tid, iid = build_task_with_integration(client, root, "dup-click")
     run_integration_test_and_wait(client, iid)
@@ -24,27 +24,32 @@ def test_concurrent_reproduce_clicks_never_race_the_same_probe_worktree(client, 
     repo_row = d["integration_repos"][0]
     failure = repo_row["gate_status"]["failures"][0]
 
-    # A real double-click, not a pathological same-microsecond thread
-    # race: browser/network/request-handling latency always separates
-    # two real clicks by some real amount -- a small, realistic stagger
-    # (well within "double-click" territory) is what the guard is
-    # actually meant to catch, matching every other duplicate-click
-    # guard in this app (all SELECT-then-INSERT, none airtight against
-    # a true simultaneous race either -- see OperationService.begin()).
-    import time as _time
-    results = []
-    def fire(delay):
-        _time.sleep(delay)
-        r = client.post(f"/api/integrations/{iid}/reproduce-baseline",
-                         data={"gate": failure["stage"], "test_identifier": failure["test_identifier"]}, follow_redirects=False)
-        results.append(r.status_code)
+    # Keep the real baseline probe runner in flight until the second
+    # request reaches the duplicate guard. Fixed sleeps made this flaky:
+    # the synthetic failing pytest can finish before a 200ms stagger on
+    # a fast runner, turning the second click into a new reproduction.
+    service = client.app.state.gate_waivers
+    real_run = service.runner.run
+    runner_entered = threading.Event()
+    release_runner = threading.Event()
 
-    t1 = threading.Thread(target=fire, args=(0,))
-    t2 = threading.Thread(target=fire, args=(0.2,))
-    t1.start(); t2.start()
-    t1.join(); t2.join()
+    def blocked_real_run(*args, **kwargs):
+        runner_entered.set()
+        if not release_runner.wait(timeout=10):
+            raise TimeoutError("test did not release the baseline probe runner")
+        return real_run(*args, **kwargs)
 
-    assert results == [303, 303], results
+    monkeypatch.setattr(service.runner, "run", blocked_real_run)
+    post_url = f"/api/integrations/{iid}/reproduce-baseline"
+    post_data = {"gate": failure["stage"], "test_identifier": failure["test_identifier"]}
+    first = client.post(post_url, data=post_data, follow_redirects=False)
+    assert first.status_code == 303
+    try:
+        assert runner_entered.wait(timeout=10), "baseline probe never reached its real runner"
+        second = client.post(post_url, data=post_data, follow_redirects=False)
+        assert second.status_code == 303
+    finally:
+        release_runner.set()
 
     import time
     deadline = time.time() + 15
