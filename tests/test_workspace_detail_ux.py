@@ -54,14 +54,6 @@ def start_session(client, w, live=True):
     return sid
 
 
-@pytest.fixture(autouse=True)
-def _stop_lingering_sessions(client):
-    yield
-    for row in client.app.state.db.all("SELECT id FROM agent_sessions WHERE status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')"):
-        try: client.app.state.agent_sessions.stop(row["id"])
-        except Exception: pass
-
-
 # ------------------------------------------------------------- RUNNING
 def test_running_session_hides_start_codex_and_shows_open_live_agent(client, git_repo):
     root, repo = git_repo
