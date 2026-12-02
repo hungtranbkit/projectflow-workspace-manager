@@ -60,8 +60,15 @@ def manifest(**gates_and_more) -> dict:
     return data
 
 
-def run(local: Path, tmp_path: Path, m: dict, env: dict | None = None, **kw):
-    runner = LocalCiRunner(m, local, tmp_path / "state", parent_env=env or {}, isolation="tmp-remap")
+def host_cfg(tmp_path: Path, trusted: list[Path] = ()) -> dict:
+    return {"workspace_roots": [str(tmp_path.resolve())], "trusted_workspaces": [str(p.resolve()) for p in trusted],
+            "_source": "test"}
+
+
+def run(local: Path, tmp_path: Path, m: dict, env: dict | None = None, cfg: dict | None = None,
+        isolation: str = "host", **kw):
+    runner = LocalCiRunner(m, local, tmp_path / "state", parent_env=env or {}, isolation=isolation,
+                           host_config=cfg if cfg is not None else host_cfg(tmp_path))
     return runner.run(**kw)
 
 
@@ -91,8 +98,9 @@ def test_pr_merge_subject_tests_merge_commit_and_new_ci_steps(repos, tmp_path):
     sh(upstream, "git", "checkout", "-q", "main")
     base = commit(upstream, {"other.txt": "o\n"}, "main moves")
     sh(local, "git", "fetch", "-q", "origin", "feature:refs/remotes/origin/feature", "main:refs/remotes/origin/main")
-    code, run_dir, s = run(local, tmp_path, manifest(), head="origin/feature")
+    code, run_dir, s = run(local, tmp_path, manifest(), head="origin/feature", attest_head=head)
     rev = s["revision"]
+    assert s["trust"]["level"] == "attested" and s["isolation"]["mode"] == "host"
     assert code == 0 and rev["subject"] == "merge"
     assert rev["head_sha"] == head and rev["base_sha"] == base and rev["merge_tree_clean"] is True
     assert rev["tested_sha"] not in (head, base) and rev["merge_tree_sha"] == rev["tested_tree_sha"]
@@ -102,11 +110,11 @@ def test_pr_merge_subject_tests_merge_commit_and_new_ci_steps(repos, tmp_path):
 def test_merge_conflict_fails_and_runs_nothing(repos, tmp_path):
     upstream, local = repos
     sh(upstream, "git", "checkout", "-qb", "feature")
-    commit(upstream, {"README": "feature\n"}, "f")
+    fhead = commit(upstream, {"README": "feature\n"}, "f")
     sh(upstream, "git", "checkout", "-q", "main")
     commit(upstream, {"README": "main\n"}, "m")
     sh(local, "git", "fetch", "-q", "origin", "feature:refs/remotes/origin/feature", "main:refs/remotes/origin/main")
-    code, _, s = run(local, tmp_path, manifest(), head="origin/feature")
+    code, _, s = run(local, tmp_path, manifest(), head="origin/feature", attest_head=fhead)
     assert code == local_ci.EXIT_FAIL
     assert s["revision"]["merge_tree_clean"] is False and "README" in s["revision"]["merge_conflicts"]
     assert all(g["status"] == "NOT_RUN" for g in s["gates"])
@@ -224,7 +232,7 @@ def test_junit_artifacts_are_kept_hashed_and_counted(repos, tmp_path):
 
 
 def test_tmp_remap_only_rewrites_path_tokens(tmp_path):
-    r = LocalCiRunner(manifest(), tmp_path, tmp_path / "state", parent_env={}, isolation="tmp-remap")
+    r = LocalCiRunner(manifest(), tmp_path, tmp_path / "state", parent_env={}, isolation="host", host_config={})
     out, n = r._remap('g++ x -o /tmp/a && /tmp/a; cat "/tmp/b" /var/tmp/c dir/tmp/d', tmp_path / "t")
     assert n == 3 and "/var/tmp/c" in out and "dir/tmp/d" in out and f'"{tmp_path}/t/b"' in out
 
@@ -270,3 +278,126 @@ def test_runner_never_posts_github_statuses():
     src = (ROOT / "app/services/local_ci.py").read_text()
     for forbidden in ("/statuses", "check-runs", "gh api", "requests.post", "urlopen"):
         assert forbidden not in src
+
+
+# ------------------------------------------------------------ trust boundary
+def _feature_with_marker(upstream: Path, local: Path, marker: Path) -> str:
+    sh(upstream, "git", "checkout", "-qb", "feature")
+    head = commit(upstream, {".github/workflows/ci.yml": workflow({"name": "pwn", "run": 'touch "$MARKER"', "env": {"MARKER": str(marker)}})}, "x")
+    sh(upstream, "git", "checkout", "-q", "main")
+    sh(local, "git", "fetch", "-q", "origin", "feature:refs/remotes/origin/feature")
+    return head
+
+
+def test_untrusted_pr_is_refused_without_a_verified_sandbox(repos, tmp_path, monkeypatch):
+    upstream, local = repos
+    marker = tmp_path / "untrusted-code-ran"
+    _feature_with_marker(upstream, local, marker)
+    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
+    for isolation in ("auto", "host", "sandbox"):
+        code, run_dir, s = run(local, tmp_path, manifest(), head="origin/feature", isolation=isolation)
+        assert code == local_ci.EXIT_REFUSED and s["overall"] == "REFUSED", isolation
+        assert s["trust"]["level"] == "untrusted"
+        assert all(g["status"] == "NOT_RUN" for g in s["gates"])
+        assert not (run_dir / "checkout").exists()
+        assert not marker.exists()
+
+
+def test_wrong_attestation_does_not_trust(repos, tmp_path, monkeypatch):
+    upstream, local = repos
+    marker = tmp_path / "ran"
+    _feature_with_marker(upstream, local, marker)
+    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
+    base = sh(local, "git", "rev-parse", "origin/main")
+    code, _, s = run(local, tmp_path, manifest(), head="origin/feature", attest_head=base)
+    assert code == local_ci.EXIT_REFUSED and "does not match" in s["trust"]["detail"] and not marker.exists()
+
+
+def test_allowlisted_workspace_head_is_trusted(repos, tmp_path, monkeypatch):
+    upstream, local = repos
+    marker = tmp_path / "ran"
+    _feature_with_marker(upstream, local, marker)
+    sh(local, "git", "checkout", "-q", "--detach", "origin/feature")
+    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
+    code, _, s = run(local, tmp_path, manifest(), head="HEAD", cfg=host_cfg(tmp_path, [local]))
+    assert code == 0 and s["trust"]["level"] == "local-workspace" and marker.exists()
+
+
+def test_repo_outside_workspace_roots_or_no_host_config_is_refused(repos, tmp_path):
+    _, local = repos
+    other_root = tmp_path / "elsewhere"
+    other_root.mkdir()
+    for cfg in ({"workspace_roots": [str(other_root)], "trusted_workspaces": []}, {"workspace_roots": []}):
+        code, run_dir, s = run(local, tmp_path, manifest(), cfg=cfg, head="origin/main", subject="head")
+        assert code == local_ci.EXIT_REFUSED and not (run_dir / "checkout").exists()
+
+
+def test_untrusted_base_makes_run_untrusted(repos, tmp_path, monkeypatch):
+    upstream, local = repos
+    marker = tmp_path / "ran"
+    head = _feature_with_marker(upstream, local, marker)
+    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (False, "no bwrap in test"))
+    code, _, s = run(local, tmp_path, manifest(), head="origin/main", base="origin/feature")
+    assert code == local_ci.EXIT_REFUSED and "base" in s["trust"]["detail"] and not marker.exists()
+    assert head
+
+
+def test_untrusted_code_uses_sandbox_when_verified(repos, tmp_path, monkeypatch):
+    upstream, local = repos
+    _feature_with_marker(upstream, local, tmp_path / "ran")
+    monkeypatch.setattr(local_ci, "sandbox_probe", lambda state: (True, "verified (test)"))
+    runner = LocalCiRunner(manifest(), local, tmp_path / "state", parent_env={}, isolation="auto",
+                           host_config=host_cfg(tmp_path))
+    ids = runner.resolve("origin/feature", None, None, False)
+    trust = runner.evaluate_trust(ids, None)
+    iso = runner.decide_isolation(trust)
+    assert trust["level"] == "untrusted" and iso["mode"] == "sandbox" and runner.isolation == "sandbox"
+    assert runner._remap("echo /tmp/x", tmp_path)[1] == 0  # real private /tmp, no rewriting
+
+
+def test_sandbox_profile_hides_homes_and_network(tmp_path):
+    argv = local_ci.sandbox_argv(tmp_path / "run", tmp_path / "venv", tmp_path / "run" / "checkout", tmp_path / "t")
+    joined = " ".join(argv)
+    assert "--unshare-all" in argv and "--cap-drop" in argv and "--die-with-parent" in argv
+    assert "--tmpfs /home" in joined and "--tmpfs /root" in joined
+    assert "--dev-bind / /" not in joined and "--bind / /" not in joined
+    assert f"--bind {tmp_path / 'run'} {tmp_path / 'run'}" in joined
+    assert f"--ro-bind {tmp_path / 'venv'} {tmp_path / 'venv'}" in joined
+    assert f"--bind {tmp_path / 't'} /tmp" in joined
+    assert argv.index("--tmpfs") < argv.index(str(tmp_path / "run"))  # homes hidden before run dir re-bound
+
+
+def test_sandbox_probe_reports_unavailable_honestly(tmp_path, monkeypatch):
+    monkeypatch.setattr(local_ci.shutil, "which", lambda name, path=None: None)
+    ok, why = local_ci.sandbox_probe(tmp_path)
+    assert ok is False and "bwrap not installed" in why
+
+
+def test_untrusted_dependencies_come_from_trusted_base(repos, tmp_path):
+    upstream, local = repos
+    commit(upstream, {"pyproject.toml": '[project]\nname="x"\nversion="0"\ndependencies=["safe==1"]\n'
+                      '[project.optional-dependencies]\ntest=["pytest==9.2.0"]\n'}, "deps")
+    sh(upstream, "git", "checkout", "-qb", "feature")
+    commit(upstream, {"pyproject.toml": '[project]\nname="x"\nversion="0"\ndependencies=["evil==6.6.6"]\n'}, "evil")
+    sh(upstream, "git", "checkout", "-q", "main")
+    sh(local, "git", "fetch", "-q", "origin", "feature:refs/remotes/origin/feature", "main:refs/remotes/origin/main")
+    sh(local, "git", "checkout", "-q", "--detach", "origin/feature")
+    m = manifest(python={"pyproject_extras": ["test"]})
+    runner = LocalCiRunner(m, local, tmp_path / "state", parent_env={}, isolation="host", host_config={})
+    base = sh(local, "git", "rev-parse", "origin/main")
+    reqs, note = runner.requirements(local, base, trusted=False)
+    assert reqs == ["pytest==9.2.0", "safe==1"] and "NOT installed" in note
+    reqs, note = runner.requirements(local, base, trusted=True)
+    assert reqs == ["evil==6.6.6"] and "trusted" in note
+
+
+def test_gate_commands_have_no_developer_credentials_in_env(repos, tmp_path):
+    _, local = repos
+    m = manifest(gates=[{"id": "env", "kind": "command", "required": True, "command": "env"}])
+    parent = {"GH_TOKEN": "gho_" + "B" * 36, "SSH_AUTH_SOCK": "/run/agent.sock", "ANTHROPIC_API_KEY": "k" * 30,
+              "HOME": "/home/dev"}
+    code, run_dir, s = run(local, tmp_path, m, env=parent, head="origin/main", subject="head")
+    text = (run_dir / s["gates"][0]["log"]).read_text().split("## command:")[1]
+    assert code == 0
+    for name in ("GH_TOKEN", "SSH_AUTH_SOCK", "ANTHROPIC_API_KEY", "/home/dev"):
+        assert name not in text

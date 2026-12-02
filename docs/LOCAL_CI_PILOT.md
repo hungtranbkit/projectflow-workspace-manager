@@ -21,6 +21,15 @@ scripts/local-ci.sh --manifest config/local_ci/projectflow-workspace-manager.yam
   --repo . --head HEAD --subject head
 ```
 
+Before the first run, create the host-only trust config. It is read from the
+host and never from the repository under test:
+
+```yaml
+# ~/.config/local-ci/config.yaml
+workspace_roots: [~/workspace]          # --repo must be a git root below one of these
+trusted_workspaces: []                  # optional: checkouts whose own HEAD you vouch for
+```
+
 Exit codes:
 
 | code | meaning |
@@ -29,6 +38,46 @@ Exit codes:
 | 1 | FAIL: a required gate failed or timed out, the merge conflicts, or setup failed |
 | 2 | usage error |
 | 3 | INCOMPLETE: nothing failed, but a required gate was NOT_RUN. **This is not PASS.** |
+| 4 | REFUSED: untrusted code without a verified sandbox, or a repository outside the allowlisted roots. Nothing was cloned, installed or executed. |
+
+## Trust boundary (fail closed)
+
+Before cloning or executing anything, each run classifies the code it would run:
+
+| level | rule |
+|---|---|
+| `merged` | head **and** base are reachable from a trusted ref (default `refs/remotes/<remote>/<default_branch>`, overridable via `trust.trusted_refs` in the manifest) |
+| `attested` | `--attest-head <40-hex sha>` equals the exact head: the operator reviewed that diff. This mirrors GitHub's "approve and run" for outside contributors. |
+| `local-workspace` | `--repo` is listed in the host config's `trusted_workspaces` and the head is that checkout's own `HEAD` (code the operator already runs by hand) |
+| `untrusted` | anything else, e.g. `--pr N` for an unmerged PR, an arbitrary SHA, or an untrusted `--base` |
+
+How each level may run:
+
+| isolation | what it is | allowed for |
+|---|---|---|
+| `sandbox` | bubblewrap, **verified by a probe on every run**: read-only `/usr`, `/etc` and so on; `/home`, `/root`, `/run` and `/var` hidden; only the run dir writable; venv read-only; all namespaces unshared including network; `--cap-drop ALL`; a per-gate private `/tmp`; a self-contained clone with no alternates into your checkout | any level |
+| `host` | gates run as your user. Only `/tmp/` path tokens are remapped. **This is not a sandbox:** your files and network are reachable. | trusted levels only |
+
+An untrusted run with no verified sandbox is **REFUSED (exit 4)**. `--isolation sandbox` without a verified sandbox is also refused. There is no flag that runs untrusted code on the host other than attesting the exact SHA.
+
+Further boundaries:
+- **Dependencies:** for untrusted code, pip requirements come from the trusted base's `pyproject.toml`, not from the tested tree, because installing runs package code with network. Dependency changes in the head are reported as not installed.
+- **Credentials:** gates never receive developer credentials through the environment. The environment is an allowlist; `HOME` is the run dir; `GH_TOKEN`, `SSH_AUTH_SOCK`, `*_API_KEY` and similar are dropped and redacted.
+- **Real-provider tests are not reachable:** gate `PATH` is `venv:/usr/local/bin:/usr/bin:/bin`, so `~/.local/bin/claude` is not found, and the repository's real-provider tests (`skipif(which("claude") is None)`) skip instead of calling a provider with your account.
+- **Git:** all git execution goes through `GitWorkspaceService` (argv, `shell=False`). Toolchain probes are argv lists too. Only gate commands are shell, because they *are* the repository's shell steps.
+
+**State on the MacBook pilot host:** unprivileged user namespaces are blocked (`bwrap` exits 159, SIGSYS), so the sandbox probe fails. Only `merged`, `attested` and `local-workspace` runs execute here; unmerged PRs are refused.
+
+## Relationship to the existing Dell `local-ci/verify` service
+
+- **Dell service:** owns the **required** `local-ci/verify` status for ProjectFlow, running the `scripts/ci-test.sh` tiers (122 tests).
+- **This runner:** never posts a status and does not replace that service. It adds what that service does not cover:
+  - on-demand, exact-SHA evidence for repositories with no local CI service (MESFlow ESP);
+  - replay of hosted workflow jobs;
+  - explicit NOT_RUN accounting.
+
+  For ProjectFlow it re-runs the same tiers only as an independent cross-check. Both reported 122 at `abe0d17`.
+- **Heavy firmware jobs** (ESP `build-release`, `jc4827-*`) stay NOT_RUN here. Route them to an existing, authorized Dell/HP runner, by arrangement with its owner, or rely on hosted CI. This pilot installs no system-wide toolchain.
 
 ## What a run records
 
@@ -66,8 +115,8 @@ NOT_RUN with the reason. A required NOT_RUN gate makes the run INCOMPLETE.
   - RLIMIT_AS per process (`limits.memory_mb`), nice 10 and `ionice -c3`;
   - optional RLIMIT_NPROC / CPU seconds;
   - one run at a time (`flock`).
-- **Isolation:** with working unprivileged bubblewrap, each gate gets a private `/tmp` and no network. Otherwise (`tmp-remap`, the case on this MacBook) `/tmp/` path tokens in commands are rewritten into a per-gate directory, and the summary says **network: NOT isolated**.
-- **Never:** posting statuses or checks, push, merge, deploy, flash, or a firmware build unless the toolchain is present *and* `LOCAL_CI_ALLOW_FIRMWARE_BUILD` is set.
+- **Isolation:** see "Trust boundary" above. Every summary records trust level, isolation mode, the probe result, and the network/filesystem exposure.
+- **Never:** running untrusted code outside a verified sandbox, posting statuses or checks, push, merge, deploy, flash, or a firmware build unless the toolchain is present *and* `LOCAL_CI_ALLOW_FIRMWARE_BUILD` is set.
 
 ## Required GitHub checks still apply
 
@@ -77,7 +126,7 @@ NOT_RUN with the reason. A required NOT_RUN gate makes the run INCOMPLETE.
 ## Not covered (NOT_RUN, not "equivalent")
 
 - **ESP `build-release`, `jc4827-display-proof`, `jc4827-full-app-compile`:** they need arduino-cli with the esp32 core 3.3.11 and GB-scale RAM/disk. Without them, an ESP run is at best INCOMPLETE.
-- **ProjectFlow `project-contract` (full `pytest`)** needs a `docker` binary on the host. `tests/test_repository_runtime_sandbox.py:243` calls `docker info` inside a `skipif` at import time, which raises `FileNotFoundError` when docker is absent, so collection fails. Observed on 2026-12-02 at `99806e0`.
+- **ProjectFlow `project-contract` (full `pytest`)** needs a `docker` binary on this host. `tests/test_repository_runtime_sandbox.py:243` aborts collection without one. The fix is in PR #126; until it merges, the gate is NOT_RUN here.
 - **ProjectFlow hosted `verify` job:** an editable pip install, not replayed into the shared venv.
 - **PostgreSQL:** neither repository's workflows contain a PostgreSQL job today. A future one must be declared with `requires:` so that it reports NOT_RUN where no database exists.
 - **Python version:** this host has 3.14.4; ProjectFlow CI pins 3.11, and the summary records both.
