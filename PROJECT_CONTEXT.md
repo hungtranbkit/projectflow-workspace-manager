@@ -3,6 +3,7 @@
 ## Snapshot
 
 - Repository: `hungtranbkit/projectflow-workspace-manager`; QM Agent integration is isolated in branch `agent/codex/qm-agent-link` at `/home/dell/workspace/.worktrees/projectflow-qm-agent-link`.
+- Implementation commit: `812f0f1b6d606a8e92fc154f865c3ac1054b5780`; PR #123 is open against `main`, not merged or deployed.
 - Canonical specifications live under `specs/`; feature changes require a FeatureSpec and traceable Task linkage per `AGENTS.md`.
 - ProjectFlow listens on loopback port 8765. An installed Cloudflare config maps `workspace.mesflow.net` to it; no dedicated QM hostname/access route was found.
 - QM v0.1.20 responds HTTP 200 on Dell loopback ports 28080 and 28082. Both listeners are `127.0.0.1`.
