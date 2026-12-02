@@ -35,10 +35,13 @@ def register(app, render, current_user, db, decision):
             raise HTTPException(503, "Quản gia chưa được cấu hình.")
         return Memory(filename)
 
-    def allowed(request, memory):
+    def named_operator(request):
         user = current_user(request)
         ids = os.getenv("PROJECTFLOW_STEWARD_OPERATOR_IDS", "").split(",")
-        return bool(user and str(user["id"]) in ids) or memory.authorized(
+        return user if user and str(user["id"]) in ids else None
+
+    def allowed(request, memory):
+        return bool(named_operator(request)) or memory.authorized(
             request.cookies.get(COOKIE)
         )
 
@@ -109,7 +112,9 @@ def register(app, render, current_user, db, decision):
 
     @router.get("/steward/task-provenance")
     def task_provenance(request: Request, task_id: str = ""):
-        if not allowed(request, store()):
+        operator = named_operator(request)
+        receipt_operators = os.getenv("PROJECTFLOW_STEWARD_RECEIPT_OPERATOR_IDS", "").split(",")
+        if not operator or str(operator["id"]) not in receipt_operators:
             raise HTTPException(401, headers=PRIVATE)
         receipt = supervised_receipt(os.getenv("PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB"), task_id) if task_id else None
         response = render(

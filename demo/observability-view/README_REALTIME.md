@@ -213,7 +213,10 @@ legacy session, branch and commit fields null throughout rollback.
 If the existing controller's canonical direct-task database is made available
 to the approved Steward/SSE services on a read-only volume, point
 `PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB` to that file. The private Steward
-enforces its existing operator ACL before reading a requested receipt. The
+requires a named ProjectFlow operator in both `PROJECTFLOW_STEWARD_OPERATOR_IDS`
+and `PROJECTFLOW_STEWARD_RECEIPT_OPERATOR_IDS` before reading a requested
+receipt. Mount only a controller database whose entire receipt scope these
+named operators are already authorized to read. The
 public SSE projects only the receipt confidence string. Keep this setting
 unset when the authorized database volume is unavailable.
 
