@@ -11,7 +11,6 @@ explicit cleanup."""
 from __future__ import annotations
 import dataclasses
 import json
-import shutil
 import subprocess
 import sys
 import time
@@ -24,7 +23,7 @@ from tests.test_autonomous_execution_real import (
     _seed_buggy_fixture, _pytest_passes, _trust_claude_dir, _restore_claude_dir,
 )
 
-pytestmark = pytest.mark.skipif(shutil.which("claude") is None, reason="real `claude` CLI not installed on this host")
+pytestmark = pytest.mark.native_acceptance
 
 
 def test_real_worktree_isolation_fixture_end_to_end(client, git_repo):
