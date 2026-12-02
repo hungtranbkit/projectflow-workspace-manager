@@ -738,6 +738,11 @@ def test_live_alias_requires_authenticated_pane_identity(tmp_path, monkeypatch):
     assert monitor.identity not in json.dumps(before)
     monitor.identity = "b" * 64
     assert item()["session_alias"] != before["session_alias"]
+    monitor.snapshot = lambda *args, **kwargs: {("dell-linux", "private-live-pane"): {
+        "task_source": "trusted_task_label", "task_hint": "private arbitrary prompt",
+    }}
+    assert "private arbitrary prompt" not in json.dumps(item())
+
 
 
 def test_public_link_contains_only_receipt_confidence_and_reviewed_private_route(tmp_path, monkeypatch):

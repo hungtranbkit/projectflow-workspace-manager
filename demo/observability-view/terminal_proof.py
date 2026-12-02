@@ -294,6 +294,9 @@ def _timestamp(value):
         return None
 
 
+PUBLIC_TASK_TITLES = frozenset(label for _, label in _PUBLIC_TASKS)
+
+
 def _public_title(raw):
     if not isinstance(raw, str) or len(raw) > 140:
         return None

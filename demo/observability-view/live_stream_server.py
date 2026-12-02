@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from export_live_snapshot import snapshot, _read, _instant, _recent, public_node_label
 from public_session_detail import classify_public_session
-from terminal_proof import TerminalProofMonitor, build_terminal_reader, PUBLIC_ACTIVITY_LABELS
+from terminal_proof import TerminalProofMonitor, build_terminal_reader, PUBLIC_ACTIVITY_LABELS, PUBLIC_TASK_TITLES
 
 ORIGIN = "https://hungtranbkit.github.io"
 PREFIX = "/projectflow-live/"
@@ -196,12 +196,13 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
             # both a known session project and a curated label project exist,
             # an explicit mismatch is NOT permission to claim a current task.
             title = proof.get("task_hint")
-            expected = _TASK_LABEL_PROJECTS.get(title)
-            if expected and summary["project"] != "Chưa phân loại" and expected != summary["project"]:
-                summary["task_conflict"] = True
-            else:
-                summary["task_hint"] = title
-                summary["task_source"] = "trusted_task_label"
+            if isinstance(title, str) and title in PUBLIC_TASK_TITLES:
+                expected = _TASK_LABEL_PROJECTS.get(title)
+                if expected and summary["project"] != "Chưa phân loại" and expected != summary["project"]:
+                    summary["task_conflict"] = True
+                else:
+                    summary["task_hint"] = title
+                    summary["task_source"] = "trusted_task_label"
         # Generic terminal content changes are activity signals, never
         # task checkpoints or proof of code progress.
         if monitor is not None:
