@@ -34,6 +34,49 @@
   // Busy/stalled agent turns should be visible even without code-progress proof.
   let activeState="active";
   let displayLimit=24;
+  // Visual grouping only re-arranges fields already in the public payload.
+  // It never derives a task, project or identity from a session name.
+  let groupBy="project";
+  const UNCLASSIFIED="Chưa phân loại";
+  const groupModes=[["project","Dự án"],["node","Node"],["agent","Agent"]];
+  const groupKey=(s)=>groupBy==="node"?s.node:groupBy==="agent"?s.agent_type:s.project;
+  const groupName=(key)=>groupBy==="agent"?agents[key]:key;
+  const groupIsUnknown=(key)=>groupBy==="project"?key===UNCLASSIFIED:groupBy==="agent"?key==="other":false;
+  const bucketRank={under_1m:0,"1_to_5m":1,over_5m:2,unknown:3};
+  const checkpointMs=(s)=>s.running_verified===true&&typeof s.last_checkpoint_at==="string"&&
+    Number.isFinite(Date.parse(s.last_checkpoint_at))?Date.parse(s.last_checkpoint_at):null;
+  const cmp=(a,b)=>a<b?-1:a>b?1:0;
+  // Deterministic order: evidence state, then a reliable checkpoint time
+  // (verified rows only), then the coarse public activity bucket, then the
+  // opaque public alias where one exists. "Session NN" is only a
+  // last-resort tiebreak inside one snapshot; it is not a stable identity.
+  function sessionOrder(a,b){
+    const ca=checkpointMs(a),cb=checkpointMs(b);
+    return (stateRank[a.execution_state]??9)-(stateRank[b.execution_state]??9)||
+      (ca!==null&&cb!==null?cb-ca:(ca===null)-(cb===null))||
+      (bucketRank[a.activity_bucket]??9)-(bucketRank[b.activity_bucket]??9)||
+      (a.session===null)-(b.session===null)||cmp(a.session||"",b.session||"")||
+      cmp(a.node,b.node)||cmp(a.agent_type,b.agent_type)||cmp(String(a.label),String(b.label));
+  }
+  function groupSessions(rows){
+    const groups=new Map();
+    for(const s of rows){
+      const key=groupKey(s);
+      if(!groups.has(key))groups.set(key,{key,name:groupName(key),unknown:groupIsUnknown(key),rows:[],
+        verified:0,busy:0,stalled:0,waiting:0,blocked:0,idle:0,unverified:0});
+      const g=groups.get(key);g.rows.push(s);
+      const e=s.execution_state;
+      if(e==="RUNNING_VERIFIED")g.verified++;else if(e==="BUSY_UNVERIFIED")g.busy++;else if(e==="STALLED")g.stalled++;
+      else if(e==="WAITING_INPUT")g.waiting++;else if(e==="BLOCKED")g.blocked++;else if(e==="IDLE")g.idle++;else g.unverified++;
+    }
+    const list=[...groups.values()];
+    for(const g of list)g.rows.sort(sessionOrder);
+    // Groups with verified/busy work first; the unknown bucket is always last.
+    return list.sort((a,b)=>(a.unknown-b.unknown)||
+      ((b.verified+b.busy+b.stalled>0)-(a.verified+a.busy+a.stalled>0))||
+      (b.verified-a.verified)||(b.busy-a.busy)||(b.stalled-a.stalled)||
+      String(a.name).localeCompare(String(b.name),"vi")||cmp(String(a.key),String(b.key)));
+  }
   const stateRank={RUNNING_VERIFIED:0,BUSY_UNVERIFIED:1,STALLED:2,WAITING_INPUT:3,BLOCKED:4,IDLE:5,OPEN_UNVERIFIED:6,EXITED:7};
   const activeStates=new Set(["RUNNING_VERIFIED","BUSY_UNVERIFIED","STALLED"]);
   const stateFilters=[["active","Đang hoạt động"],["all","Tất cả"],["running","Có tiến triển"],["busy","CLI bận/chờ nền"],["waiting","Chờ nhập liệu"],["blocked","Bị chặn"],["idle","IDLE"],["unverified","Chưa xác minh"]];
@@ -105,6 +148,7 @@
     set("live-message",reason||"Không suy diễn dữ liệu nếu nguồn không hợp lệ.");
     set("live-active-count","—");set("live-running-count","—");set("live-running-note","Không có dữ liệu được xác minh");set("live-task-coverage","Nhãn task và agent chưa xác minh.");
     const states=$("live-state-filters");if(states)states.replaceChildren();
+    const grouping=$("live-group-by");if(grouping)grouping.replaceChildren();
     const more=$("live-show-more");if(more)more.hidden=true;
     $("live-node-list").replaceChildren();$("live-sessions").replaceChildren();$("live-changes").replaceChildren();$("live-projects").replaceChildren();set("live-sessions-note","Không có dữ liệu phiên xác minh.");
   }
@@ -124,6 +168,55 @@
       li.append(detail,time);list.appendChild(li);
     }
     if(!st.events.length)list.appendChild(element("li","", "Chưa thấy biến động tổng hợp từ lúc mở trang."));
+  }
+  function sessionCard(s){
+    const li=element("li","session-card"+(s.execution_state==="RUNNING_VERIFIED"?" running-first":""));
+    const line=element("div","session-card-heading");
+    line.appendChild(element("strong","",s.session||s.label));
+    line.appendChild(element("span","session-state "+(s.execution_state==="RUNNING_VERIFIED"?"verified":"unverified"),
+      s.evidence==="terminal_content_delta"&&s.execution_state==="BUSY_UNVERIFIED"?"RUNNING · Nội dung terminal thay đổi":execNames[s.execution_state]));
+    li.appendChild(line);
+    li.appendChild(element("div","session-context",s.project+" · "+s.node+" · "+agents[s.agent_type]));
+    li.appendChild(element("p","session-work",s.task_source==="trusted_task_label"
+      ?(s.running_verified===true?"Đang thực thi: ":"Task được gắn gần nhất: ")+s.task_hint
+      :s.task_source==="session_name_hint"
+      ?"Task gợi ý theo tên phiên: "+s.task_hint
+      :"Chưa có task được xác minh"));
+    if(s.task_conflict) li.appendChild(element("small","session-source","Nhãn task được gắn không khớp dự án của phiên; đã bỏ nhãn sai."));
+    li.appendChild(element("small","session-source",
+      (s.task_source==="trusted_task_label"?"Nhãn task gắn qua Terminal MCP":s.task_source==="session_name_hint"?"Mục tiêu suy ra từ tên session":"Chưa có mô tả task")
+      +" · tín hiệu: "+activity[s.activity_bucket]));
+    if(s.git_dirty===true)li.appendChild(element("small","session-code",
+      "Git có thay đổi chưa commit · chưa chứng minh agent ở lượt hiện tại tạo ra các thay đổi đó"));
+    if(s.commit_ref||s.branch_ref)li.appendChild(element("small","session-code",
+      "Git tham chiếu: "+(s.branch_ref||"không rõ nhánh")
+      +(s.commit_ref?" @ "+s.commit_ref:"")+
+      " · chưa xác minh commit mới"));
+    li.appendChild(element("small","session-proof",
+      s.evidence==="terminal_output_delta"?"Đã quan sát nội dung terminal thay đổi khi tiến trình chạy · chưa xác minh sửa code":
+      s.evidence==="terminal_screen_delta"?"Toàn màn hình terminal thay đổi khi tiến trình foreground chạy · không đồng nghĩa sửa code":
+      s.evidence==="terminal_content_delta"?"Có nội dung terminal mới trong 30 giây · chưa xác minh tiến triển code":
+      s.execution_state==="STALLED"?"Tiến trình nền chờ trên 15 phút · nghi kẹt, chưa có tiến triển mới":
+      s.execution_state==="BUSY_UNVERIFIED"?(s.evidence==="agent_ui_busy"?"Claude/Codex đang thực thi một lượt lệnh; chưa có output mới chứng minh task tiến triển":"Node báo RUNNING; chưa có bằng chứng tiến triển của task"):
+      s.evidence==="agent_ui_busy"?"CLI foreground bận · không phải bằng chứng sửa code":
+      s.execution_state==="IDLE"?"Đã xác minh agent đang chờ lệnh":
+      s.execution_state==="WAITING_INPUT"?"Agent đang chờ nhập liệu":
+      s.running_verified===true?"RUNNING được xác minh bằng checkpoint mới":"Chưa có bằng chứng code mới / chưa xác minh RUNNING"));
+    if(s.running_verified===true&&Array.isArray(s.recent_actions)&&s.recent_actions.length){
+      const hints=element("div","session-activity-hints");
+      hints.appendChild(element("small","session-activity-title",
+        "Tín hiệu trong 8 dòng cuối · đã lọc, chưa xác minh kết quả"));
+      for(const hint of s.recent_actions){
+        hints.appendChild(element("small","session-activity-line","• "+hint));
+      }
+      li.appendChild(hints);
+    }
+    if(s.running_verified===true&&typeof s.last_checkpoint_at==="string"&&
+       Number.isFinite(Date.parse(s.last_checkpoint_at))){
+      li.appendChild(element("small","session-proof-time",
+        "Bằng chứng hoạt động: "+format(s.last_checkpoint_at)+" · chưa suy diễn code/test/deploy"));
+    }
+    return li;
   }
   function render(d,source){
     if(!validate(d)){statusUnknown("Nguồn SSE trả dữ liệu không hợp lệ. Không giữ trạng thái LIVE cũ.");return false;}
@@ -183,9 +276,7 @@
     const list=$("live-sessions");list.replaceChildren();
     const projectList=$("live-projects");projectList.replaceChildren();
     if(d.schema_version===2){
-      const all=[...d.sessions.items].sort((a,b)=>
-        (stateRank[a.execution_state]??9)-(stateRank[b.execution_state]??9)||
-        String(a.label).localeCompare(String(b.label)));
+      const all=[...d.sessions.items].sort(sessionOrder);
       const activeCount=all.filter(s=>activeStates.has(s.execution_state)).length;
       const busyCount=all.filter(s=>["BUSY_UNVERIFIED","STALLED"].includes(s.execution_state)).length;
       set("live-active-count",activeCount);
@@ -224,65 +315,57 @@
         btn.addEventListener("click",()=>{activeProject=activeProject===p.name?"all":p.name;displayLimit=24;render(d,source)});
         projectList.appendChild(btn);
       }
+      const groupList=$("live-group-by");
+      if(groupList){
+        groupList.replaceChildren(element("span","","Nhóm theo"));
+        for(const [key,label] of groupModes){
+          const btn=element("button","live-group-mode"+(groupBy===key?" selected":""),label);
+          btn.type="button";btn.setAttribute("aria-pressed",String(groupBy===key));
+          btn.addEventListener("click",()=>{groupBy=key;displayLimit=24;render(d,source)});
+          groupList.appendChild(btn);
+        }
+      }
       const matches=all.filter(s=>
         (activeProject==="all"||activeProject===s.project)&&stateMatch(s));
-      const visible=matches.slice(0,displayLimit);
-      const showing=visible.length;
+      const groups=groupSessions(matches);
+      // Active rows (verified, busy, stalled) are never paginated away; the
+      // page limit only applies to idle/waiting/blocked/unverified rows.
+      let quiet=0;
+      for(const g of groups){
+        g.visible=g.rows.filter(s=>activeStates.has(s.execution_state)||quiet++<displayLimit);
+      }
+      const showing=groups.reduce((n,g)=>n+g.visible.length,0);
       if(!showing){
         const explanation=activeState==="active"
           ?"Không có agent đang chạy/chờ nền được xác minh. "+d.sessions.open+" phiên vẫn đang mở; chọn Tất cả để xem phiên IDLE/chưa xác minh."
           :"Không có phiên khớp bộ lọc. Chọn Tất cả để xem những phiên còn mở.";
         list.appendChild(element("li","session-empty",explanation));
       }
-      for(const s of visible){
-        const li=element("li","session-card"+(s.execution_state==="RUNNING_VERIFIED"?" running-first":""));
-        const line=element("div","session-card-heading");
-        line.appendChild(element("strong","",s.session||s.label));
-        line.appendChild(element("span","session-state "+(s.execution_state==="RUNNING_VERIFIED"?"verified":"unverified"),
-          s.evidence==="terminal_content_delta"&&s.execution_state==="BUSY_UNVERIFIED"?"RUNNING · Nội dung terminal thay đổi":execNames[s.execution_state]));
-        li.appendChild(line);
-        li.appendChild(element("div","session-context",s.project+" · "+s.node+" · "+agents[s.agent_type]));
-        li.appendChild(element("p","session-work",s.task_source==="trusted_task_label"
-          ?(s.running_verified===true?"Đang thực thi: ":"Task được gắn gần nhất: ")+s.task_hint
-          :s.task_source==="session_name_hint"
-          ?"Task gợi ý theo tên phiên: "+s.task_hint
-          :"Chưa có task được xác minh"));
-        if(s.task_conflict) li.appendChild(element("small","session-source","Nhãn task được gắn không khớp dự án của phiên; đã bỏ nhãn sai."));
-        li.appendChild(element("small","session-source",
-          (s.task_source==="trusted_task_label"?"Nhãn task gắn qua Terminal MCP":s.task_source==="session_name_hint"?"Mục tiêu suy ra từ tên session":"Chưa có mô tả task")
-          +" · tín hiệu: "+activity[s.activity_bucket]));
-        if(s.git_dirty===true)li.appendChild(element("small","session-code",
-          "Git có thay đổi chưa commit · chưa chứng minh agent ở lượt hiện tại tạo ra các thay đổi đó"));
-        if(s.commit_ref||s.branch_ref)li.appendChild(element("small","session-code",
-          "Git tham chiếu: "+(s.branch_ref||"không rõ nhánh")
-          +(s.commit_ref?" @ "+s.commit_ref:"")+
-          " · chưa xác minh commit mới"));
-        li.appendChild(element("small","session-proof",
-          s.evidence==="terminal_output_delta"?"Đã quan sát nội dung terminal thay đổi khi tiến trình chạy · chưa xác minh sửa code":
-          s.evidence==="terminal_screen_delta"?"Toàn màn hình terminal thay đổi khi tiến trình foreground chạy · không đồng nghĩa sửa code":
-          s.evidence==="terminal_content_delta"?"Có nội dung terminal mới trong 30 giây · chưa xác minh tiến triển code":
-          s.execution_state==="STALLED"?"Tiến trình nền chờ trên 15 phút · nghi kẹt, chưa có tiến triển mới":
-          s.execution_state==="BUSY_UNVERIFIED"?(s.evidence==="agent_ui_busy"?"Claude/Codex đang thực thi một lượt lệnh; chưa có output mới chứng minh task tiến triển":"Node báo RUNNING; chưa có bằng chứng tiến triển của task"):
-          s.evidence==="agent_ui_busy"?"CLI foreground bận · không phải bằng chứng sửa code":
-          s.execution_state==="IDLE"?"Đã xác minh agent đang chờ lệnh":
-          s.execution_state==="WAITING_INPUT"?"Agent đang chờ nhập liệu":
-          s.running_verified===true?"RUNNING được xác minh bằng checkpoint mới":"Chưa có bằng chứng code mới / chưa xác minh RUNNING"));
-        if(s.running_verified===true&&Array.isArray(s.recent_actions)&&s.recent_actions.length){
-          const hints=element("div","session-activity-hints");
-          hints.appendChild(element("small","session-activity-title",
-            "Tín hiệu trong 8 dòng cuối · đã lọc, chưa xác minh kết quả"));
-          for(const hint of s.recent_actions){
-            hints.appendChild(element("small","session-activity-line","• "+hint));
-          }
-          li.appendChild(hints);
-        }
-        if(s.running_verified===true&&typeof s.last_checkpoint_at==="string"&&
-           Number.isFinite(Date.parse(s.last_checkpoint_at))){
-          li.appendChild(element("small","session-proof-time",
-            "Bằng chứng hoạt động: "+format(s.last_checkpoint_at)+" · chưa suy diễn code/test/deploy"));
-        }
-        list.appendChild(li);
-      }
+      groups.forEach((g,index)=>{
+        if(!g.visible.length)return;
+        const group=element("li","session-group"+(g.unknown?" unknown":""));
+        const headingId="live-group-"+index;
+        group.setAttribute("aria-labelledby",headingId);
+        const heading=element("h4","session-group-heading",g.name+" · "+g.rows.length+" phiên");
+        heading.id=headingId;
+        group.appendChild(heading);
+        const counts=element("p","session-group-counts");
+        counts.appendChild(element("span","group-count verified","Có tiến triển "+g.verified));
+        counts.appendChild(element("span","group-count busy","CLI bận "+g.busy));
+        const other=g.waiting+g.blocked+g.idle+g.unverified;
+        if(other)counts.appendChild(element("span","group-count other",
+          [g.waiting?"Chờ nhập "+g.waiting:"",g.blocked?"Bị chặn "+g.blocked:"",
+           g.idle?"IDLE "+g.idle:"",g.unverified?"Chưa xác minh "+g.unverified:""].filter(Boolean).join(" · ")));
+        if(g.visible.length<g.rows.length)counts.appendChild(element("span","group-count partial",
+          "Đang hiển thị "+g.visible.length+"/"+g.rows.length));
+        group.appendChild(counts);
+        if(g.stalled)group.appendChild(element("p","session-group-stalled",
+          "⚠ "+g.stalled+" phiên chờ nền lâu · nghi kẹt, không tính là có tiến triển"));
+        const cards=element("ol","live-session-list session-group-list");
+        for(const s of g.visible)cards.appendChild(sessionCard(s));
+        group.appendChild(cards);
+        list.appendChild(group);
+      });
       const more=$("live-show-more");
       if(more){
         more.hidden=showing>=matches.length;
@@ -293,8 +376,10 @@
         ?d.sessions.open+" phiên mở":matches.length+" phiên khớp bộ lọc";
       const incomplete=coverage&&coverage.unreachable_nodes.length
         ?" · "+coverage.unreachable_nodes.length+" node chưa kết nối":"";
-      set("live-sessions-note","Đang hiển thị "+showing+"/"+scoped+
-        incomplete+". Tiến triển xác minh và CLI bận/chờ nền là hai trạng thái riêng; tên phiên chỉ là gợi ý.");
+      const published=d.sessions.items.length<d.sessions.open
+        ?" · bản công khai chỉ có "+d.sessions.items.length+"/"+d.sessions.open+" phiên":"";
+      set("live-sessions-note","Đang hiển thị "+showing+"/"+scoped+" trong "+groups.length+" nhóm"+
+        incomplete+published+". Tiến triển xác minh và CLI bận/chờ nền là hai trạng thái riêng; tên phiên chỉ là gợi ý.");
     }else{
       projectList.appendChild(element("span","","Bản lưu chưa có tên dự án/task."));
       list.appendChild(element("li","","Bản lưu chưa có chi tiết phiên. Chỉ đang hiển thị tổng hợp."));
