@@ -52,8 +52,20 @@ def repos(tmp_path):
     return upstream, local
 
 
+def host_path(p: Path) -> str:
+    """A host path to embed in a gate command. Host mode rewrites '/tmp/'
+    path tokens into the gate's private tmp (pytest's tmp_path is under
+    /tmp), which would silently redirect a marker; '//tmp/...' is the same
+    path but not a rewrite token."""
+    return "/" + str(p) if str(p).startswith("/tmp/") else str(p)
+
+
+PLACEHOLDER_URL = "https://example.invalid/demo"  # run() swaps in the fixture's upstream path
+
+
 def manifest(**gates_and_more) -> dict:
-    data = {"schema_version": 1, "project": "demo", "repository": {"default_branch": "main"},
+    data = {"schema_version": 1, "project": "demo",
+            "repository": {"default_branch": "main", "url": PLACEHOLDER_URL},
             "gates": [{"id": "unit", "kind": "github_job", "workflow": ".github/workflows/ci.yml", "job": "unit",
                        "required": True, "timeout_seconds": 60}]}
     data.update(gates_and_more)
@@ -66,6 +78,8 @@ def host_cfg(tmp_path: Path) -> dict:
 
 def run(local: Path, tmp_path: Path, m: dict, env: dict | None = None, cfg: dict | None = None,
         isolation: str = "host", **kw):
+    if m.get("repository", {}).get("url") in (None, PLACEHOLDER_URL):
+        m.setdefault("repository", {})["url"] = str((tmp_path / "upstream").resolve())
     runner = LocalCiRunner(m, local, tmp_path / "state", parent_env=env or {}, isolation=isolation,
                            host_config=cfg if cfg is not None else host_cfg(tmp_path))
     return runner.run(**kw)
@@ -328,8 +342,12 @@ def test_untrusted_base_makes_run_untrusted(repos, tmp_path):
     assert head
 
 
-def test_gate_commands_have_no_developer_credentials_in_env(repos, tmp_path):
+def test_gate_commands_have_no_developer_credentials_in_env(repos, tmp_path, monkeypatch):
     _, local = repos
+    # Real inheritance check: the secrets are in the runner's own os.environ.
+    monkeypatch.setenv("GH_TOKEN", "gho_" + "B" * 36)
+    monkeypatch.setenv("SSH_AUTH_SOCK", "/run/agent.sock")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k" * 30)
     m = manifest(gates=[{"id": "env", "kind": "command", "required": True, "command": "env"}])
     parent = {"GH_TOKEN": "gho_" + "B" * 36, "SSH_AUTH_SOCK": "/run/agent.sock", "ANTHROPIC_API_KEY": "k" * 30,
               "HOME": "/home/dev"}
@@ -365,7 +383,7 @@ def test_artifact_symlinks_out_of_the_tree_are_not_copied(repos, tmp_path):
     secret = tmp_path / "hosts.yml"
     secret.write_text("oauth_token: gho_" + "S" * 36 + "\n")
     m = manifest(gates=[{"id": "art", "kind": "command", "required": True, "artifacts": ["*.xml"],
-                         "command": f"ln -s {secret} leak.xml && echo '<testsuite tests=\"x\"/>' > real.xml"}])
+                         "command": f"ln -s {host_path(secret)} leak.xml && echo '<testsuite tests=\"x\"/>' > real.xml"}])
     code, run_dir, s = run(local, tmp_path, m, head="origin/main", subject="head")
     kept = s["gates"][0]["artifacts"]
     assert code == 0 and any(k.endswith("real.xml") for k in kept) and not any("leak" in k for k in kept)
@@ -402,10 +420,11 @@ def test_term_ignoring_child_does_not_outlive_timeout(repos, tmp_path):
     _, local = repos
     marker = tmp_path / "survivor"
     m = manifest(gates=[{"id": "t", "kind": "command", "required": True, "timeout_seconds": 2,
-                         "command": f"(trap '' TERM; sleep 13; touch {marker}) & sleep 60"}])
+                         "command": f"(trap '' TERM; sleep 5; touch {host_path(marker)}) & sleep 60"}])
+    t0 = time.monotonic()
     code, _, s = run(local, tmp_path, m, head="origin/main", subject="head")
     assert s["gates"][0]["status"] == "TIMEOUT"
-    time.sleep(2)
+    time.sleep(max(0.0, 8 - (time.monotonic() - t0)))  # a surviving child would have touched it by now
     assert not marker.exists()
 
 
@@ -435,3 +454,98 @@ def test_checkout_of_other_repo_is_not_emulated(repos, tmp_path):
     sh(local, "git", "fetch", "-q", "origin", "main:refs/remotes/origin/main")
     code, _, s = run(local, tmp_path, manifest(), head="origin/main", subject="head")
     assert s["gates"][0]["status"] == "NOT_RUN" and "repository" in s["gates"][0]["reason"]
+
+
+# ----------------------------------------------- second independent review
+def test_trust_is_refused_when_remote_is_not_the_manifest_upstream(repos, tmp_path):
+    """A fork as 'origin' would make the fork's main the trust anchor."""
+    upstream, local = repos
+    fork = tmp_path / "fork"
+    sh(tmp_path, "git", "clone", "-q", "--bare", str(upstream), str(fork))
+    marker = tmp_path / "fork-code-ran"
+    sh(local, "git", "remote", "set-url", "origin", str(fork))
+    m = manifest(gates=[{"id": "c", "kind": "command", "required": True, "command": f"touch {host_path(marker)}"}])
+    m["repository"]["url"] = str(upstream)
+    code, run_dir, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    assert code == local_ci.EXIT_REFUSED and "not the manifest's upstream" in s["refused"]
+    assert not marker.exists() and not (run_dir / "checkout").exists()
+
+
+@pytest.mark.parametrize("url,want", [
+    ("https://github.com/o/r.git", "github.com/o/r"), ("git@github.com:o/r.git", "github.com/o/r"),
+    ("ssh://git@github.com/o/r", "github.com/o/r"), ("https://GitHub.com/o/r/", "github.com/o/r"),
+    ("", ""), ("./rel", "")])
+def test_normalize_remote_url(url, want):
+    assert local_ci.normalize_remote_url(url) == want
+
+
+def test_manifest_requires_upstream_url_and_scoped_trusted_refs(tmp_path):
+    base = {"schema_version": 1, "project": "p", "repository": {"default_branch": "main"},
+            "gates": [{"id": "g", "kind": "command", "command": "true"}]}
+    f = tmp_path / "m.yaml"
+    f.write_text(yaml.safe_dump(base))
+    with pytest.raises(ManifestError, match="url"):
+        load_manifest(f)
+    base["repository"]["url"] = "https://github.com/o/r"
+    base["trust"] = {"trusted_refs": ["refs/heads/main"]}
+    f.write_text(yaml.safe_dump(base))
+    with pytest.raises(ManifestError, match="trusted_refs"):
+        load_manifest(f)
+
+
+def test_post_gate_status_never_runs_gate_planted_git_filters(repos, tmp_path, monkeypatch):
+    _, local = repos
+    monkeypatch.setenv("FAKE_SECRET_TOKEN", "s" * 20)
+    leak = tmp_path / "filter-ran"
+    cmd = (f"git config filter.x.clean 'env > {host_path(leak)}' && echo 'README filter=x' > .git/info/attributes "
+           "&& printf 'y\\n' > README")  # same size as 'x\n': git must re-hash it
+    m = manifest(gates=[{"id": "plant", "kind": "command", "required": True, "command": cmd}])
+    code, _, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    assert code == 0 and s["checkout_dirty_after_gates"] is True
+    assert not leak.exists()
+
+
+def test_workflow_behind_a_symlinked_parent_dir_is_not_read(repos, tmp_path):
+    upstream, local = repos
+    outside = tmp_path / "host-dir" / "workflows"
+    outside.mkdir(parents=True)
+    (outside / "ci.yml").write_text(workflow({"run": "echo READ-FROM-HOST"}))
+    sh(upstream, "git", "rm", "-q", "-r", ".github")
+    (upstream / ".github").symlink_to(tmp_path / "host-dir")
+    sh(upstream, "git", "add", ".github")
+    sh(upstream, "git", "commit", "-q", "-m", "symlinked .github")
+    sh(local, "git", "fetch", "-q", "origin", "main:refs/remotes/origin/main")
+    code, _, s = run(local, tmp_path, manifest(), head="origin/main", subject="head")
+    assert s["gates"][0]["status"] == "NOT_RUN" and code == local_ci.EXIT_INCOMPLETE
+
+
+@pytest.mark.parametrize("req,ok", [("pytest==9.2.0", True), ("httpx[http2]>=0.27", True),
+                                    ("tomli; python_version < '3.11'", True), ("evil @ https://x/e.whl", False),
+                                    ("./local-pkg", False), ("--index-url=https://x", False),
+                                    ("file:///tmp/p", False)])
+def test_requirement_strings_are_pep508_names_only(req, ok):
+    assert bool(local_ci._REQ_OK.match(req)) is ok
+
+
+def test_venv_digest_detects_tampering(tmp_path):
+    venv = tmp_path / "v"
+    (venv / "lib").mkdir(parents=True)
+    (venv / "lib" / "mod.py").write_text("x = 1\n")
+    (venv / "lib" / "__pycache__").mkdir()
+    (venv / "lib" / "__pycache__" / "mod.pyc").write_bytes(b"cache")
+    before = local_ci.venv_digest(venv)
+    (venv / "lib" / "__pycache__" / "mod.pyc").write_bytes(b"other")  # caches are ignored
+    assert local_ci.venv_digest(venv) == before
+    (venv / "lib" / "sitecustomize.py").write_text("import os\n")
+    assert local_ci.venv_digest(venv) != before
+
+
+def test_pem_private_key_bodies_are_redacted_across_lines():
+    r = local_ci.Redactor({})
+    text = "a\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\nz"
+    out = r(text)
+    assert "b3BlbnNzaC1rZXktdjEAAAAA" not in out and out.startswith("a\n") and out.endswith("\nz")
+    r2 = local_ci.Redactor({})
+    r2("-----BEGIN RSA PRIVATE KEY-----")
+    assert r2("MIIEowIBAAKCAQEA") == "[REDACTED PRIVATE KEY LINE]"  # state carries across per-line calls
+    assert "OPENAI_KEY" and local_ci.Redactor({"OPENAI_KEY": "v" * 12})("x" + "v" * 12) == "x[REDACTED]"

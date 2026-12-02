@@ -45,7 +45,7 @@ Before cloning or executing anything, each run classifies the code it would run:
 
 | level | rule |
 |---|---|
-| `merged` | head **and** base are reachable from a trusted ref (default `refs/remotes/<remote>/<default_branch>`, overridable via `trust.trusted_refs` in the manifest) |
+| `merged` | head **and** base are reachable from a trusted ref (default `refs/remotes/<remote>/<default_branch>`; `trust.trusted_refs` may only name other `refs/remotes/<remote>/…` refs). **The remote must be the manifest's `repository.url`**: before anything else, `git ls-remote --get-url <remote>` (with your `insteadOf` rewrites applied) is compared with it. A clone whose `origin` is a fork is REFUSED, because the fork's `main` would otherwise become the trust anchor. |
 | `attested` | `--attest-head <40-hex sha>` equals the exact head: the operator reviewed that diff. This mirrors GitHub's "approve and run" for outside contributors. |
 | `untrusted` | anything else, e.g. `--pr N` for an unmerged PR, an arbitrary SHA, or an untrusted `--base` |
 
@@ -61,9 +61,16 @@ and it must ship with a real escape test, not a mocked probe.
 Other boundaries:
 - **Git:** all git execution goes through `GitWorkspaceService` (argv, `shell=False`). Every call adds `-c core.hooksPath=/dev/null -c core.fsmonitor=false`, plus `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_LFS_SKIP_SMUDGE=1`, so your global filters, merge drivers and aliases never apply to a tree under test. The only exception is `--fetch`, which needs your credential helper and transfers objects only.
 - **Clones** are self-contained (`--no-hardlinks`, no alternates).
-- **Credentials:** gates get an allowlisted environment with `HOME` set to the run dir. `GH_TOKEN`, `SSH_AUTH_SOCK`, `*_API_KEY`, `*_KEY`, DSNs and similar are dropped, and their values are redacted from logs, as are token shapes (`ghp_`, `github_pat_`, `sk-…`, `AIza…`, `npm_…`, JWTs, `user:pass@` in URLs). Because this is host mode, **a gate could still read credential files in your real home**; that is exactly why only merged or attested code runs.
+- **Credentials:** gates get an allowlisted environment with `HOME` set to the run dir. `GH_TOKEN`, `SSH_AUTH_SOCK`, `*_API_KEY`, `*_KEY`, DSNs and similar are dropped, and their values are redacted from logs. So are token shapes (`ghp_`, `github_pat_`, `sk-…`, `AIza…`, `npm_…`, JWTs, `user:pass@` in URLs) and whole PEM private-key blocks, even when they span log lines. Because this is host mode, **a gate could still read credential files in your real home**; that is exactly why only merged or attested code runs.
 - **Real-provider tests are not reachable:** gate `PATH` is `venv:/usr/local/bin:/usr/bin:/bin`, so `~/.local/bin/claude` is not found and the repository's real-provider tests skip.
 - **Toolchain probes** are argv lists run from an empty temp dir with an empty `HOME`.
+- **Dependencies (trusted code only):**
+  - Requirements must be plain PEP 508 names, extras, versions and markers; URL, path and option forms are refused.
+  - `pip` runs with a minimal environment (no parent tokens, separate `HOME`), `--only-binary=:all:` (no sdist build code) and a 30-minute timeout.
+  - A cached venv is content-hashed when built and re-verified before every reuse. If an earlier gate changed it, it is rebuilt, not trusted.
+- **Post-gate `git status`** runs with a minimal environment. Every `filter.*` driver defined in the gate-writable `.git/config` (includes followed) is neutralised, so a gate cannot plant a filter that runs on the host.
+- **Symlinks:** a workflow file or `PROJECT.yaml` must resolve inside the tested tree; symlinked parent directories are refused too.
+- **What host mode cannot prevent:** merged or attested code runs **as you**. It can read anything you can, including your files and `/proc/<pid>/environ` of your processes. The measures above remove accidental exposure and runner-side escalation; they do not contain deliberately malicious trusted code. That is why trust is limited to merged or reviewed-and-attested SHAs.
 - **Robustness:**
   - artifacts never follow symlinks out of the tree;
   - workflow features that are not emulated (`if:`, `shell:`, `continue-on-error`, `${{ }}`, job `strategy/services/container/defaults`, workflow-level `env`) make the gate NOT_RUN instead of a misleading PASS;

@@ -88,7 +88,12 @@ _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _CHECKOUT = re.compile(r"^actions/checkout@")
 _SETUP_PYTHON = re.compile(r"^actions/setup-python@")
 
-_SENSITIVE_NAME = re.compile(r"(TOKEN|SECRET|PASSW|PASSWD|API_?KEY|PRIVATE|CREDENTIAL|AUTH|COOKIE|SESSION)", re.I)
+_SENSITIVE_NAME = re.compile(r"(TOKEN|SECRET|PASSW|PASSWD|API_?KEY|_KEY$|PRIVATE|CREDENTIAL|AUTH|COOKIE|SESSION|DSN|DATABASE_URL)", re.I)
+_PEM_BEGIN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PEM_END = re.compile(r"-----END [A-Z ]*PRIVATE KEY-----")
+# PEP 508 name/extras/version/marker only: no URL, path or option forms.
+_REQ_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(\[[A-Za-z0-9._,\s-]+\])?\s*([<>=!~][^@/\\]*)?(;[^@/\\]*)?$")
+_MIN_ENV_KEYS = ("PATH", "LANG", "LC_ALL")
 _TOKEN_SHAPES = [
     re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
@@ -138,6 +143,20 @@ def git(repo: Path, *args: str, check: bool = True, env: dict | None = None, ope
     return svc.git(repo, *_GIT_SAFE_ARGS, *args, check=check, env={**base, **(env or {}), **safe_env})
 
 
+def git_minimal(repo: Path, *args: str):
+    """git with a minimal environment and no repository-defined filters:
+    for repositories whose .git may have been written by gates."""
+    cfg = git(repo, "config", "--includes", "--name-only", "--get-regexp", r"^filter\.", check=False).stdout.split()
+    neutral = []
+    for name in {n.rsplit(".", 1)[0] for n in cfg}:
+        neutral += ["-c", f"{name}.clean=", "-c", f"{name}.smudge=", "-c", f"{name}.process=",
+                    "-c", f"{name}.required=false"]
+    env = {k: os.environ[k] for k in _MIN_ENV_KEYS if k in os.environ}
+    env.update({"HOME": "/nonexistent", **_GIT_SAFE_ENV})
+    svc = GitWorkspaceService(Path(repo), timeout=600)
+    return svc._run(["git", *_GIT_SAFE_ARGS, *neutral, *args], Path(repo), check=False, env=env)
+
+
 def load_host_config(path: Path | None = None) -> dict:
     """Host-only trust config; never read from the repository under test."""
     path = Path(path) if path else DEFAULT_HOST_CONFIG
@@ -149,6 +168,19 @@ def load_host_config(path: Path | None = None) -> dict:
         raise ManifestError("host config 'trusted_workspaces' is not supported: a checked-out PR would become "
                             "trusted; use --attest-head <sha> for unmerged local work")
     return {"workspace_roots": roots, "_source": str(path)}
+
+
+def venv_digest(venv: Path) -> str:
+    """Content hash of a venv (excluding bytecode caches and the marker), so
+    a venv modified by a gate is detected and rebuilt instead of reused."""
+    h = hashlib.sha256()
+    for p in sorted(venv.rglob("*")):
+        rel = p.relative_to(venv)
+        if "__pycache__" in rel.parts or rel.name == ".complete" or p.is_dir() and not p.is_symlink():
+            continue
+        h.update(str(rel).encode() + b"\0")
+        h.update(os.readlink(p).encode() if p.is_symlink() else hashlib.sha256(p.read_bytes()).digest())
+    return h.hexdigest()
 
 
 def runner_commit() -> str:
@@ -169,6 +201,16 @@ class Redactor:
                              key=len, reverse=True)
 
     def __call__(self, text: str) -> str:
+        # Mask whole PEM private-key blocks, including when they span lines.
+        out, in_pem = [], getattr(self, "_in_pem", False)
+        for line in text.split("\n"):
+            if in_pem or _PEM_BEGIN.search(line):
+                in_pem = not _PEM_END.search(line)
+                out.append("[REDACTED PRIVATE KEY LINE]")
+            else:
+                out.append(line)
+        self._in_pem = in_pem
+        text = "\n".join(out)
         for value in self.values:
             text = text.replace(value, "[REDACTED]")
         for pattern in _TOKEN_SHAPES:
@@ -180,6 +222,19 @@ class Redactor:
 
 
 # ---------------------------------------------------------------- manifest
+def normalize_remote_url(url: str) -> str:
+    """'git@github.com:o/r.git', 'ssh://git@github.com/o/r', 'https://github.com/o/r/' -> 'github.com/o/r'."""
+    u = url.strip()
+    if u.startswith("file://"):
+        u = u[len("file://"):]
+    if u.startswith("/"):  # a local upstream (tests, mirrors): exact resolved path
+        return "path:" + str(Path(u.rstrip("/")).resolve()).removesuffix(".git")
+    m = re.match(r"^(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/](.+?)(?:\.git)?/?$", u, re.I)
+    if not m or u.startswith("."):
+        return ""
+    return f"{m.group(1).lower()}/{m.group(2)}"
+
+
 def load_manifest(path: Path) -> dict:
     data = yaml.safe_load(Path(path).read_text()) or {}
     if data.get("schema_version") != SCHEMA_VERSION:
@@ -190,6 +245,11 @@ def load_manifest(path: Path) -> dict:
     repo = data["repository"]
     if not isinstance(repo, dict) or not repo.get("default_branch"):
         raise ManifestError("repository.default_branch is required")
+    if not normalize_remote_url(repo.get("url") or ""):
+        raise ManifestError("repository.url is required: trust is anchored to that exact upstream")
+    for ref in (data.get("trust") or {}).get("trusted_refs") or []:
+        if not str(ref).startswith(f"refs/remotes/{repo.get('remote', 'origin')}/"):
+            raise ManifestError(f"trusted_refs must be remote-tracking refs of the verified remote: {ref}")
     gates = data["gates"]
     if not isinstance(gates, list) or not gates:
         raise ManifestError("gates must be a non-empty list")
@@ -278,6 +338,18 @@ class LocalCiRunner:
             except GitSafetyError:
                 continue
         raise RefusedError(f"--repo {self.source} is not a git repository root below an allowlisted workspace root")
+
+    def check_remote(self) -> str:
+        """The trust anchor is only meaningful if the remote IS the manifest's
+        upstream (not, e.g., the PR author's fork). Uses the operator's config
+        so url.insteadOf rewrites are seen as git will actually apply them."""
+        remote = self.m["repository"].get("remote", "origin")
+        got = git(self.source, "ls-remote", "--get-url", remote, check=False, operator_config=True).stdout.strip()
+        want = normalize_remote_url(self.m["repository"].get("url") or "")
+        if not want or normalize_remote_url(got) != want:
+            raise RefusedError(f"remote '{remote}' resolves to {got or '(none)'!r}, not the manifest's upstream "
+                               f"{self.m['repository'].get('url')!r}; trusted refs would not prove anything")
+        return got
 
     def evaluate_trust(self, ids: dict, attest: str | None) -> dict:
         remote = self.m["repository"].get("remote", "origin")
@@ -379,8 +451,13 @@ class LocalCiRunner:
             import tempfile
             with tempfile.TemporaryDirectory(prefix="local-ci-probe-") as empty:
                 # Empty cwd and HOME: no conftest/pytest.ini/sitecustomize from wherever we were launched.
-                proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=30, cwd=empty,
-                                      env=self.gate_env(Path(empty), Path(empty), Path(empty)))
+                try:
+                    proc = subprocess.run(shlex.split(cmd), capture_output=True, text=True, timeout=30, cwd=empty,
+                                          env=self.gate_env(Path(empty), Path(empty), Path(empty)),
+                                          start_new_session=True)
+                except (subprocess.TimeoutExpired, OSError) as exc:
+                    out[name] = f"probe failed: {type(exc).__name__}"
+                    continue
             first = (proc.stdout or proc.stderr).strip().splitlines()
             out[name] = self.redact(first[0]) if first else f"exit {proc.returncode}"
         return out
@@ -423,19 +500,30 @@ class LocalCiRunner:
         reqs = sorted(set(reqs))
         key = hashlib.sha256(json.dumps([sys.version_info[:2], reqs]).encode()).hexdigest()[:16]
         venv = self.state_dir / "venvs" / key
+        bad = [r for r in reqs if not _REQ_OK.match(r.strip())]
+        if bad:
+            raise RuntimeError(f"requirement strings with URL/path/option forms are refused: {bad}")
+        if (venv / ".complete").exists() and venv_digest(venv) != (venv / ".complete").read_text().split("\n")[0]:
+            log(f"[setup] venv {venv} changed since it was built (possible tampering by an earlier gate); rebuilding")
+            (venv / ".complete").unlink()
         if not (venv / ".complete").exists():
             log(f"[setup] creating venv {venv} for {len(reqs)} requirement(s) (network used here only)")
             shutil.rmtree(venv, ignore_errors=True)
             subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True)
-            bad = [r for r in reqs if not r or r.lstrip().startswith("-")]
-            if bad:
-                raise RuntimeError(f"requirement strings that look like pip options are refused: {bad}")
-            proc = subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet", *reqs],
-                                  capture_output=True, text=True)
+            pip_home = self.state_dir / "pip-home"
+            pip_home.mkdir(parents=True, exist_ok=True)
+            pip_env = {k: os.environ[k] for k in _MIN_ENV_KEYS if k in os.environ}
+            pip_env.update({"HOME": str(pip_home), "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1"})
+            try:
+                proc = subprocess.run([str(venv / "bin" / "python"), "-m", "pip", "install", "--quiet",
+                                       "--only-binary=:all:", *reqs],
+                                      capture_output=True, text=True, env=pip_env, timeout=1800)
+            except subprocess.TimeoutExpired:
+                raise RuntimeError("venv install timed out after 1800s") from None
             log(self.redact(proc.stdout + proc.stderr))
             if proc.returncode:
                 raise RuntimeError(f"venv install failed (exit {proc.returncode})")
-            (venv / ".complete").write_text(json.dumps(reqs))
+            (venv / ".complete").write_text(venv_digest(venv) + "\n" + json.dumps(reqs))
         self.venv = venv
         log(f"[setup] python venv {venv} requirements={reqs}")
         return venv
@@ -554,13 +642,17 @@ class LocalCiRunner:
         if kind == "project_contract":
             from app.services.project_contract import ContractError, load_contract
             try:
+                pj = checkout / "PROJECT.yaml"
+                if pj.exists() and (pj.is_symlink() or not pj.is_file() or pj.resolve().parent != checkout.resolve()):
+                    return [], "PROJECT.yaml is not a regular file inside the tested tree"
                 stages = load_contract(checkout)
             except ContractError as exc:
                 return [], f"PROJECT.yaml contract unusable: {exc}"
             return [{"name": f"stage:{st}", "run": cmd, "cwd": wd, "env": {}, "timeout": to}
                     for st, cmd, wd, to in stages], ""
         wf_path = checkout / gate["workflow"]
-        if wf_path.is_symlink() or not wf_path.is_file():
+        if (wf_path.is_symlink() or not wf_path.is_file()
+                or checkout.resolve() not in wf_path.resolve().parents):
             return [], f"workflow {gate['workflow']} not present in tested tree"
         wf = yaml.safe_load(wf_path.read_text()) or {}
         job = (wf.get("jobs") or {}).get(gate["job"])
@@ -712,6 +804,7 @@ class LocalCiRunner:
             refused = None
             try:
                 self.check_workspace()
+                self.check_remote()
             except RefusedError as exc:
                 refused = str(exc)
             ids = self.resolve(head, base, pr, fetch) if refused is None else {
@@ -784,7 +877,10 @@ class LocalCiRunner:
                         results.append(r)
                         if r.required and r.status in ("FAIL", "TIMEOUT"):
                             failed = True
-                    after = git(checkout, "status", "--porcelain").stdout.strip()
+                    # .git/config is gate-writable: never let it run filters or
+                    # helpers on the host, and never hand them the parent env.
+                    after = git_minimal(checkout, "-c", "core.attributesFile=/dev/null",
+                                        "status", "--porcelain", "--no-renames").stdout.strip()
                     summary["checkout_dirty_after_gates"] = bool(after)
             summary["finished_at"] = utcnow()
             summary["gates"] = [as_dict(r) for r in results]
