@@ -195,3 +195,28 @@ No private task titles or internal session IDs are exposed.
 Deployment rule: land both backend and JS client together, restart only the
 read-only ProjectFlow SSE user service, and verify real mobile SSE evidence.
 This source change alone is not evidence that production was deployed.
+
+## Opaque session aliases
+
+Set `PROJECTFLOW_PUBLIC_SESSION_ALIAS_KEY` in the existing SSE service's
+private environment to a persistent, randomly generated 32-byte key encoded
+as 64 hexadecimal characters. The endpoint publishes a truncated HMAC over
+the session instance. The key stays on the server. Live aliases require
+an authenticated node status with a pane instance token. During a mixed
+rollout, rows from older nodes can still appear without an alias.
+
+Verify aliases remain attached to the same rows when their sort order changes
+and change when the pane is replaced. Preserve the key across restarts.
+Removing the setting disables alias generation. Keep the public payload's
+legacy session, branch and commit fields null throughout rollback.
+
+If the existing controller's canonical direct-task database is made available
+to the approved Steward/SSE services on a read-only volume, point
+`PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB` to that file. The private Steward
+enforces its existing operator ACL before reading a requested receipt. The
+public SSE projects only the receipt confidence string. Keep this setting
+unset when the authorized database volume is unavailable.
+
+Set `PROJECTFLOW_STEWARD_PUBLIC_ORIGIN` to a reviewed HTTPS Steward origin
+to enable the public link to the authenticated lookup page. The link contains
+no session, receipt, actor or tenant parameters. Unset it to withdraw the link.

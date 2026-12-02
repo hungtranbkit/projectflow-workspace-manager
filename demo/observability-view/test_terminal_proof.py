@@ -698,3 +698,32 @@ def test_generic_activity_does_not_survive_wait_idle_or_failed_read():
     row[0]["generation"] = 2
     status["last_output"] = "new session content"
     assert sample() == {}
+
+
+def test_replaced_pane_and_generation_cannot_inherit_progress():
+    tick = [0]
+    status = {"state": "RUNNING", "last_output": "reading", "session_instance": "a" * 64}
+    monitor = TerminalProofMonitor(lambda *args: dict(status), interval=1,
+                                   clock=lambda: tick[0], task_reader=lambda *args: None)
+    key = ("hp-linux", "projectflow-proof")
+    row = {"node_id": key[0], "session_name": key[1], "stable_session_id": "same", "generation": 1}
+    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
+
+    def sample():
+        return monitor.snapshot([row], now=now + timedelta(seconds=tick[0]))
+
+    assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    tick[0] = 2
+    status["last_output"] = "writing"
+    assert sample()[key]["state"] == "RUNNING_VERIFIED"
+    tick[0] = 4
+    status.update(session_instance="b" * 64, last_output="replacement")
+    new = sample()[key]
+    assert new["_session_instance"] == "b" * 64
+    assert new["state"] == "BUSY_UNVERIFIED"
+    assert not new.get("checkpoint_at")
+    tick[0] = 6
+    status["last_output"] = "worked"
+    assert sample()[key]["state"] == "RUNNING_VERIFIED"
+    row["generation"] = 2
+    assert key not in sample()

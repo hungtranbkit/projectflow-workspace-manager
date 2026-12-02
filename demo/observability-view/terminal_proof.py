@@ -7,6 +7,7 @@ heartbeat is never a verified running process.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import closing
 from datetime import datetime, timezone
 import hashlib
 import os
@@ -491,6 +492,25 @@ def build_terminal_reader():
     return read
 
 
+def read_task_link(instance):
+    """Export only a receipt confidence enum from the canonical controller DB."""
+    configured = os.getenv("PROJECTFLOW_STEWARD_TERMINAL_RECEIPTS_DB")
+    if not configured or not instance:
+        return "source_unavailable"
+    try:
+        uri = Path(configured).resolve(strict=True).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.2)) as db:
+            rows = db.execute(
+                "SELECT receipt FROM direct_tasks WHERE session_instance = ? "
+                "AND completed_at IS NULL LIMIT 2", (instance,)
+            ).fetchall()
+    except (OSError, sqlite3.Error):
+        return "source_unavailable"
+    if len(rows) == 1 and rows[0][0] == "EXECUTION_ACCEPTED":
+        return "instance_matched"
+    return "receipt_unverified" if rows else "unlinked"
+
+
 class TerminalProofMonitor:
     """Only a witnessed output delta while a node is RUNNING verifies execution.
 
@@ -518,9 +538,6 @@ class TerminalProofMonitor:
         now = now or datetime.now(timezone.utc)
         tick = self.clock()
         with self.lock:
-            if tick - self.last_poll < self.interval:
-                return self._fresh(now)
-            self.last_poll = tick
             names = []
             for row in rows[:100]:
                 node, name = str(row["node_id"]), str(row["session_name"])
@@ -532,12 +549,23 @@ class TerminalProofMonitor:
                     generation = str(row["generation"] or "") if "generation" in available else ""
                     names.append((node, name, stable_id, generation))
             active = set(names)
-            self.last_hash = {k: v for k, v in self.last_hash.items() if k in active}
-            self.proof_at = {k: v for k, v in self.proof_at.items() if k in active}
-            self.last_semantic = {k: v for k, v in self.last_semantic.items() if k in active}
-            self.semantic_proof_at = {k: v for k, v in self.semantic_proof_at.items() if k in active}
-            self.last_content = {k: v for k, v in self.last_content.items() if k in active}
-            self.content_changed_at = {k: v for k, v in self.content_changed_at.items() if k in active}
+            # Apply inventory changes even while the per-node polling interval
+            # is throttled. A cache entry belongs to its observed generation.
+            self.last_result = {
+                key: record for key, record in self.last_result.items()
+                if record["_history_key"][:4] in active
+            }
+            history = (
+                self.last_hash, self.proof_at, self.last_semantic,
+                self.semantic_proof_at, self.last_content, self.content_changed_at,
+            )
+            for cache in history:
+                for key in tuple(cache):
+                    if key[:4] not in active:
+                        del cache[key]
+            if tick - self.last_poll < self.interval:
+                return self._fresh(now)
+            self.last_poll = tick
             observed = {}
             def read_one(node, name):
                 value = self.reader(node, name)
@@ -567,16 +595,22 @@ class TerminalProofMonitor:
                 for fut in as_completed(futs):
                     node, name, stable_id, generation = futs[fut]
                     key = (node, name)
-                    history_key = (node, name, stable_id, generation)
+                    prefix = (node, name, stable_id, generation)
                     try:
                         value, label, screen_hash = fut.result()
                     except Exception:
-                        self.last_content.pop(history_key, None)
-                        self.content_changed_at.pop(history_key, None)
-                        continue
-                    if not isinstance(value, dict) or value.get("error") or value.get("exists") is False or value.get("allowed") is False:
-                        self.last_content.pop(history_key, None)
-                        self.content_changed_at.pop(history_key, None)
+                        value = None
+                    valid = (isinstance(value, dict) and not value.get("error")
+                             and value.get("exists") is not False and value.get("allowed") is not False)
+                    instance = value.get("session_instance") if valid else None
+                    if not isinstance(instance, str) or not re.fullmatch(r"[0-9a-f]{64}", instance):
+                        instance = None
+                    history_key = (*prefix, instance)
+                    for cache in history:
+                        for old in tuple(cache):
+                            if old[:4] == prefix and (not valid or old != history_key):
+                                del cache[old]
+                    if not valid:
                         continue
                     raw = str(value.get("state") or "").upper()
                     at = now.isoformat(timespec="seconds")
@@ -683,6 +717,10 @@ class TerminalProofMonitor:
                                       "observed_at": at}
                         record["task_hint"] = label["title"]
                         record["task_source"] = "trusted_task_label"
+                    if instance is not None:
+                        if record is None:
+                            record = {"state": "OPEN_UNVERIFIED", "evidence": "node_observed", "observed_at": at}
+                        record["_session_instance"] = instance
                     if record is not None:
                         # Status comes from the authenticated node. Export only
                         # the strict Boolean working-tree dirty flag, NEVER
@@ -705,6 +743,8 @@ class TerminalProofMonitor:
                         if agent_type in ("claude", "codex", "shell"):
                             record["agent_type"] = agent_type
                         # Task metadata cannot substitute for execution evidence.
+                        record["task_link"] = read_task_link(instance)
+                        record["_history_key"] = history_key
                         observed[key] = record
             self.last_result = observed
             return self._fresh(now)
@@ -717,6 +757,7 @@ class TerminalProofMonitor:
             if age < 0 or age > _SOURCE_TTL:
                 continue
             result = dict(value)
+            result.pop("_history_key", None)
             busy_observed = result.pop("_busy_observed", False)
             if result.get("evidence") == "terminal_content_delta":
                 stamp = _timestamp(result.get("activity_at"))
