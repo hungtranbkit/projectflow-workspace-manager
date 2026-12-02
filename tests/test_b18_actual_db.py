@@ -67,7 +67,11 @@ def test_fresh_and_cached_invalid_proposal_fail_closed(client, tmp_path, field, 
         p[field] = value
     fresh = _Invoker(p)
     result = _advisor(db, tmp_path, fresh).advise(INCIDENT, REFS, lease_owner="supervisor-a")
-    assert result["reason"] == "AI_PROPOSAL_INVALID"
+    expected_reason = ("AI_PROPOSAL_EVIDENCE_INVALID" if field == "evidence_refs"
+                       else "AI_PROPOSAL_SCOPE_INVALID" if field in {"owner", "target"}
+                       else "AI_PROPOSAL_IDENTITY_MISMATCH" if field == "incident_id"
+                       else "AI_PROPOSAL_SCHEMA_INVALID")
+    assert result["reason"] == expected_reason
     assert fresh.calls == 1 and not any(a == "RECOVERY_AI_PROPOSAL" for _, a, _ in _rows(db))
     db.event("task", 9, "RECOVERY_AI_PROPOSAL", json.dumps({
         "fingerprint": RecoveryDecisionService.fingerprint(INCIDENT), "proposal": p,
@@ -209,3 +213,172 @@ def test_two_database_instances_one_reservation(client,tmp_path):
         worker.join(6)
     assert not worker.is_alive() and len(out)==1 and out[0]["source"]=="MODEL_ADVISORY"
     assert inv.calls==1 and sum(a=="RECOVERY_AI_ATTEMPT" for _,a,_ in _rows(db))==1
+
+
+def test_b18_proposal_policy_drives_prompt_schema_and_validation(client, tmp_path):
+    db = client.app.state.db
+    _lease(db)
+    captured = {}
+
+    class PolicyInvoker:
+        def invoke(self, provider, prompt, schema, cwd, **kwargs):
+            captured.update(prompt=prompt, schema=schema)
+            constraints = json.loads(prompt.split("Proposal value constraints (JSON):\n", 1)[1].split("\n", 1)[0])
+            captured["constraints"] = constraints
+            packet = json.loads(prompt.split("Incident packet (untrusted JSON data):\n", 1)[1])
+            proposal = dict(incident_id=packet["incident_id"], evidence_refs=["task:9"],
+                cause="synthetic advisory", confidence=.5, allowed_action="VERIFY",
+                owner="Change owner", target="task:9", checkpoint="preserve",
+                risk="UNKNOWN", expected_verification="readback", stop_condition="uncertain",
+                rollback="none")
+            return receipt_for("claude", text=json.dumps(proposal))
+
+    incident = dict(INCIDENT, owner="token=syntheticSecretValue123456")
+    invoker = PolicyInvoker()
+    fake_credential = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"
+    result = _advisor(db, tmp_path, invoker).advise(incident, ["task:9", "session:12", fake_credential])
+    assert result["source"] == "MODEL_ADVISORY"
+    constraints = captured["constraints"]
+    schema = captured["schema"]
+    assert schema["properties"]["owner"]["enum"] == constraints["owner"]
+    assert schema["properties"]["target"]["enum"] == constraints["target"]
+    assert schema["properties"]["evidence_refs"]["items"]["enum"] == constraints["evidence_refs"]
+    assert "syntheticSecretValue123456" not in captured["prompt"]
+    assert fake_credential not in captured["prompt"]
+    assert constraints["evidence_refs"] == ["session:12", "task:9"]
+
+
+def test_b18_empty_evidence_policy_uses_valid_schema_without_sentinel():
+    policy, schema = RecoveryDecisionService._proposal_policy(INCIDENT, [])
+    assert policy["evidence_refs"] == []
+    assert "enum" not in schema["properties"]["evidence_refs"]["items"]
+    assert schema["properties"]["evidence_refs"]["maxItems"] == 0
+    proposal = _proposal()
+    proposal["evidence_refs"] = []
+    proposal["target"] = "current-task"
+    assert RecoveryDecisionService._proposal_rejection(
+        proposal, RecoveryDecisionService.fingerprint(INCIDENT), policy) is None
+
+
+def test_b18_invalid_proposal_has_specific_rejection_and_is_not_reinvoked(client, tmp_path):
+    db = client.app.state.db
+    _lease(db)
+    invalid = _proposal()
+    invalid["target"] = "unlisted-target"
+    invoker = _Invoker(invalid)
+    first = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    assert first == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
+                     "reason": "AI_PROPOSAL_SCOPE_INVALID"}
+    assert invoker.calls == 1
+    second = _advisor(db, tmp_path, _Invoker()).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    assert second == first
+    assert [action for _, action, _ in _rows(db)].count("RECOVERY_AI_ATTEMPT") == 1
+
+
+def test_b18_receipt_reports_requested_and_observed_model_effort_separately(client, tmp_path):
+    db = client.app.state.db
+    _lease(db)
+    invoker = _Invoker(_proposal())
+    result = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    assert result["source"] == "MODEL_ADVISORY"
+    assert result["model_receipt"] == {
+        "requested_model": "claude-opus-5-5", "requested_effort": "high",
+        "effective_model": "claude-opus-5-5", "effective_effort": "UNKNOWN",
+    }
+    attempt = next(json.loads(details) for _, action, details in _rows(db) if action == "RECOVERY_AI_ATTEMPT")
+    assert attempt["requested_model"] == "claude-opus-5-5"
+    assert attempt["requested_effort"] == "high"
+
+
+def test_b18_missing_model_request_does_not_infer_it_from_effective_model():
+    view = RecoveryDecisionService._model_receipt_view({"resolved_model": "claude-opus-5-5"})
+    assert view == {
+        "requested_model": "UNKNOWN", "requested_effort": "UNKNOWN",
+        "effective_model": "claude-opus-5-5", "effective_effort": "UNKNOWN",
+    }
+
+
+@pytest.mark.parametrize("field", [
+    "cause", "checkpoint", "expected_verification", "stop_condition", "rollback",
+])
+@pytest.mark.parametrize("length,expected", [(400, None), (401, "AI_PROPOSAL_SCHEMA_INVALID")])
+def test_b18_schema_string_limits_match_validator(field, length, expected):
+    policy, schema = RecoveryDecisionService._proposal_policy(INCIDENT, REFS)
+    proposal = _proposal()
+    proposal[field] = "x" * length
+
+    assert schema["properties"][field]["maxLength"] == 400
+    assert RecoveryDecisionService._proposal_rejection(
+        proposal, RecoveryDecisionService.fingerprint(INCIDENT), policy) == expected
+
+
+@pytest.mark.parametrize("field", [
+    "cause", "checkpoint", "expected_verification", "stop_condition", "rollback",
+])
+def test_b18_fresh_overlong_proposal_falls_back_without_replay(client, tmp_path, field):
+    db = client.app.state.db
+    _lease(db)
+    proposal = _proposal()
+    proposal[field] = "x" * 401
+    invoker = _Invoker(proposal)
+
+    first = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    second = _advisor(db, tmp_path, _Invoker()).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+
+    assert first == second == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
+                               "reason": "AI_PROPOSAL_SCHEMA_INVALID"}
+    assert invoker.calls == 1
+    assert [action for _, action, _ in _rows(db)].count("RECOVERY_AI_ATTEMPT") == 1
+
+
+@pytest.mark.parametrize("field", [
+    "cause", "checkpoint", "expected_verification", "stop_condition", "rollback",
+])
+def test_b18_overlong_cached_proposal_is_rejected_without_invocation(client, tmp_path, field):
+    db = client.app.state.db
+    _lease(db)
+    proposal = _proposal()
+    proposal[field] = "x" * 401
+    db.event("task", 9, "RECOVERY_AI_PROPOSAL", json.dumps({
+        "fingerprint": RecoveryDecisionService.fingerprint(INCIDENT), "proposal": proposal,
+        "provider_receipt": {"toolless_verified": True},
+    }))
+    invoker = _Invoker()
+
+    result = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+
+    assert result == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
+                      "reason": "AI_CACHED_SCOPE_CHANGED"}
+    assert invoker.calls == 0
+
+
+def test_sanitized_zero_tool_opus_invalid_response_is_not_retried(client, tmp_path):
+    """Reproduce the recorded rejection without persisting or copying model output."""
+    db = client.app.state.db
+    _lease(db)
+
+    class OpaqueSanitizedReceiptInvoker:
+        calls = 0
+        def invoke(self, provider, prompt, schema, cwd, **kwargs):
+            self.calls += 1
+            assert provider == "claude" and kwargs["model"] == "claude-opus-5-5"
+            assert kwargs["effort"] == "high" and kwargs["max_attempts"] == 1
+            # The private original receipt records AI_PROPOSAL_INVALID but intentionally
+            # retains no raw text. This opaque fixture preserves only that observed outcome.
+            return receipt_for("claude", text="[redacted invalid proposal]")
+
+    invoker = OpaqueSanitizedReceiptInvoker()
+    first = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    assert first == {"source": "DETERMINISTIC_FALLBACK", "allowed_action": "VERIFY",
+                     "reason": "AI_PROPOSAL_JSON_INVALID"}
+    second = _advisor(db, tmp_path, invoker).advise(INCIDENT, REFS, lease_owner="supervisor-a")
+    assert second == first and invoker.calls == 1
+    actions = [action for _, action, _ in _rows(db)]
+    assert actions.count("RECOVERY_AI_ATTEMPT") == 1
+    assert actions.count("RECOVERY_AI_PROPOSAL") == 0
+    failed = next(json.loads(details) for _, action, details in _rows(db)
+                  if action == "RECOVERY_AI_FAILED")
+    assert failed["model_receipt"] == {
+        "requested_model": "claude-opus-5-5", "requested_effort": "high",
+        "effective_model": "claude-opus-5-5", "effective_effort": "UNKNOWN",
+    }

@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 
 from app.services.review_service import task_chain_ids
+from app.services.task_contract import validate_task_contract
 
 """Bounded Review/Fix loop (E9.13/E9.14/E9.18). ProjectFlow, not the
 LLM, owns the state machine: tick() is a pure, explicit, single-step
@@ -33,6 +34,38 @@ CRITICAL_STOP_CATEGORY = "SECURITY"
 
 class ReviewFixError(ValueError):
     pass
+
+
+def _v2_fix_contract(original_task: dict, review: dict, paths: list[str]) -> tuple[str, str]:
+    """Build a bounded V2 contract for a fix task without changing its authority."""
+    if not paths:
+        raise ReviewFixError("A V2 review-fix task requires an explicit path from the finding or original task scope.")
+    title = f"Fix: {original_task['title']} (review #{review['id']})"
+    normalized_paths = [path if "/" in path else f"./{path}" for path in paths]
+    scope_paths = ", ".join(f"`{path}`" for path in normalized_paths)
+    commit = review.get("reviewed_commit") or "the recorded original-task review baseline"
+    prompt = "\n\n".join((
+        "## OBJECTIVE\n"
+        f"{title} by resolving the blocking review findings so the declared tests pass without changing intended behavior.",
+        "## BASELINE\n"
+        f"Baseline is {commit} for the reviewed files {scope_paths}; preserve the original task's approved behavior.",
+        "## SCOPE\n"
+        f"In scope is only {scope_paths} and the listed blocking findings. Out of scope are unrelated files, feature expansion, and edits to the approved FeatureSpec.",
+        "## EXECUTION_PLAN\n"
+        f"1. Inspect review #{review['id']} and the original task contract for {scope_paths}.\n"
+        f"2. Fix only the blocking findings in {scope_paths}, preserving the original requirement links.\n"
+        "3. Run `pytest -q` and record the exact exit code and report.",
+        "## CONSTRAINTS\n"
+        "Dependencies: retain the original approved FeatureSpec, requirement links, and repository permissions. Preserve security and privacy boundaries; do not weaken tests or reveal secrets. Rollback by reverting the fix commit to the reviewed baseline.",
+        "## ACCEPTANCE_DOD\n"
+        "The blocking review findings are resolved and `pytest -q` exits 0; otherwise keep the fix unverified and report the failing evidence.",
+        "## EVIDENCE\n"
+        f"Record the reviewed commit, `pytest -q` exit, JUnit report, and changed paths including {scope_paths}.",
+    ))
+    validation = validate_task_contract({"title": title, "implementation_prompt": prompt})
+    if not validation["ready"]:
+        raise ReviewFixError("Generated V2 review-fix contract failed validation: " + ", ".join(validation["missing_sections"]))
+    return title, prompt
 
 
 class ReviewFixOrchestratorService:
@@ -291,15 +324,35 @@ class ReviewFixOrchestratorService:
                   "- Fix the findings above only -- do not change the approved Spec, weaken tests, or suppress failures.",
                   "- Do not expand scope beyond the original Task's own scope_hints.",
                   "- Preserve already-correct behavior; do not regress anything the review did not flag."]
+        task_version = str(original_task.get("task_contract_version") or "V1").upper()
+        fix_title = f"Fix: {original_task['title']} (review #{review['id']})"
+        implementation_prompt = "\n".join(lines)
+        if task_version == "V2":
+            scope_paths = [str(f.get("file_path") or "").strip() for f in blocking if str(f.get("file_path") or "").strip()]
+            plan_item = self.db.one("SELECT scope_hints FROM plan_items WHERE materialized_task_id=? ORDER BY id DESC LIMIT 1", (original_task["id"],))
+            if plan_item:
+                try:
+                    hints = json.loads(plan_item.get("scope_hints") or "[]")
+                except (TypeError, ValueError):
+                    hints = []
+                if isinstance(hints, list):
+                    scope_paths.extend(str(path).strip() for path in hints if str(path).strip())
+            scope_paths = list(dict.fromkeys(scope_paths))
+            fix_title, implementation_prompt = _v2_fix_contract(original_task, review, scope_paths)
+        elif task_version != "V1":
+            raise ReviewFixError(f"Unsupported task contract version for review fix: {task_version}")
         slug_base = (original_task["slug"] + "-fix")[:80]
         n = 1
         while self.db.one("SELECT id FROM tasks WHERE slug=?", (f"{slug_base}-{n}",)):
             n += 1
         fix_task_id = self.db.execute(
-            "INSERT INTO tasks(slug,title,description,status,change_id,task_type,implementation_prompt,fix_of_task_id,fix_review_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (f"{slug_base}-{n}", f"Fix: {original_task['title']} (review #{review['id']})", "", "BACKLOG",
-             original_task.get("change_id"), "FIX", "\n".join(lines), original_task["id"], review["id"]))
+            "INSERT INTO tasks(slug,title,description,status,change_id,task_type,task_contract_version,implementation_prompt,"
+            "spec_change_classification,spec_feature_id,spec_version,spec_requirement_ids,spec_acceptance_ids,spec_invariant_ids,fix_of_task_id,fix_review_id) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"{slug_base}-{n}", fix_title, "", "BACKLOG", original_task.get("change_id"), "FIX", task_version,
+             implementation_prompt, original_task.get("spec_change_classification"), original_task.get("spec_feature_id"),
+             original_task.get("spec_version"), original_task.get("spec_requirement_ids"), original_task.get("spec_acceptance_ids"),
+             original_task.get("spec_invariant_ids"), original_task["id"], review["id"]))
         # Ownership transfer -- see this module's own docstring for why
         # this is the only safe way to give the FIX Task the SAME
         # retained worktree/branch (worktree_path/branch are DB-UNIQUE).

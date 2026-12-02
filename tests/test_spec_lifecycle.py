@@ -12,6 +12,7 @@ import json
 
 import pytest
 import yaml
+from tests.pfs_test_helpers import install_fake_invoker_runner, mark_task_legacy_v1
 
 from app.launchers import AgentLauncher
 from app.services.spec_lifecycle_service import SPEC_PROPOSAL_STATUSES
@@ -73,7 +74,7 @@ def set_fake(client, payload):
             stdout = json.dumps(env)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, runner)
 
 
 def ra_payload(**overrides):
@@ -374,7 +375,7 @@ def test_bounded_refinement_loop_never_infinite(client, git_repo, spec_env):
             stdout = json.dumps(envelope(payload))
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = cycling_runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, cycling_runner)
 
     result = client.app.state.spec_lifecycle_service.run_lifecycle(cid, provider="claude", max_rounds=3)
     assert result["outcome"] == "NEEDS_REFINEMENT"
@@ -505,7 +506,7 @@ def test_plan_valid_requirement_ids_resolve(client, git_repo, spec_env):
             stdout = json.dumps(envelope(payload))
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = plan_runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, plan_runner)
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     assert r.json()["outcome"] == "PLAN_READY", r.json()
 
@@ -523,7 +524,7 @@ def test_fictional_requirement_id_rejected(client, git_repo, spec_env):
             stdout = json.dumps(envelope(payload))
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = plan_runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, plan_runner)
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     assert r.json()["outcome"] == "PLAN_INVALID"
     assert any("unknown requirement id" in e for e in r.json()["validation"]["errors"])
@@ -542,7 +543,7 @@ def test_baseline_staleness_visible(client, git_repo, spec_env):
             stdout = json.dumps(envelope(payload))
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = plan_runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, plan_runner)
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     plan_id = r.json()["plan"]["id"]
 
@@ -578,7 +579,7 @@ def test_plan_spec_drift_when_referenced_requirement_disappears(client, git_repo
             stdout = json.dumps(envelope(payload))
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = plan_runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, plan_runner)
     r = client.post(f"/api/changes/{cid}/plan", data={"provider": "claude"})
     plan_id = r.json()["plan"]["id"]
     assert r.json()["outcome"] == "PLAN_READY"
@@ -626,6 +627,7 @@ def test_manual_task_and_supervisor_unaffected(client, git_repo):
     client.app.state.agent_sessions.prompt_quiet_window = 0.1
     r = client.post("/api/tasks", data={"title": "Manual task", "risk_profile": "LOW"}, follow_redirects=False)
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Manual task"][0]
+    mark_task_legacy_v1(client, tid)
     client.post(f"/api/tasks/{tid}/select")
     w = client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
     w = [x for x in client.get(f"/api/tasks/{tid}").json()["workspaces"] if x["agent"] == "codex"][-1]
@@ -644,6 +646,7 @@ def test_production_specs_root_never_touched_by_this_suite():
     assert "feat-workflow-profile-api.yaml" not in names
 
 
+@pytest.mark.native_acceptance
 def test_real_spec_lifecycle_end_to_end(client, git_repo, spec_env):
     """E5.24: one safe, real, non-fake Spec Lifecycle run against a
     disposable Change and an isolated tmp_path specs_root (spec_env) --

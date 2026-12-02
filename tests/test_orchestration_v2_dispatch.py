@@ -371,7 +371,7 @@ def test_malformed_advisor_json_fallback_preserves_original_blocker(client,git_r
     assert result["outcome"]=="BLOCKED" and result["code"]=="PROVIDER_UNKNOWN"
     assert result["next_action"]=="Check provider auth and quota."
     assert result["advisory"]=={"source":"DETERMINISTIC_FALLBACK","allowed_action":"VERIFY",
-                               "reason":"AI_PROPOSAL_INVALID"}
+                               "reason":"AI_PROPOSAL_JSON_INVALID"}
     assert db.one("SELECT COUNT(*) c FROM agent_sessions WHERE task_id=?",(task_id,))["c"]==1
 
 
