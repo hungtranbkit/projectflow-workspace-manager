@@ -38,6 +38,7 @@ EXCLUDED_PREFIXES = (
 KNOWN_LIST_ROUTES = {
     ("GET", "/"), ("GET", "/repositories"), ("GET", "/api/repositories"),
     ("GET", "/workspaces"), ("GET", "/api/workspaces"), ("GET", "/agents/live"),
+    ("GET", "/skills"),
     ("GET", "/integrations"), ("GET", "/api/integrations"), ("GET", "/test-runs"),
     ("GET", "/tasks"), ("GET", "/kanban"), ("GET", "/api/tasks"),
     ("GET", "/changes"), ("GET", "/api/changes"),
@@ -83,6 +84,61 @@ def test_auth_mode_none_read_routes_unaffected(client, git_repo):
     for path in (f"/tasks/{tid}", f"/api/tasks/{tid}", "/tasks", "/changes", "/repositories", "/api/repositories"):
         r = client.get(path)
         assert r.status_code not in (401, 403, 404), (path, r.text)
+
+
+def _seed_skill_receipt(db, repository_id: int, suffix: str) -> None:
+    """Seed one real, hash-valid delivery receipt for a tenant-scoped repo."""
+    import hashlib
+    import json
+
+    from app.services.agent_skill_center import EVENT, VERSION
+    from app.services.agent_skill_routing import ROOT, ROUTES
+
+    skill = "fix-blocker"
+    source = (ROOT / ".agents/skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    metadata = {
+        "skill_id": skill,
+        "skill_version": VERSION,
+        "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "match_reason": ROUTES[skill][0],
+    }
+    prompt = f"synthetic scoped delivery {suffix}"
+    worktree = f"/tmp/projectflow-skill-receipt-{suffix}"
+    workspace_id = db.execute(
+        "INSERT INTO agent_workspaces(repository_id,agent,task_name,branch,worktree_path,base_branch,base_commit,status) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (repository_id, "codex", suffix, f"agent/test/{suffix}", worktree, "main", "deadbeef", "CREATED"),
+    )
+    session_id = db.execute(
+        "INSERT INTO agent_sessions(workspace_id,agent,command_profile,cwd,status,prompt_status,prompt_sha256,delivered_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (workspace_id, "codex", "test", worktree, "IDLE", "DELIVERED",
+         hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "2026-12-01T00:00:00Z"),
+    )
+    db.event("agent_session", session_id, EVENT, json.dumps({
+        **metadata, "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+    }, sort_keys=True))
+
+
+def test_skills_center_receipts_are_scoped_to_each_org(two_org_fixture):
+    """The /skills catalog is public within the authenticated service, but
+    delivery receipts are filtered to each user's visible repositories."""
+    from starlette.testclient import TestClient
+
+    f = two_org_fixture
+    _seed_skill_receipt(f["db"], f["rid_a"], "org-a")
+    _seed_skill_receipt(f["db"], f["rid_b"], "org-b")
+
+    page_a = f["member"].get("/skills")
+    page_b = f["outsider"].get("/skills")
+    assert page_a.status_code == page_b.status_code == 200
+    assert "repo-a" in page_a.text and "repo-b" not in page_a.text
+    assert "repo-b" in page_b.text and "repo-a" not in page_b.text
+
+    anonymous = TestClient(f["owner"].app)
+    response = anonymous.get("/skills", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/auth/login"
 
 
 # ================================================================ B1.1(a): per-id GET routes
