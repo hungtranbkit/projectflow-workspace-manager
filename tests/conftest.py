@@ -24,11 +24,14 @@ def native_acceptance_block_reason(opt_in: str | None, cli_path: str | None) -> 
     return None
 
 
-def pytest_collection_modifyitems(config, items):
+def pytest_collection_finish(session):
     """Block direct native test runs before fixtures can invoke a provider."""
+    config = session.config
     if config.option.collectonly:
         return  # collection is the explicit, safe way to inventory the lane
-    if not any(item.get_closest_marker("native_acceptance") for item in items):
+    # pytest's mark plugin applies `-m` selection in collection_modifyitems;
+    # session.items here contains only tests that can actually execute.
+    if not any(item.get_closest_marker("native_acceptance") for item in session.items):
         return
 
     reason = native_acceptance_block_reason(

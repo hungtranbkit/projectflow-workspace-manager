@@ -189,6 +189,41 @@ def test_direct_native_acceptance_selection_blocks_when_cli_is_missing(tmp_path)
     assert not marker.exists(), "a native-marked fixture ran without the genuine CLI"
 
 
+def test_deselected_native_acceptance_does_not_require_opt_in(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    probe = Path(__file__).parent / f"test_pfs_native_deselected_probe_{uuid.uuid4().hex}.py"
+    marker = tmp_path / "deselected-native-fixture-ran"
+    probe.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "pytestmark = pytest.mark.native_acceptance\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def record_fixture():\n"
+        "    Path(os.environ['PFS_NATIVE_GATE_PROBE']).write_text('fixture ran')\n"
+        "def test_probe():\n"
+        "    pass\n"
+    )
+    env = os.environ.copy()
+    env.pop("PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE", None)
+    env["PFS_NATIVE_GATE_PROBE"] = str(marker)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-m", "not native_acceptance", str(probe)],
+            cwd=repo_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    finally:
+        probe.unlink(missing_ok=True)
+
+    assert result.returncode == 5, result.stdout + result.stderr
+    assert "BLOCKED native acceptance" not in result.stderr, result.stdout + result.stderr
+    assert not marker.exists(), "a deselected native-marked fixture ran"
+
+
 def test_pty_cleanup_does_not_escalate_after_session_ownership_is_lost(monkeypatch):
     release_reader = threading.Event()
     reader = threading.Thread(target=release_reader.wait, daemon=True)
