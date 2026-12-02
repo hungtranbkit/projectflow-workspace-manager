@@ -1,10 +1,30 @@
 from __future__ import annotations
+import os
+import shutil
 import subprocess
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
+
+
+def pytest_collection_finish(session):
+    """Block selected real-provider tests unless their lane is authorized."""
+    config = session.config
+    if config.option.collectonly:
+        return
+    if not any(item.get_closest_marker("native_acceptance") for item in session.items):
+        return
+    if os.environ.get("PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE") != "1":
+        raise pytest.UsageError(
+            "BLOCKED native acceptance: set PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE=1 after authorizing provider use"
+        )
+    if not shutil.which("claude"):
+        raise pytest.UsageError(
+            "BLOCKED native acceptance: the genuine claude CLI was not found on PATH"
+        )
+
 
 def run(path, *args): return subprocess.run(list(args),cwd=path,text=True,capture_output=True,check=True)
 

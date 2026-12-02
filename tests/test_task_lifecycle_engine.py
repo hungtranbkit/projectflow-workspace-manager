@@ -28,10 +28,16 @@ def decision(client, tid):
     return client.get(f"/api/tasks/{tid}/decision").json()
 
 
-def new_task(client, title, risk="NORMAL"):
+def new_task(client, title, risk="NORMAL", contract_version="V1"):
+    """Create historical tasks for legacy state-machine flows by default.
+
+    V2 gating cases opt in explicitly and assert the current completion action.
+    """
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    task_id = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    client.app.state.db.execute("UPDATE tasks SET task_contract_version=? WHERE id=?", (contract_version, task_id))
+    return task_id
 
 
 def add_workspace(client, tid, rid, agent="codex", role="Backend"):
@@ -67,16 +73,17 @@ def test_01_backlog_no_workspace(client, git_repo):
 
 def test_02_selected_no_brief_no_workspace(client, git_repo):
     """Task Title fallback: intent is always resolvable (title is
-    mandatory at creation), so there is no COMPLETE_BRIEF gate anymore --
-    Selected + no Builder Workspace goes straight to CREATE_BUILDER_WORKSPACE
-    even with an empty Implementation Prompt."""
+    mandatory at creation), but the new V2 task still needs its Spec and
+    seven-section contract before dispatch can create a workspace."""
     root, repo = git_repo
     register(client, repo, "demo")
-    tid = new_task(client, "Case 2")
+    tid = new_task(client, "Case 2", contract_version="V2")
     client.post(f"/api/tasks/{tid}/select")
     d = decision(client, tid)
     assert d["status"] == "ACTIVE" and d["stage"] == "PLANNING"
-    assert d["next_action"]["action"] == "CREATE_BUILDER_WORKSPACE"
+    assert d["next_action"]["action"] == "COMPLETE_TASK_CONTRACT"
+    assert d["dispatch_readiness"]["code"] == "SPEC_REQUIRED"
+    assert "TASK_CONTRACT_INCOMPLETE" in {b["code"] for b in d["dispatch_readiness"]["blockers"]}
     assert d["prompt_source"] == "TITLE"
     assert d["effective_task_prompt"] == "Case 2"
 
@@ -84,11 +91,12 @@ def test_02_selected_no_brief_no_workspace(client, git_repo):
 def test_03_brief_complete_no_workspace(client, git_repo):
     root, repo = git_repo
     register(client, repo, "demo")
-    tid = new_task(client, "Case 3")
+    tid = new_task(client, "Case 3", contract_version="V2")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/brief", data={"goal": "g", "acceptance_criteria": "a"})
     d = decision(client, tid)
-    assert d["next_action"]["action"] == "CREATE_BUILDER_WORKSPACE"
+    assert d["next_action"]["action"] == "COMPLETE_TASK_CONTRACT"
+    assert "TASK_CONTRACT_INCOMPLETE" in {b["code"] for b in d["dispatch_readiness"]["blockers"]}
 
 
 def test_04_workspace_created_not_submitted(client, git_repo):

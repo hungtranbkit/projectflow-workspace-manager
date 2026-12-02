@@ -56,3 +56,6 @@ testpaths = ["tests"]
 # on a clean clone without relying on the invoking cwd.
 pythonpath = ["."]
 addopts = "-q"
+markers = [
+  "native_acceptance: invokes a real external Claude CLI and requires separately authorized provider access",
+]
