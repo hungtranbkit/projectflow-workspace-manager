@@ -161,3 +161,48 @@ def test_return_to_builder_delivers_repair_prompt_with_review_findings(client, g
     prompt_row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     assert "Add missing null check." in prompt_row["content"]
     assert "Needs fixes" in prompt_row["content"]
+
+
+def test_opt_in_skill_guidance_is_in_actual_delivery_snapshot(client, git_repo, monkeypatch):
+    """Real Builder path with existing fake CLI; not a native model canary."""
+    import hashlib
+    monkeypatch.setenv("PROJECTFLOW_BUILDER_SKILLS", "1")
+    root, repo = git_repo
+    register(client, repo, "demo")
+    rid = client.get("/api/repositories").json()[0]["id"]
+    setup_fast_ready_launcher(client)
+    intent = "Investigate the synthetic failure. Preserve all other work."
+    tid = create_task(client, "Sửa lỗi ESP32 GM65", rid, agent="claude", prompt=intent)
+    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"})
+    session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
+    session = wait_prompt_status(client, session["id"], ("DELIVERED", "FAILED"))
+    assert session["prompt_status"] == "DELIVERED"
+    row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
+    prompt = row["content"]
+    assert intent in prompt
+    assert "Skill: esp32-acceptance v1.0.0" in prompt
+    assert prompt.index("## PROJECTFLOW WORKFLOW GUIDANCE") < prompt.index("## RULES")
+    assert session["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+    # Receipt is written immediately after confirmed delivery. This is a
+    # fake CLI integration test, not native model execution evidence.
+    deadline = time.time() + 3
+    receipt = None
+    while time.time() < deadline:
+        receipt = client.app.state.db.one(
+            "SELECT details FROM workspace_events WHERE entity_type='agent_session' AND entity_id=? AND action='BUILDER_SKILL_GUIDANCE_DELIVERED'",
+            (session["id"],),
+        )
+        if receipt:
+            break
+        time.sleep(0.03)
+    assert receipt
+    import json
+    detail = json.loads(receipt["details"])
+    assert detail["skill_id"] == "esp32-acceptance"
+    assert detail["prompt_sha256"] == session["prompt_sha256"]
+    page = client.get("/skills")
+    assert page.status_code == 200
+    assert "Đã giao hướng dẫn" in page.text
+    assert f'/workspaces/{w["id"]}/sessions/{session["id"]}' in page.text
+    assert intent not in page.text

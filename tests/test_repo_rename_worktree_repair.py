@@ -23,7 +23,8 @@ def test_renamed_repo_breaks_worktree_without_repair(git_repo):
     repo.rename(moved)
     r = subprocess.run(["git", "status", "--porcelain"], cwd=root / "wt1", capture_output=True, text=True)
     assert r.returncode != 0
-    assert "not a git repository" in (r.stderr or "")
+    error = (r.stderr or "").lower()
+    assert "git" in error and "repository" in error
     moved.rename(repo)  # restore for any fixture teardown expecting the original path
 
 

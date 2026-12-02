@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "plugin": {
+    "name": "projectflow-ops",
+    "version": "1.0.0",
+    "description": "Evidence-first ProjectFlow engineering workflows."
+  },
+  "skills": [
+    {
+      "id": "fix-blocker",
+      "version": "1.0.0",
+      "triggers": [
+        "blocker",
+        "stalled task",
+        "repeated failure"
+      ],
+      "timeout_seconds": 900,
+      "capabilities": [
+        "read-evidence",
+        "propose-change",
+        "authorized-code-change"
+      ],
+      "evidence": [
+        "task_id",
+        "reproduction",
+        "root_cause",
+        "change_ref",
+        "test_results",
+        "next_action"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "id": "session-cleanup",
+      "version": "1.0.0",
+      "triggers": [
+        "idle sessions",
+        "session cleanup",
+        "orphaned sessions"
+      ],
+      "timeout_seconds": 300,
+      "capabilities": [
+        "read-session-state",
+        "dry-run-plan"
+      ],
+      "evidence": [
+        "session_id",
+        "node",
+        "observed_state",
+        "checkpoint",
+        "protection_reason",
+        "cleanup_plan"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "id": "merge-deploy",
+      "version": "1.0.0",
+      "triggers": [
+        "merge",
+        "deploy",
+        "release",
+        "rollback"
+      ],
+      "timeout_seconds": 1800,
+      "capabilities": [
+        "read-release-gates",
+        "prepare-release",
+        "authorized-release-actions"
+      ],
+      "evidence": [
+        "commit",
+        "pr_url",
+        "review",
+        "ci",
+        "deploy_receipt",
+        "canary",
+        "rollback_plan"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "id": "esp32-acceptance",
+      "version": "1.0.0",
+      "triggers": [
+        "ESP32",
+        "GM65",
+        "UART",
+        "QR kiosk",
+        "OTA"
+      ],
+      "timeout_seconds": 900,
+      "capabilities": [
+        "read-hardware-identity",
+        "read-uart-logs",
+        "read-api-health",
+        "test-sandbox"
+      ],
+      "evidence": [
+        "node",
+        "serial_identity",
+        "firmware_version",
+        "uart_evidence",
+        "api_evidence",
+        "physical_acceptance"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "id": "knowledge-save",
+      "version": "1.0.0",
+      "triggers": [
+        "capture knowledge",
+        "incident resolution",
+        "handoff",
+        "save runbook"
+      ],
+      "timeout_seconds": 300,
+      "capabilities": [
+        "read-evidence",
+        "prepare-redacted-record",
+        "authorized-knowledge-write"
+      ],
+      "evidence": [
+        "source_id",
+        "task_id",
+        "repo",
+        "commit",
+        "content_hash",
+        "ingest_receipt"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ]
+    },
+    {
+      "id": "wayfinder",
+      "version": "1.0.0",
+      "triggers": [
+        "wayfinder",
+        "chart blockers",
+        "decision map"
+      ],
+      "timeout_seconds": 900,
+      "capabilities": [
+        "read-tracker",
+        "dry-run-plan"
+      ],
+      "evidence": [
+        "tracker_issue",
+        "source_body_sha256",
+        "adapter_version",
+        "upstream_commit",
+        "frontier",
+        "blocked",
+        "edge_provenance",
+        "dispatch_gate_readiness"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ],
+      "upstream": {
+        "repository": "https://github.com/mattpocock/skills",
+        "commit": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+        "path": "skills/engineering/wayfinder/SKILL.md",
+        "license": "MIT"
+      }
+    }
+  ]
+}
