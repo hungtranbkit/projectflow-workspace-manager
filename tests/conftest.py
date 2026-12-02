@@ -1,10 +1,67 @@
 from __future__ import annotations
+import os
+import shutil
 import subprocess
 from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from app.config import Settings
 from app.main import create_app
+from app.services.cleanup_worker import CleanupWorker
+from tests.pfs_test_helpers import cleanup_test_cleanup_worker, cleanup_test_client
+
+
+def native_acceptance_block_reason(opt_in: str | None, cli_path: str | None) -> str | None:
+    """Return why real-provider acceptance is not authorized/available.
+
+    This is a preflight predicate only. It never executes or substitutes a
+    provider; the collection hook below supplies the real PATH lookup.
+    """
+    if opt_in != "1":
+        return "set PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE=1 to authorize provider use"
+    if not cli_path:
+        return "the genuine claude CLI was not found on PATH"
+    return None
+
+
+def pytest_collection_finish(session):
+    """Block direct native test runs before fixtures can invoke a provider."""
+    config = session.config
+    if config.option.collectonly:
+        return  # collection is the explicit, safe way to inventory the lane
+    # pytest's mark plugin applies `-m` selection in collection_modifyitems;
+    # session.items here contains only tests that can actually execute.
+    if not any(item.get_closest_marker("native_acceptance") for item in session.items):
+        return
+
+    reason = native_acceptance_block_reason(
+        os.environ.get("PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE"),
+        shutil.which("claude"),
+    )
+    if reason:
+        raise pytest.UsageError(f"BLOCKED native acceptance: {reason}; no test fixture was run")
+
+_TEST_CLEANUP_WORKERS = []
+_cleanup_worker_start = CleanupWorker.start
+
+def _track_test_cleanup_worker_start(worker):
+    _TEST_CLEANUP_WORKERS.append(worker)
+    return _cleanup_worker_start(worker)
+
+CleanupWorker.start = _track_test_cleanup_worker_start
+
+@pytest.fixture(autouse=True)
+def _cleanup_test_app_workers():
+    """Join only CleanupWorkers started while this test is running."""
+    start = len(_TEST_CLEANUP_WORKERS)
+    yield
+    workers = _TEST_CLEANUP_WORKERS[start:]
+    del _TEST_CLEANUP_WORKERS[start:]
+    seen = set()
+    for worker in reversed(workers):
+        if id(worker) not in seen:
+            seen.add(id(worker))
+            cleanup_test_cleanup_worker(worker)
 
 def run(path, *args): return subprocess.run(list(args),cwd=path,text=True,capture_output=True,check=True)
 
@@ -40,7 +97,11 @@ def client(git_repo,tmp_path):
     # ~/.local/state/projectflow-workspace-manager/ -- sandbox env files
     # must never leak into (or be polluted by) a real user's state dir.
     settings=Settings(root,"127.0.0.1",8765,tmp_path/"test.db",30,configured_state_dir=tmp_path/"state")
-    return build_client(settings)
+    test_client = build_client(settings)
+    try:
+        yield test_client
+    finally:
+        cleanup_test_client(test_client)
 
 def make_repo(root, name, project_yaml_extra=""):
     """A disposable git repo with a minimal but real PROJECT.yaml -- shared
