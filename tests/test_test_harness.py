@@ -1,12 +1,20 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import threading
+import uuid
+from types import SimpleNamespace
+from pathlib import Path
 import pytest
 
 from app.launchers import AgentLauncher
 from app.services.planner_service import PlannerAgentError, PlannerAgentInvoker
 from tests.pfs_test_helpers import cleanup_test_agent_sessions, cleanup_test_client, install_fake_invoker_runner
-from tests.conftest import build_client
+import tests.pfs_test_helpers as pfs_test_helpers
+from tests.conftest import build_client, native_acceptance_block_reason
 from app.config import Settings
 
 
@@ -54,6 +62,171 @@ def test_build_client_cleanup_joins_its_cleanup_worker(tmp_path):
     # must leave no periodic CleanupWorker thread behind.
     cleanup_test_client(test_client)
     assert not worker_thread.is_alive()
+
+
+def test_direct_native_acceptance_selection_blocks_before_fixtures_without_opt_in(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    probe = Path(__file__).parent / f"test_pfs_native_gate_probe_{uuid.uuid4().hex}.py"
+    marker = tmp_path / "native-fixture-ran"
+    probe.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "pytestmark = pytest.mark.native_acceptance\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def record_fixture():\n"
+        "    Path(os.environ['PFS_NATIVE_GATE_PROBE']).write_text('fixture ran')\n"
+        "def test_probe():\n"
+        "    pass\n"
+    )
+    env = os.environ.copy()
+    env.pop("PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE", None)
+    env["PFS_NATIVE_GATE_PROBE"] = str(marker)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(probe)],
+            cwd=repo_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    finally:
+        probe.unlink(missing_ok=True)
+
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "BLOCKED native acceptance" in result.stderr, result.stdout + result.stderr
+    assert not marker.exists(), "a native-marked fixture ran before authorization was checked"
+
+
+def test_native_acceptance_preflight_requires_opt_in_and_discovered_cli():
+    assert "PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE=1" in native_acceptance_block_reason(None, "/synthetic/claude")
+    assert "genuine claude CLI" in native_acceptance_block_reason("1", None)
+    # Pure gate-policy input only: this path is never executed and does not
+    # stand in for native provider success.
+    assert native_acceptance_block_reason("1", "/synthetic/claude") is None
+
+
+def test_native_acceptance_opt_in_allows_safe_synthetic_fixture(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    probe = Path(__file__).parent / f"test_pfs_native_opt_in_probe_{uuid.uuid4().hex}.py"
+    marker = tmp_path / "synthetic-native-fixture-ran"
+    cli_calls = tmp_path / "synthetic-cli-was-invoked"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cli_stub = bin_dir / "claude"
+    cli_stub.write_text(f"#!/bin/sh\nprintf called > {cli_calls}\nexit 99\n")
+    cli_stub.chmod(0o755)
+    probe.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "pytestmark = pytest.mark.native_acceptance\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def record_fixture():\n"
+        "    Path(os.environ['PFS_NATIVE_GATE_PROBE']).write_text('fixture ran')\n"
+        "def test_probe():\n"
+        "    Path(os.environ['PFS_NATIVE_GATE_PROBE']).write_text('synthetic probe passed')\n"
+    )
+    env = os.environ.copy()
+    env["PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE"] = "1"
+    env["PFS_NATIVE_GATE_PROBE"] = str(marker)
+    # This synthetic executable only satisfies discovery. The synthetic test
+    # does not invoke it, and the assertion below proves that it stayed idle.
+    env["PATH"] = f"{bin_dir}:{os.defpath}"
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(probe)],
+            cwd=repo_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    finally:
+        probe.unlink(missing_ok=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert marker.read_text() == "synthetic probe passed"
+    assert not cli_calls.exists(), "the synthetic provider discovery shim was invoked"
+
+
+def test_direct_native_acceptance_selection_blocks_when_cli_is_missing(tmp_path):
+    repo_root = Path(__file__).resolve().parents[1]
+    probe = Path(__file__).parent / f"test_pfs_native_cli_probe_{uuid.uuid4().hex}.py"
+    marker = tmp_path / "native-fixture-ran-without-cli"
+    probe.write_text(
+        "import os\n"
+        "from pathlib import Path\n"
+        "import pytest\n"
+        "pytestmark = pytest.mark.native_acceptance\n"
+        "@pytest.fixture(autouse=True)\n"
+        "def record_fixture():\n"
+        "    Path(os.environ['PFS_NATIVE_GATE_PROBE']).write_text('fixture ran')\n"
+        "def test_probe():\n"
+        "    pass\n"
+    )
+    empty_path = tmp_path / "empty-path"
+    empty_path.mkdir()
+    env = os.environ.copy()
+    env["PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE"] = "1"
+    env["PFS_NATIVE_GATE_PROBE"] = str(marker)
+    env["PATH"] = str(empty_path)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(probe)],
+            cwd=repo_root,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    finally:
+        probe.unlink(missing_ok=True)
+
+    assert result.returncode == 4, result.stdout + result.stderr
+    assert "genuine claude CLI was not found" in result.stderr, result.stdout + result.stderr
+    assert not marker.exists(), "a native-marked fixture ran without the genuine CLI"
+
+
+def test_pty_cleanup_does_not_escalate_after_session_ownership_is_lost(monkeypatch):
+    release_reader = threading.Event()
+    reader = threading.Thread(target=release_reader.wait, daemon=True)
+    session = SimpleNamespace(_thread=reader, closed=False, pid=12345)
+    live = {7: session}
+
+    class Manager:
+        _live = live
+
+        def get(self, sid):
+            return self._live.get(sid)
+
+        def stop(self, sid):
+            session.closed = True
+            self._live.pop(sid, None)
+
+    class Database:
+        def one(self, _query, _args):
+            return {"status": "RUNNING"}
+
+    client = SimpleNamespace(
+        app=SimpleNamespace(
+            state=SimpleNamespace(agent_sessions=Manager(), db=Database())
+        )
+    )
+    reader.start()
+    monkeypatch.setattr(
+        pfs_test_helpers.os,
+        "killpg",
+        lambda *_args: pytest.fail("cleanup signalled a process group after ownership ended"),
+    )
+    try:
+        with pytest.raises(AssertionError, match="did not stop after owned cleanup"):
+            cleanup_test_agent_sessions(client, timeout=0.01)
+    finally:
+        release_reader.set()
+        reader.join(1)
+    assert not reader.is_alive()
 
 
 def test_test_client_cleanup_stops_only_its_owned_agent_session(client, git_repo):

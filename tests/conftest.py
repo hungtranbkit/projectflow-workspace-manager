@@ -1,4 +1,6 @@
 from __future__ import annotations
+import os
+import shutil
 import subprocess
 from pathlib import Path
 import pytest
@@ -7,6 +9,34 @@ from app.config import Settings
 from app.main import create_app
 from app.services.cleanup_worker import CleanupWorker
 from tests.pfs_test_helpers import cleanup_test_cleanup_worker, cleanup_test_client
+
+
+def native_acceptance_block_reason(opt_in: str | None, cli_path: str | None) -> str | None:
+    """Return why real-provider acceptance is not authorized/available.
+
+    This is a preflight predicate only. It never executes or substitutes a
+    provider; the collection hook below supplies the real PATH lookup.
+    """
+    if opt_in != "1":
+        return "set PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE=1 to authorize provider use"
+    if not cli_path:
+        return "the genuine claude CLI was not found on PATH"
+    return None
+
+
+def pytest_collection_modifyitems(config, items):
+    """Block direct native test runs before fixtures can invoke a provider."""
+    if config.option.collectonly:
+        return  # collection is the explicit, safe way to inventory the lane
+    if not any(item.get_closest_marker("native_acceptance") for item in items):
+        return
+
+    reason = native_acceptance_block_reason(
+        os.environ.get("PROJECTFLOW_ALLOW_NATIVE_ACCEPTANCE"),
+        shutil.which("claude"),
+    )
+    if reason:
+        raise pytest.UsageError(f"BLOCKED native acceptance: {reason}; no test fixture was run")
 
 _TEST_CLEANUP_WORKERS = []
 _cleanup_worker_start = CleanupWorker.start
