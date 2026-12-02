@@ -77,3 +77,22 @@ Rollback: do not install the generated package; disable/uninstall any installed
 copy through supported client controls, or revert the PR through normal review.
 No service configuration, database migration or production change is required
 for this foundation. Fleet/Terminal MCP harness integration, dedicated dashboard status, live RAG writes and real CLI canary remain separate acceptance work.
+
+## Skills Center (follow-up)
+
+The running ProjectFlow service exposes a read-only `/skills` page through
+the existing navigation. This is not a new page on the public static GitHub
+Pages dashboard. It reads the checked-in catalog and shows pilot configuration.
+For new successful Builder deliveries it records server-generated structured
+guidance metadata with the exact delivered prompt digest in the existing
+audit event table. The page only displays matching receipts in repository
+visibility scope. Missing/invalid/old receipts remain unknown; never parse
+task prompt text to manufacture receipts.
+
+No native skill execution, fleet node mapping, or test completion is inferred
+from delivery. The page exposes no prompt body, raw logs or filesystem path.
+No database migration, new mutation endpoint, auto-install or privilege
+change. The pilot flag remains off by default; control stays in the approved
+service configuration. Run `python -m pytest tests/test_agent_skill_center.py
+tests/test_prompt_delivery.py tests/test_agent_skill_routing.py` before
+deployment and verify mobile/desktop via the authenticated service.

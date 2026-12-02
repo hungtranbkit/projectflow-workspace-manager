@@ -90,7 +90,7 @@ def _load_workflow(root: Path, skill: str, provider: str) -> tuple[str, str]:
     return parts[2].strip(), digest
 
 
-def builder_skill_lines(title: str, provider: str | None, *, root: Path = ROOT) -> list[str]:
+def builder_skill_lines(title: str, provider: str | None, *, root: Path = ROOT, receipt: dict | None = None) -> list[str]:
     # An exact opt-in; no truthiness of arbitrary environment strings.
     if os.getenv(FLAG, "") != "1":
         return []
@@ -105,6 +105,8 @@ def builder_skill_lines(title: str, provider: str | None, *, root: Path = ROOT) 
         # source. Log a bounded fixed message; no task text or file contents.
         LOG.warning("Builder workflow skipped: invalid trusted catalog or skill (%s)", skill)
         return []
+    if receipt is not None:
+        receipt.update(skill_id=skill, skill_version=VERSION, source_sha256=digest, match_reason=reason)
     return [
         "## PROJECTFLOW WORKFLOW GUIDANCE (selected, not execution evidence)",
         f"Skill: {skill} v{VERSION}",

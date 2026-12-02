@@ -184,3 +184,25 @@ def test_opt_in_skill_guidance_is_in_actual_delivery_snapshot(client, git_repo, 
     assert "Skill: esp32-acceptance v1.0.0" in prompt
     assert prompt.index("## PROJECTFLOW WORKFLOW GUIDANCE") < prompt.index("## RULES")
     assert session["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+    # Receipt is written immediately after confirmed delivery. This is a
+    # fake CLI integration test, not native model execution evidence.
+    deadline = time.time() + 3
+    receipt = None
+    while time.time() < deadline:
+        receipt = client.app.state.db.one(
+            "SELECT details FROM workspace_events WHERE entity_type='agent_session' AND entity_id=? AND action='BUILDER_SKILL_GUIDANCE_DELIVERED'",
+            (session["id"],),
+        )
+        if receipt:
+            break
+        time.sleep(0.03)
+    assert receipt
+    import json
+    detail = json.loads(receipt["details"])
+    assert detail["skill_id"] == "esp32-acceptance"
+    assert detail["prompt_sha256"] == session["prompt_sha256"]
+    page = client.get("/skills")
+    assert page.status_code == 200
+    assert "Đã giao hướng dẫn" in page.text
+    assert f'/workspaces/{w["id"]}/sessions/{session["id"]}' in page.text
+    assert intent not in page.text
