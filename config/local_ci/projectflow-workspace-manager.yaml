@@ -1,0 +1,52 @@
+# Local CI pilot manifest: ProjectFlow itself. See docs/LOCAL_CI_PILOT.md.
+# This runner never posts the required `local-ci/verify` status; that context
+# stays owned by the existing Dell local-ci service.
+schema_version: 1
+project: projectflow-workspace-manager
+repository:
+  url: https://github.com/hungtranbkit/projectflow-workspace-manager
+  remote: origin
+  default_branch: main
+python:
+  pyproject_extras: [test]
+toolchain:
+  python3: python3 --version
+  pytest: python3 -m pytest --version
+limits:
+  memory_mb: 4096
+  nice: 10
+gates:
+  # Exactly the scripts/ci-test.sh tiers that scripts/ci-test.sh documents as
+  # the required local-ci/verify contract.
+  - id: ci-test-fast
+    kind: command
+    command: ./scripts/ci-test.sh fast --junitxml="$TMPDIR/junit-fast.xml"
+    artifacts: ["junit-*.xml"]
+    required: true
+    timeout_seconds: 600
+  - id: ci-test-remaining
+    kind: command
+    command: ./scripts/ci-test.sh remaining --junitxml="$TMPDIR/junit-remaining.xml"
+    artifacts: ["junit-*.xml"]
+    required: true
+    timeout_seconds: 900
+  # ProjectFlow's own dispatch contract: PROJECT.yaml ci.required, through
+  # project_contract.load_contract (the same stages TestRunner runs).
+  - id: project-contract
+    kind: project_contract
+    required: false
+    # tests/test_repository_runtime_sandbox.py evaluates `docker info` at
+    # import time and errors at collection when no docker binary exists.
+    requires: [docker]
+    not_run_note: "full suite collection needs a docker binary on this host"
+    timeout_seconds: 1800
+  # The hosted GitHub Actions `verify` job runs `pip install -e .` into its
+  # runner; that is not replayed into the shared cached venv.
+  - id: github-actions-verify
+    kind: github_job
+    workflow: .github/workflows/ci.yml
+    job: verify
+    required: false
+    requires: ["env:LOCAL_CI_ALLOW_EDITABLE_INSTALL"]
+    not_run_note: "hosted job does an editable pip install; not replayed locally"
+    timeout_seconds: 1800
