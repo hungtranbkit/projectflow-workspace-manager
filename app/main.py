@@ -31,6 +31,7 @@ from app.services.sandbox_manager import SandboxError, SandboxManager, SourceSpe
 from app.services.sandbox_runtime import SandboxRuntimeService
 from app.services.sandboxed_exec import SandboxedCommandRunner
 from app.services.agent_session_manager import AgentSessionManager, SessionError
+from app.services.agent_skill_routing import builder_skill_lines
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -1769,6 +1770,8 @@ def create_app(settings=None):
                     p=Path(repo_row["repo_path"])/"AGENTS.md"
                     if p.is_file(): rules=p.read_text(errors="replace")[:6000].strip()
                 except Exception: rules=None
+            if workspace:
+                parts += builder_skill_lines(t["title"], workspace.get("agent"))
             parts.append("## RULES")
             parts.append("Read AGENTS.md and PROJECT.yaml before modifying code.")
             if rules: parts+=["",rules]
