@@ -30,6 +30,13 @@ gates:
     artifacts: ["junit-*.xml"]
     required: true
     timeout_seconds: 900
+  # This pilot's own runner tests (not part of the Dell local-ci/verify tiers).
+  - id: local-ci-runner-tests
+    kind: command
+    command: python3 -m pytest -q -p no:cacheprovider tests/test_local_ci.py --junitxml="$TMPDIR/junit-local-ci.xml"
+    artifacts: ["junit-*.xml"]
+    required: false
+    timeout_seconds: 300
   # ProjectFlow's own dispatch contract: PROJECT.yaml ci.required, through
   # project_contract.load_contract (the same stages TestRunner runs).
   - id: project-contract
