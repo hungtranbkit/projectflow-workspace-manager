@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import workspace_contract
 
 
 def register(client, repo, name):
@@ -15,9 +16,19 @@ def register(client, repo, name):
     assert r.status_code in (200, 303), r.text
 
 
-def create_task(client, title, rid, agent="claude", prompt=""):
+def create_task(client, title, rid, agent="claude", prompt="", contract=True):
+    """New Tasks are V2: TaskDispatchGate refuses dispatch without an
+    approved FeatureSpec link and a complete seven-section contract, so
+    the delivery tests use the same contract fixture as the other
+    dispatch tests and put their specific intent inside OBJECTIVE."""
     data = {"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": "LOW"}
-    if prompt:
+    if contract:
+        fields = workspace_contract(title)
+        if prompt:
+            fields["implementation_prompt"] = fields["implementation_prompt"].replace(
+                "\n\n## BASELINE", f"\n{prompt}\n\n## BASELINE", 1)
+        data.update(fields)
+    elif prompt:
         data["implementation_prompt"] = prompt
     r = client.post("/api/tasks/create", data=data, follow_redirects=False)
     assert r.status_code == 303, r.text
@@ -71,15 +82,28 @@ def test_title_fallback_prompt_is_delivered_when_no_implementation_prompt(client
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     setup_fast_ready_launcher(client)
-    tid = create_task(client, "Create demo marker file", rid, agent="claude")
-    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    # A new (V2) Task with no contract is refused by TaskDispatchGate:
+    # no Task, no session, nothing launched.
+    tasks_before = client.app.state.db.one("SELECT COUNT(*) n FROM tasks")["n"]
+    r = client.post("/api/tasks/create", data={"title": "Create demo marker file", "repository_id": rid, "agent": "claude",
+                                               "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "SPEC_REQUIRED"
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM tasks")["n"] == tasks_before
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions")["n"] == 0
 
+    # Title fallback remains for historical V1 Tasks with an empty prompt,
+    # which the gate still dispatches under their original semantics.
+    tid = create_task(client, "Create demo marker file", rid, agent="claude")
+    client.app.state.db.execute("UPDATE tasks SET task_contract_version='V1', implementation_prompt='' WHERE id=?", (tid,))
+    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"})
     session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     session = wait_prompt_status(client, session["id"], ("DELIVERED", "FAILED"))
     assert session["prompt_status"] == "DELIVERED"
     prompt_row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     assert "Create demo marker file" in prompt_row["content"]
+    assert "## OBJECTIVE" not in prompt_row["content"]  # title fallback, not the cleared contract
 
 
 def test_delivery_failure_then_manual_retry_succeeds(client, git_repo):
