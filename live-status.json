@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-12-02T16:38:28+00:00",
+  "observed_at": "2026-12-02T16:43:30+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
@@ -50,7 +50,7 @@
         "label": "macbook",
         "status": "online",
         "open_sessions": 20,
-        "recent_activity_signals": 2
+        "recent_activity_signals": 1
       },
       {
         "label": "nec1",
@@ -68,7 +68,7 @@
   },
   "sessions": {
     "open": 66,
-    "recent_activity_signals": 2,
+    "recent_activity_signals": 1,
     "running_verified": null
   },
   "acceptance": {
