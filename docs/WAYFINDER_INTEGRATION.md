@@ -1,6 +1,6 @@
 # Wayfinder integration (read-only dry-run)
 
-Status: implemented behind a default-OFF flag. Not merged, not deployed.
+Status: merged behind a default-OFF flag (#122 `b26fff7`; `TaskDispatchGate` from #110 `f1fb773`). Not deployed yet: see issue #128 for the deployment request and exact commands.
 
 ## What it is
 
@@ -27,7 +27,7 @@ Status: implemented behind a default-OFF flag. Not merged, not deployed.
 1. **No tracker writes, no apply mode.** `writes` is always `[]`. #97 says it is "not 27 new dispatches, a second task store", so no map issue, child issues or labels are planned.
 2. **Edges need provenance.** An edge comes either from a `R<n>-<nn>`/`Bnn` reference in the ticket's own lane clause (`lane_alias`/`lane_reference`), or from a reviewed overlay entry whose quote must still occur in the current body. A missing quote rejects the edge (`STALE_EVIDENCE`). References in acceptance evidence, which is text after the bold marker, are not dependencies.
 3. **Integrity fails closed.** It checks the expected IDs (B01-B27), duplicates and cycles. On any failure `integrity.ok=false` and the CLI exits 2.
-4. **Dispatch readiness only from the existing gate.** The dashboard passes `decision.dispatch_gate` to `evaluate_dispatch`. That attribute exists only on builds that include `TaskDispatchGate` (#92/#110, not yet on main). Builds without that gate report `UNAVAILABLE` and nothing is ready. A decision ticket has no FeatureSpec or V2 contract, so the real gate refuses it (`SPEC_REQUIRED`). That refusal is the intended result. Nothing is dispatched.
+4. **Dispatch readiness only from the existing gate.** The dashboard passes `decision.dispatch_gate` (`TaskDispatchGate`, on main since #110) to `evaluate_dispatch`. A build without a gate reports `UNAVAILABLE` and nothing is ready. A decision ticket has no FeatureSpec or V2 contract, so the real gate refuses it (`SPEC_REQUIRED`). That refusal is the intended result. Nothing is dispatched.
 5. Issue text is treated as untrusted data. Bodies are bounded at 256 KiB and lines at 8 KiB. Parsing uses only an anchored fixed-width regex plus `str.find`, so it runs in linear time. Output is autoescaped, and only `https://github.com/` URLs are rendered as links.
 6. **Integrity failure withholds the frontier.** A duplicate ID (the first occurrence wins), a missing or unexpected ID, or any cycle member gives `frontier=[]` and `frontier_withheld=true`, and the dispatch gate is never asked.
 7. **Single-user mode only.** The snapshot is service-wide and bound to no ProjectFlow repository, so it has no tenant scope. With `WORKSPACE_MANAGER_AUTH_MODE=required`, both routes return 404 to every user, owner included. A cross-org test in `tests/test_b1_read_isolation.py` covers this.
@@ -58,6 +58,8 @@ Source: `gh issue view 97` at `updatedAt 2026-12-02T09:12:44Z`, body SHA-256 `2c
 - Frontier (8): B06, B09, B10, B14, B18, B21, B22, B25.
 - Blocked (4): B11 ← B09, B10; B24 ← B22 (B23 already decided); B26 ← B25 (R1-04, lane alias); B27 ← B25, B26.
 - One unresolved reference: B26 cites R1-06, which is not a ticket in #97. It is listed under "Not yet specified".
-- Dispatch: `UNAVAILABLE` on the #114/#115 base, so nothing is ready. With `TaskDispatchGate` present, every frontier ticket is refused.
+- Dispatch: every frontier ticket is refused by `TaskDispatchGate` with `SPEC_REQUIRED`, so nothing is ready or dispatched.
+
+Re-verified on main `f1fb773` (2026-12-03, staging with a throwaway DB): the same 27/8/4 graph from a fresh `gh issue view 97` (unchanged body hash); `TaskDispatchGate` returned `SPEC_REQUIRED` for all 8; `writes: []`; 0 tasks and 0 sessions created. With the flag unset, both routes return 404. Desktop and mobile layouts have no horizontal overflow.
 
 These are planning facts about the tracker, not acceptance of any blocker.

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import pytest
 
 from app.services.operations import OperationInProgress, OperationService
+from tests.workspace_contract import configure_backlog_task, workspace_contract
 
 
 def run(path, *args):
@@ -91,7 +92,7 @@ def ready_normal_risk_task_with_integration(client, git_repo, title):
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"})
@@ -308,6 +309,7 @@ def test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning(cli
     rid = client.get("/api/repositories").json()[0]["id"]
     r = client.post("/api/tasks", data={"title": "Async provision"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Async provision")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[0]
@@ -336,6 +338,7 @@ def test_sandbox_start_duplicate_click_does_not_provision_twice(client, sandboxa
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": "Dup provision"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Dup provision")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[0]
@@ -365,6 +368,7 @@ def test_cleanup_sets_the_real_cleaning_status(client, sandboxable_repo_factory,
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": "Cleaning status"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Cleaning status")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[0]

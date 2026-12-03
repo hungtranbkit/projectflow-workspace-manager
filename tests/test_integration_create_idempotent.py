@@ -12,6 +12,8 @@ no real Integration data even though one existed underneath."""
 from __future__ import annotations
 import subprocess
 
+from tests.workspace_contract import configure_backlog_task
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -29,7 +31,9 @@ def decision(client, tid):
 def new_task(client, title, risk="NORMAL"):
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    configure_backlog_task(client, tid, title)
+    return tid
 
 
 def add_workspace(client, tid, rid, agent="codex", role="Backend"):

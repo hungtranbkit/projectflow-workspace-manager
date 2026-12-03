@@ -16,6 +16,7 @@ import time
 import pytest
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import workspace_contract
 
 
 def register(client, repo, name):
@@ -24,7 +25,7 @@ def register(client, repo, name):
 
 
 def create_task(client, title, rid, agent="codex", risk="LOW"):
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return int(r.headers["location"].split("/")[-1])
 
@@ -68,10 +69,14 @@ def test_running_session_hides_start_codex_and_shows_open_live_agent(client, git
 def test_backend_rejects_second_concurrent_desktop_launch(client, git_repo):
     root, repo = git_repo
     tid, w = create_task_with_workspace(client, root, repo)
-    start_session(client, w, live=True)
+    sid = start_session(client, w, live=True)
     r = client.post(f"/api/workspaces/{w['id']}/launch-agent")
-    assert r.status_code == 409
-    assert r.json()["code"] == "ACTIVE_SESSION_EXISTS"
+    # PR #110: launch-agent is the tracked, desktop-compatible route; with a
+    # live AgentSession it returns that session instead of a 409 and never
+    # launches a second process.
+    assert r.status_code == 200, r.text
+    assert r.json()["session_id"] == sid
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions WHERE workspace_id=?", (w["id"],))["n"] == 1
 
 
 def test_open_worktree_terminal_is_separately_labeled_from_live_agent(client, git_repo):

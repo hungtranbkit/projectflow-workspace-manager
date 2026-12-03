@@ -50,9 +50,17 @@ def test_stale_running_session_flagged_possibly_stuck(client, git_repo):
     assert r.status_code == 200
     assert "may be stuck" in r.text
 
+    # PR #110: a live row that has been quiet past the liveness window is
+    # UNKNOWN to orchestration (AgentSessionManager.is_process_live), so the
+    # Task page surfaces it as the CHECK_SESSION_LIVENESS next action rather
+    # than the running-agent panel's "may be stuck" badge.
+    d = client.get(f"/api/tasks/{tid}/decision").json()
+    assert d["next_action"]["action"] == "CHECK_SESSION_LIVENESS"
+    assert d["next_action"]["target"] == f"/workspaces/{w['id']}/sessions/{sid}"
     r = client.get(f"/tasks/{tid}")
     assert r.status_code == 200
-    assert "may be stuck" in r.text
+    assert f"/workspaces/{w['id']}/sessions/{sid}" in r.text
+    assert "Không xác nhận được phiên agent" in r.text or "Verify executor session" in r.text
 
 
 def test_exited_session_never_flagged_stuck_even_if_old(client, git_repo):

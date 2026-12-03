@@ -12,6 +12,7 @@ import time
 import pytest
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import configure_backlog_task
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
@@ -62,6 +63,8 @@ def test_backlog_task_has_no_worktree_until_selected(client, git_repo):
     assert r.status_code == 303
     t = client.get("/api/tasks").json()[0]
     assert t["status"] == "BACKLOG"
+    # Complete task contract, so the refusal below can only be BACKLOG's.
+    configure_backlog_task(client, t["id"], "New feature idea")
     assert t["priority"] == "HIGH" and "kiosk" in t["tags"]
     assert client.get(f"/api/tasks/{t['id']}").json()["workspaces"] == []
 
@@ -78,6 +81,7 @@ def test_selecting_task_moves_to_active_and_allows_workspace_creation(client, gi
     register(client, repo, "demo")
     client.post("/api/tasks", data={"title": "Select me"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Select me")
 
     r = client.post(f"/api/tasks/{tid}/select", follow_redirects=False)
     assert r.status_code == 303
@@ -129,6 +133,7 @@ def _prepared_task_with_workspace(client, root, sandboxable_repo_factory, name, 
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": f"Task {name}", "risk_profile": risk_profile}, follow_redirects=False)
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == f"Task {name}"][0]
+    configure_backlog_task(client, tid, f"Task {name}")
     client.post(f"/api/tasks/{tid}/select")
     r = client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     assert r.status_code == 303
@@ -359,6 +364,7 @@ def test_full_lifecycle_backlog_to_closed(client, git_repo, sandboxable_repo_fac
 
     client.post("/api/tasks", data={"title": "Lifecycle task", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Lifecycle task")
     assert client.get(f"/api/tasks/{tid}").json()["status"] == "BACKLOG"
 
     client.post(f"/api/tasks/{tid}/select")
