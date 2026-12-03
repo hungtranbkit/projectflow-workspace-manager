@@ -70,8 +70,8 @@ ProjectFlow never installs, edits or creates a broker, a catalog or a sudoers ru
 ## Rollout
 
 1. Merge through PR + CI. With the flags unset the release does nothing new (verified by `test_disabled_by_default_hides_button_and_refuses`).
-2. Staging/canary: set `PROJECTFLOW_SHELL_SESSIONS=1` and `PROJECTFLOW_SHELL_MAX_SESSIONS=2` on one loopback-bound or `AUTH_MODE=required` instance. Run `scripts/shell_mode_canary.py <checkout> <python> <evidence.json>`: it starts its own isolated instance on 127.0.0.1:18765, never uses sudo, and only touches processes it started.
-3. Dell/M910 canary through approved access (see blockers), then enable per host.
+2. Staging/canary: set `PROJECTFLOW_SHELL_SESSIONS=1` and `PROJECTFLOW_SHELL_MAX_SESSIONS=2` on one loopback-bound or `AUTH_MODE=required` instance. Run `scripts/shell_mode_canary.py <checkout> <python> <evidence.json>`: it starts its own isolated instance on 127.0.0.1:18765 (override with `PF_SHELL_CANARY_PORT`), never uses sudo, and only touches processes it started.
+3. Dell canary done (22/22, see Evidence). M910: run the same script there as the normal user from an approved session (Terminal MCP Shell session on m910, or `ssh` from Dell), then enable per host.
 4. Privileged gate: only after the owner installs and reviews a broker plus catalog, and separately approves enabling it on a named host.
 
 ## Rollback
@@ -83,4 +83,6 @@ ProjectFlow never installs, edits or creates a broker, a catalog or a sudoers ru
 
 - `tests/test_shell_sessions.py` (22) and `tests/test_shell_privileged_auth.py` (21): real bash/PTY, signals and processes. Only "running as root", "low memory" and the sudo runner/ownership check are injected; the real ownership check and catalog parser are tested against real files.
 - NEC1 (`rag-PC-VKL24XZG3`, uid 1000) loopback E2E canary at `69fb10b`: 22/22 checks passed. Covered: I/O, exit statuses 0/3/1/130, mobile input frame, cancel, disconnect/reattach, token and Origin refusals, cap-2 → 429, other-node refusal, stop final outcome, background-job cleanup, no shell left behind on server shutdown, restart → `LOST`, attach token absent from the access log. The full audit trail is in the PR.
+- Dell (`dell-Latitude-5511`, uid 1000, non-root, no sudo used) loopback E2E canary at `e8ad51a` (branch merged with main `541370f`): 22/22 checks passed on 127.0.0.1:18795 with its own DB/state under the user's home. Exit statuses 0/3/1/130 confirmed over the WebSocket; audit rows recorded.
+- After merging main, `/api/tasks/create` requires a V2 task contract (TaskDispatchGate, #110). The shell tests and the canary now use `tests/workspace_contract.py`, the same fixture as other dispatch tests; the gate itself is unchanged.
 - Found and fixed through the canary or self-review on this branch: stop now reports the final outcome (a client could briefly read `RUNNING` after the processes were gone); the attach token moved out of the URL/access log; the WebSocket Origin check now applies in hosted mode too.
