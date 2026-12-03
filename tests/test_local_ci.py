@@ -534,7 +534,11 @@ def test_venv_digest_detects_tampering(tmp_path):
     (venv / "lib" / "__pycache__").mkdir()
     (venv / "lib" / "__pycache__" / "mod.pyc").write_bytes(b"cache")
     before = local_ci.venv_digest(venv)
-    (venv / "lib" / "__pycache__" / "mod.pyc").write_bytes(b"other")  # caches are ignored
+    # A poisoned .pyc is loaded by Python even when the .py is untouched, so
+    # bytecode counts (gates run with PYTHONDONTWRITEBYTECODE=1).
+    (venv / "lib" / "__pycache__" / "mod.pyc").write_bytes(b"other")
+    assert local_ci.venv_digest(venv) != before
+    (venv / "lib" / "__pycache__" / "mod.pyc").write_bytes(b"cache")
     assert local_ci.venv_digest(venv) == before
     (venv / "lib" / "sitecustomize.py").write_text("import os\n")
     assert local_ci.venv_digest(venv) != before
@@ -548,4 +552,52 @@ def test_pem_private_key_bodies_are_redacted_across_lines():
     r2 = local_ci.Redactor({})
     r2("-----BEGIN RSA PRIVATE KEY-----")
     assert r2("MIIEowIBAAKCAQEA") == "[REDACTED PRIVATE KEY LINE]"  # state carries across per-line calls
+    r3 = local_ci.Redactor({})
+    r3("-----BEGIN PRIVATE KEY-----")  # never terminated
+    assert [r3(f"l{i}") for i in range(200)][-1] == "l199"  # bounded, not the rest of the run
     assert "OPENAI_KEY" and local_ci.Redactor({"OPENAI_KEY": "v" * 12})("x" + "v" * 12) == "x[REDACTED]"
+
+
+def test_unterminated_pem_in_one_step_does_not_hide_the_next(repos, tmp_path):
+    _, local = repos
+    m = manifest(gates=[
+        {"id": "a", "kind": "command", "required": True, "command": "echo '-----BEGIN PRIVATE KEY-----'"},
+        {"id": "b", "kind": "command", "required": True, "command": "echo visible-evidence"}])
+    code, run_dir, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    assert "visible-evidence" in (run_dir / s["gates"][1]["log"]).read_text()
+
+
+def test_post_gate_check_runs_no_git_even_for_submodule_filters(repos, tmp_path):
+    _, local = repos
+    leak = tmp_path / "sub-filter-ran"
+    # The gate's own git commands come first; the filter is planted last, so
+    # only a later git run on this checkout (the runner's) could trigger it.
+    cmd = ("git init -q sub && cd sub && echo 1 > f && git add -A && "
+           "git -c user.name=t -c user.email=t@t commit -qm s && cd .. && git add sub && cd sub && "
+           f"git config filter.y.clean 'touch {host_path(leak)}' && echo 'f filter=y' > .git/info/attributes && "
+           "echo 2 > f")
+    m = manifest(gates=[{"id": "sub", "kind": "command", "required": True, "command": cmd}])
+    code, _, s = run(local, tmp_path, m, head="origin/main", subject="head")
+    assert code == 0 and not leak.exists()
+
+
+def test_tracked_changes_is_byte_exact_and_git_free(repos, tmp_path):
+    _, local = repos
+    head = sh(local, "git", "rev-parse", "HEAD")
+    entries = local_ci.tree_entries(local, head)
+    assert local_ci.tracked_changes(local, entries) == []
+    (local / "README").write_text("y\n")  # same size, different bytes
+    assert local_ci.tracked_changes(local, entries) == ["README"]
+    (local / "README").unlink()
+    (local / "README").symlink_to("/etc/hostname")
+    assert local_ci.tracked_changes(local, entries) == ["README"]
+
+
+def test_pr_refs_cannot_be_trusted_refs(tmp_path):
+    f = tmp_path / "m.yaml"
+    f.write_text(yaml.safe_dump({"schema_version": 1, "project": "p",
+                                 "repository": {"default_branch": "main", "url": "https://github.com/o/r"},
+                                 "trust": {"trusted_refs": ["refs/remotes/origin/pr/7"]},
+                                 "gates": [{"id": "g", "kind": "command", "command": "true"}]}))
+    with pytest.raises(ManifestError, match="trusted_refs"):
+        load_manifest(f)

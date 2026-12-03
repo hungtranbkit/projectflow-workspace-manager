@@ -143,18 +143,37 @@ def git(repo: Path, *args: str, check: bool = True, env: dict | None = None, ope
     return svc.git(repo, *_GIT_SAFE_ARGS, *args, check=check, env={**base, **(env or {}), **safe_env})
 
 
-def git_minimal(repo: Path, *args: str):
-    """git with a minimal environment and no repository-defined filters:
-    for repositories whose .git may have been written by gates."""
-    cfg = git(repo, "config", "--includes", "--name-only", "--get-regexp", r"^filter\.", check=False).stdout.split()
-    neutral = []
-    for name in {n.rsplit(".", 1)[0] for n in cfg}:
-        neutral += ["-c", f"{name}.clean=", "-c", f"{name}.smudge=", "-c", f"{name}.process=",
-                    "-c", f"{name}.required=false"]
-    env = {k: os.environ[k] for k in _MIN_ENV_KEYS if k in os.environ}
-    env.update({"HOME": "/nonexistent", **_GIT_SAFE_ENV})
-    svc = GitWorkspaceService(Path(repo), timeout=600)
-    return svc._run(["git", *_GIT_SAFE_ARGS, *neutral, *args], Path(repo), check=False, env=env)
+def tree_entries(checkout: Path, sha: str) -> list[tuple[str, str, str]]:
+    """(mode, blob sha, path) of the tested tree, read before any gate runs."""
+    out = git(checkout, "ls-tree", "-r", "-z", "--full-tree", sha).stdout
+    entries = []
+    for rec in filter(None, out.split("\0")):
+        meta, path = rec.split("\t", 1)
+        mode, _type, blob = meta.split()
+        entries.append((mode, blob, path))
+    return entries
+
+
+def tracked_changes(checkout: Path, entries: list[tuple[str, str, str]]) -> list[str]:
+    """Paths whose bytes differ from the tested tree, computed in Python.
+    Deliberately runs no git on the checkout: its .git is gate-writable, so
+    any git command there could execute gate-planted filters or helpers
+    (including inside submodules) on the host."""
+    changed = []
+    for mode, blob, path in entries:
+        if mode == "160000":  # submodule gitlink: not checked out by the runner
+            continue
+        p = checkout / path
+        try:
+            if mode == "120000":
+                data = os.readlink(p).encode() if p.is_symlink() else None
+            else:
+                data = None if p.is_symlink() or not p.is_file() else p.read_bytes()
+        except OSError:
+            data = None
+        if data is None or hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() != blob:
+            changed.append(path)
+    return changed
 
 
 def load_host_config(path: Path | None = None) -> dict:
@@ -176,7 +195,7 @@ def venv_digest(venv: Path) -> str:
     h = hashlib.sha256()
     for p in sorted(venv.rglob("*")):
         rel = p.relative_to(venv)
-        if "__pycache__" in rel.parts or rel.name == ".complete" or p.is_dir() and not p.is_symlink():
+        if rel.name == ".complete" or p.is_dir() and not p.is_symlink():
             continue
         h.update(str(rel).encode() + b"\0")
         h.update(os.readlink(p).encode() if p.is_symlink() else hashlib.sha256(p.read_bytes()).digest())
@@ -202,14 +221,16 @@ class Redactor:
 
     def __call__(self, text: str) -> str:
         # Mask whole PEM private-key blocks, including when they span lines.
-        out, in_pem = [], getattr(self, "_in_pem", False)
+        out, left = [], getattr(self, "_pem_left", 0)
         for line in text.split("\n"):
-            if in_pem or _PEM_BEGIN.search(line):
-                in_pem = not _PEM_END.search(line)
+            if _PEM_BEGIN.search(line):
+                left = 120  # a key block never needs more lines than this
+            if left:
+                left = 0 if _PEM_END.search(line) else left - 1
                 out.append("[REDACTED PRIVATE KEY LINE]")
             else:
                 out.append(line)
-        self._in_pem = in_pem
+        self._pem_left = left
         text = "\n".join(out)
         for value in self.values:
             text = text.replace(value, "[REDACTED]")
@@ -248,7 +269,8 @@ def load_manifest(path: Path) -> dict:
     if not normalize_remote_url(repo.get("url") or ""):
         raise ManifestError("repository.url is required: trust is anchored to that exact upstream")
     for ref in (data.get("trust") or {}).get("trusted_refs") or []:
-        if not str(ref).startswith(f"refs/remotes/{repo.get('remote', 'origin')}/"):
+        prefix = f"refs/remotes/{repo.get('remote', 'origin')}/"
+        if not str(ref).startswith(prefix) or str(ref).startswith(prefix + "pr/"):
             raise ManifestError(f"trusted_refs must be remote-tracking refs of the verified remote: {ref}")
     gates = data["gates"]
     if not isinstance(gates, list) or not gates:
@@ -470,7 +492,8 @@ class LocalCiRunner:
     def gate_env(self, checkout: Path, tmp: Path, home: Path) -> dict[str, str]:
         env = {"PATH": self._path(), "HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
                "TMPDIR": str(tmp), "CI": "true", "LOCAL_CI": "1", "GITHUB_WORKSPACE": str(checkout),
-               "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONUNBUFFERED": "1"}
+               "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PYTHONUNBUFFERED": "1",
+               "PYTHONDONTWRITEBYTECODE": "1"}  # gates never add bytecode, so the venv digest can include it
         venv = getattr(self, "venv", None)
         if venv:
             env["VIRTUAL_ENV"] = str(venv)
@@ -545,6 +568,7 @@ class LocalCiRunner:
         return apply
 
     def _exec(self, script: str, cwd: Path, env: dict, timeout: int, logfh) -> tuple[int | None, float, bool]:
+        self.redact._pem_left = 0  # an unterminated key block in one step must not hide the next
         argv = ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script]
         if shutil.which("ionice"):
             argv = ["ionice", "-c", "3", *argv]
@@ -859,6 +883,7 @@ class LocalCiRunner:
                         self.venv = None
                         summary["setup_error"] = str(exc)
                     summary["toolchain"] = self.toolchain()
+                    baseline = tree_entries(checkout, info["tested_sha"])  # before any gate can touch .git
                     failed = bool(summary.get("setup_error"))
                     for g in self.m["gates"]:
                         if gates and g["id"] not in gates:
@@ -877,11 +902,9 @@ class LocalCiRunner:
                         results.append(r)
                         if r.required and r.status in ("FAIL", "TIMEOUT"):
                             failed = True
-                    # .git/config is gate-writable: never let it run filters or
-                    # helpers on the host, and never hand them the parent env.
-                    after = git_minimal(checkout, "-c", "core.attributesFile=/dev/null",
-                                        "status", "--porcelain", "--no-renames").stdout.strip()
+                    after = tracked_changes(checkout, baseline)
                     summary["checkout_dirty_after_gates"] = bool(after)
+                    summary["tracked_files_changed_by_gates"] = after[:50]
             summary["finished_at"] = utcnow()
             summary["gates"] = [as_dict(r) for r in results]
             overall, code = verdict(results, summary)

@@ -45,7 +45,7 @@ Before cloning or executing anything, each run classifies the code it would run:
 
 | level | rule |
 |---|---|
-| `merged` | head **and** base are reachable from a trusted ref (default `refs/remotes/<remote>/<default_branch>`; `trust.trusted_refs` may only name other `refs/remotes/<remote>/…` refs). **The remote must be the manifest's `repository.url`**: before anything else, `git ls-remote --get-url <remote>` (with your `insteadOf` rewrites applied) is compared with it. A clone whose `origin` is a fork is REFUSED, because the fork's `main` would otherwise become the trust anchor. |
+| `merged` | head **and** base are reachable from a trusted ref (default `refs/remotes/<remote>/<default_branch>`; `trust.trusted_refs` may only name other `refs/remotes/<remote>/…` refs, never `…/pr/*`). **The remote must be the manifest's `repository.url`**: before anything else, `git ls-remote --get-url <remote>` (with your `insteadOf` rewrites applied) is compared with it. A clone whose `origin` is a fork is REFUSED, because the fork's `main` would otherwise become the trust anchor. |
 | `attested` | `--attest-head <40-hex sha>` equals the exact head: the operator reviewed that diff. This mirrors GitHub's "approve and run" for outside contributors. |
 | `untrusted` | anything else, e.g. `--pr N` for an unmerged PR, an arbitrary SHA, or an untrusted `--base` |
 
@@ -67,8 +67,8 @@ Other boundaries:
 - **Dependencies (trusted code only):**
   - Requirements must be plain PEP 508 names, extras, versions and markers; URL, path and option forms are refused.
   - `pip` runs with a minimal environment (no parent tokens, separate `HOME`), `--only-binary=:all:` (no sdist build code) and a 30-minute timeout.
-  - A cached venv is content-hashed when built and re-verified before every reuse. If an earlier gate changed it, it is rebuilt, not trusted.
-- **Post-gate `git status`** runs with a minimal environment. Every `filter.*` driver defined in the gate-writable `.git/config` (includes followed) is neutralised, so a gate cannot plant a filter that runs on the host.
+  - A cached venv is content-hashed, bytecode included, when built and re-verified before every reuse; gates run with `PYTHONDONTWRITEBYTECODE=1`. If the venv changed, it is rebuilt. This catches **accidental** drift only: gates run as you, and a deliberately malicious gate could rewrite the venv and its stored digest together. Attesting code means vouching for it.
+- **The post-gate "checkout modified" check runs no git at all.** The tested tree's `(mode, blob, path)` list is read before any gate runs. Afterwards, each tracked file's git blob hash is recomputed in Python, so a gate-written `.git` (filters, submodule config, hooks) can never execute anything on the host through the runner. Only tracked files count; ignored or untracked build output does not.
 - **Symlinks:** a workflow file or `PROJECT.yaml` must resolve inside the tested tree; symlinked parent directories are refused too.
 - **What host mode cannot prevent:** merged or attested code runs **as you**. It can read anything you can, including your files and `/proc/<pid>/environ` of your processes. The measures above remove accidental exposure and runner-side escalation; they do not contain deliberately malicious trusted code. That is why trust is limited to merged or reviewed-and-attested SHAs.
 - **Robustness:**
