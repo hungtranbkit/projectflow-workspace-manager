@@ -72,3 +72,17 @@ gates:
     command: g++ -std=c++17 -Wall -Wextra -Werror -I esp "{source}" -o "$TMPDIR/qa_cat" && "$TMPDIR/qa_cat"
     requires: [g++]
     timeout_seconds: 120
+  # Opt-in, informational dev QA job for the Wokwi virtual QA rig
+  # (mesflow-esp32-kiosk wokwi/, PR "qa(wokwi): virtual QA rig"). Never required,
+  # never a release/flash gate. Gates run in a hermetic env with no secrets, so
+  # this gate is OFFLINE ONLY (STATIC/HOST/MOCK kinds; SIM rows report SKIP):
+  # real simulator runs need WOKWI_CLI_TOKEN and go through QA Center
+  # `qualification.cli esp-virtual` or the repo's manual workflow
+  # .github/workflows/wokwi-virtual-qa.yml. NOT_RUN unless the operator opts in.
+  - id: wokwi-virtual-qa-offline
+    kind: command
+    command: python3 wokwi/run-wokwi-qa.py --no-sim --out "$TMPDIR/wokwi-qa" && cat "$TMPDIR/wokwi-qa/summary.md"
+    required: false
+    requires: [g++, cc, python3, "env:LOCAL_CI_ALLOW_WOKWI_QA"]
+    not_run_note: "opt-in: set LOCAL_CI_ALLOW_WOKWI_QA=1; simulator runs are outside local CI (token never enters gates)"
+    timeout_seconds: 600

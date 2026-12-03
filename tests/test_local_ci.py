@@ -281,6 +281,9 @@ def test_shipped_manifests_never_claim_firmware_equivalence():
     for gid in ("build-release", "jc4827-display-proof", "jc4827-full-app-compile"):
         assert gates[gid]["required"] is True and "arduino-cli" in gates[gid]["requires"]
     assert gates["qr-responsiveness-evidence"].get("required") is not True
+    wokwi = gates["wokwi-virtual-qa-offline"]  # virtual QA: opt-in, informational, offline, never a gate
+    assert wokwi.get("required") is False and "env:LOCAL_CI_ALLOW_WOKWI_QA" in wokwi["requires"]
+    assert "--no-sim" in wokwi["command"] and "TOKEN" not in wokwi["command"]
     pf = load_manifest(ROOT / "config/local_ci/projectflow-workspace-manager.yaml")
     commands = [g.get("command", "") for g in pf["gates"]]
     assert any(c.startswith("./scripts/ci-test.sh fast") for c in commands)
