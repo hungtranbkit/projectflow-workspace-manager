@@ -15,9 +15,10 @@ import subprocess
 import threading
 import time
 import os
+import sys
 
-from app.launchers import AgentLauncher
 from tests.test_autonomous_execution import register, new_change, materialize_task, tid_seq
+from tests.pfs_test_helpers import install_fake_agent_launchers
 
 
 def _db(client):
@@ -64,10 +65,7 @@ def fake_launcher(client, name="claude"):
     real Claude/Codex call) -- reused here, unchanged, to prove real
     overlapping session lifetimes (E13.42) without needing real
     external-provider concurrency."""
-    client.app.state.agent_sessions.launchers = {**client.app.state.agent_sessions.launchers,
-                                                   name: AgentLauncher(name.title(), "bash", ("-c", "echo READY; cat"))}
-    client.app.state.agent_sessions.prompt_ready_timeout = 5.0
-    client.app.state.agent_sessions.prompt_quiet_window = 0.2
+    install_fake_agent_launchers(client.app.state.agent_sessions)
 
 
 def new_plan_task(client, cid, key, title, scope_hints, depends_on_keys=None, resources=None):
@@ -447,14 +445,14 @@ def test_real_two_task_wave_parallel_safe_full_closed_loop(client, git_repo):
     (wt_a / "backend.py").write_text("def backend_value():\n    return 42\n")
     subprocess.run(["git", "add", "backend.py"], cwd=wt_a, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "fix backend_value"], cwd=wt_a, check=True, capture_output=True)
-    r = subprocess.run(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_backend.py"], cwd=wt_a, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_backend.py"], cwd=wt_a, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert r.returncode == 0, r.stdout + r.stderr
 
     wt_b = client.app.state.git.validate_worktree(by_task[b]["worktree_path"])
     (wt_b / "frontend.py").write_text("def frontend_label():\n    return 'ready'\n")
     subprocess.run(["git", "add", "frontend.py"], cwd=wt_b, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "fix frontend_label"], cwd=wt_b, check=True, capture_output=True)
-    r = subprocess.run(["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_frontend.py"], cwd=wt_b, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_frontend.py"], cwd=wt_b, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert r.returncode == 0, r.stdout + r.stderr
 
     # Canonical checkout untouched throughout.
@@ -573,11 +571,10 @@ def test_execution_wave_2_uses_updated_base(client, git_repo):
 
 # ================================================================ E13.42: real external-provider proof (single session, same path)
 
-import shutil as _shutil
 import dataclasses as _dataclasses
 import pytest as _pytest
 
-_pytestmark_real = _pytest.mark.skipif(_shutil.which("claude") is None, reason="real `claude` CLI not installed on this host")
+_pytestmark_real = _pytest.mark.native_acceptance
 
 
 @_pytestmark_real

@@ -85,6 +85,10 @@ boundary rather than silently trusting it):
   `specs/` tree — one tree per operator today, same trust boundary as
   `PROJECT.yaml`; no per-org spec registry exists in this codebase,
   and building one is out of this phase's scope).
+- QM Agent link — `/qm-agent`, `/api/qm-agent/status`: a single-operator
+  Dell tool with no tenant data. Never served under `AUTH_MODE=required`
+  (hosted mode has no instance-operator role), so it is 404 there for
+  everyone; see `tests/test_qm_agent.py`.
 
 **B1.2 — SSRF allowlist for tenant-controlled health-check URLs.**
 `DeploymentService._check_health`/`http_get` and `SandboxRuntimeService.

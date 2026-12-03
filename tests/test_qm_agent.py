@@ -6,6 +6,7 @@ from app.config import Settings
 from app.main import create_app
 from app.services.qm_agent import normalize_authorized_qm_origin
 from tests.conftest import build_client
+from tests.test_b03_authz import captured_logs  # noqa: F401  (fixture)
 
 
 @pytest.mark.parametrize("value", [
@@ -130,3 +131,36 @@ def test_qm_api_rejects_unauthenticated_required_mode(git_repo, tmp_path):
     page = client.get("/qm-agent", follow_redirects=False)
     assert page.status_code == 303
     assert page.headers["location"] == "/auth/login"
+
+
+def test_hosted_mode_never_serves_qm_even_to_signed_in_users(monkeypatch, git_repo, tmp_path, captured_logs):
+    """Hosted mode has no instance-operator role, so any tenant member
+    (including a fresh self-registered org owner) must not learn this
+    machine's QM origin or trigger its loopback probe."""
+    from app import main
+    from tests.test_b03_authz import _bootstrap, auth_client
+
+    monkeypatch.setattr(main, "qm_local_health_ok", lambda: pytest.fail("must not probe in hosted mode"))
+    root, _ = git_repo
+    client = auth_client(root, tmp_path, qm_authorized_url="https://qm.mesflow.net")
+    _bootstrap(client, captured_logs)
+    assert client.get("/api/whoami").status_code == 200
+    assert 'href="/qm-agent"' not in client.get("/tasks").text
+    assert client.get("/qm-agent", follow_redirects=False).status_code == 404
+    assert client.get("/api/qm-agent/status").status_code == 404
+    assert "qm.mesflow.net" not in client.get("/tasks").text
+
+
+def test_status_probe_is_cached_so_floods_do_not_multiply_loopback_probes(monkeypatch, git_repo, tmp_path):
+    from app import main
+
+    calls = []
+    monkeypatch.setattr(main, "qm_local_health_ok", lambda: calls.append(1) or True)
+    root, _ = git_repo
+    settings = Settings(root, "127.0.0.1", 8765, tmp_path / "cache.db", 30,
+                        configured_state_dir=tmp_path / "state",
+                        qm_authorized_url="https://qm.mesflow.net")
+    client = build_client(settings)
+    for _ in range(5):
+        assert client.get("/api/qm-agent/status").json() == {"configured": True, "healthy": True}
+    assert len(calls) == 1

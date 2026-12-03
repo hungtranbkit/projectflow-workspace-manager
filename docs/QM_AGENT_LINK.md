@@ -1,6 +1,6 @@
 # ProjectFlow → QM Agent
 
-The QM Agent navigation entry is disabled unless ProjectFlow receives a valid `WORKSPACE_MANAGER_QM_AUTHORIZED_URL`. It opens QM directly in a new tab; ProjectFlow never proxies QM requests, login cookies, tokens, streaming, or WebSocket/SSE connections. Its status page checks only `127.0.0.1:28082/healthz` and exposes a boolean result.
+The QM Agent navigation entry is disabled unless ProjectFlow receives a valid `WORKSPACE_MANAGER_QM_AUTHORIZED_URL`. It opens QM directly in a new tab; ProjectFlow never proxies QM requests, login cookies, tokens, streaming, or WebSocket/SSE connections. Its status page checks only `127.0.0.1:28082/healthz` and exposes a boolean result. It is served only in self-hosted mode (`AUTH_MODE=none`); under `AUTH_MODE=required` the link, page and status API return 404 for everyone, because hosted mode has no instance-operator role. The probe result is cached for 5 seconds. In `AUTH_MODE=none` the page is only as private as ProjectFlow itself, so QM's own origin must enforce Access and QM sign-in.
 
 ## Dell state checked 2026-12-02
 

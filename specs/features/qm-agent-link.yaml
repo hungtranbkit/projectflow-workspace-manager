@@ -37,6 +37,12 @@ requirements:
     text: >
       When ProjectFlow authentication is required, anonymous users are
       redirected from the page and rejected by the status API.
+  - id: REQ-QM-005
+    text: >
+      Hosted mode (AUTH_MODE=required) has no instance-operator role, so
+      the QM link, page and status API are never served there, even to
+      signed-in users, and the loopback health probe is rate-limited by
+      a short cache.
 acceptance_criteria:
   - id: AC-QM-001
     text: >
@@ -55,6 +61,11 @@ acceptance_criteria:
       QM remains on its own HTTPS origin so its auth callbacks,
       streaming, WebSocket/SSE, cookies, Host and forwarded scheme are
       not rewritten by ProjectFlow.
+  - id: AC-QM-005
+    text: >
+      In AUTH_MODE=required a signed-in user sees no QM menu entry, the
+      page and status API return 404 without probing health, and repeated
+      status calls within the cache window probe loopback once.
 invariants:
   - id: INV-QM-001
     text: >

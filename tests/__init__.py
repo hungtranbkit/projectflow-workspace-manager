@@ -1,1 +1,1 @@
-"""Project-local test package, avoiding imports from unrelated installed `tests` packages."""
+"""ProjectFlow's test package; prevents unrelated installed ``tests`` modules shadowing it."""
