@@ -78,13 +78,13 @@ class GitWorkspaceService:
         if not roots:
             return None
         return hashlib.sha256(",".join(roots).encode("utf-8")).hexdigest()
-    def _run(self, argv: list[str], cwd: Path, check=True, timeout=None) -> CommandResult:
-        try: proc = subprocess.run(argv, cwd=cwd, text=True, capture_output=True, timeout=timeout or self.timeout, shell=False)
+    def _run(self, argv: list[str], cwd: Path, check=True, timeout=None, env=None) -> CommandResult:
+        try: proc = subprocess.run(argv, cwd=cwd, text=True, capture_output=True, timeout=timeout or self.timeout, shell=False, env=env)
         except subprocess.TimeoutExpired as exc: raise GitCommandError(f"Command timed out: {argv[0:2]}") from exc
         result = CommandResult(argv, str(cwd), proc.returncode, proc.stdout, proc.stderr); self.audit.append(result)
         if check and proc.returncode: raise GitCommandError(proc.stderr.strip() or proc.stdout.strip(), result)
         return result
-    def git(self, repo, *args, check=True): return self._run(["git", *args], Path(repo), check=check)
+    def git(self, repo, *args, check=True, env=None): return self._run(["git", *args], Path(repo), check=check, env=env)
     def branch_exists(self, repo, branch): return self.git(repo, "show-ref", "--verify", "--quiet", f"refs/heads/{self.validate_branch(branch)}", check=False).returncode == 0
     def base_exists(self, repo, branch):
         self.validate_branch(branch)
