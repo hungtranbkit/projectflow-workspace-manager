@@ -12,7 +12,7 @@ PY = sys.argv[2]
 OUT = Path(sys.argv[3])
 sys.path.insert(0, str(BRANCH))
 from tests.workspace_contract import workspace_contract  # V2 TaskDispatchGate needs spec link + contract
-PORT = 18765
+PORT = int(os.environ.get("PF_SHELL_CANARY_PORT", "18765"))  # override if 18765 is taken
 BASE = f"http://127.0.0.1:{PORT}"
 ORIGIN = {"Origin": BASE}
 work = Path(tempfile.mkdtemp(prefix="pf-shell-canary-"))
