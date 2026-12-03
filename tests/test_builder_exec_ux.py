@@ -21,6 +21,8 @@ import subprocess
 
 import pytest
 
+from app.launchers import AgentLauncher
+
 from tests.workspace_contract import workspace_contract
 
 
@@ -211,6 +213,11 @@ def test_start_all_builders_works_with_title_fallback_and_skips_running(client, 
     }, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     assert all(b["agent_status"] == "NOT_STARTED" for b in decision(client, tid)["builders"])
+    # Fake CLIs: the result must not depend on which agent CLIs the host has.
+    manager = client.app.state.agent_sessions
+    manager.launchers = {name: AgentLauncher(name.title(), "bash", ("-c", "echo READY; cat")) for name in ("claude", "codex")}
+    manager.prompt_ready_timeout = 3.0
+    manager.prompt_quiet_window = 0.1
 
     r2 = client.post(f"/api/tasks/{tid}/start-all-builders", follow_redirects=False)
     assert r2.status_code == 303

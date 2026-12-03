@@ -103,7 +103,10 @@ def test_restart_reconciliation_recovers_a_sandbox_stuck_busy_by_a_dead_process(
         assert row["status"] not in SANDBOX_BUSY_STATUSES, f"still stuck busy after restart reconciliation: {row}"
         assert row["status"] == "UNHEALTHY"
         assert row["error_code"] == "INTERRUPTED_BY_RESTART"
-        assert "restart" in (row["error_message"] or "").lower()
+        # Reworded by the cleanup fencing change (1169c41): the code names the
+        # restart; the message says the operation is no longer current.
+        assert "no longer current" in (row["error_message"] or "").lower()
+        assert "rebuild or cleanup" in (row["error_message"] or "").lower()
 
         # And a real recovery action now actually runs (not a no-op).
         r = restarted.post(f"/api/sandboxes/{sb['id']}/rebuild", follow_redirects=False)
