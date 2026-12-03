@@ -224,7 +224,10 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
         response = render(request, "shell_session.html", w=w, s=row,
                           attach_token=(live.attach_token if live and not live.closed
                                         and row["started_by"] == actor else None),
-                          transcript=None if live else strip_markers(row["transcript_tail"].encode()).decode("utf-8", "replace"))
+                          # A finished shell's transcript can hold typed or printed secrets:
+                          # only its starter (or an org OWNER) may read it.
+                          transcript=None if live or not (row["started_by"] == actor or is_org_owner(request, wid))
+                          else strip_markers(row["transcript_tail"].encode()).decode("utf-8", "replace"))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response

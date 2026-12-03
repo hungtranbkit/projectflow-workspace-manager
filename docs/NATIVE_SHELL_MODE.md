@@ -71,6 +71,7 @@ ProjectFlow never installs, edits or creates a broker, a catalog or a sudoers ru
 
 - **DNS rebinding (AUTH_MODE=none).** `Origin == Host` alone accepted a page on a rebound name (evil.example → 127.0.0.1), because the browser sends a matching Origin and Host. Every shell route and the WebSocket now also require a loopback Host header (`127.0.0.1`, `::1` or `localhost`, any port), otherwise 403 `HOST_NOT_LOOPBACK`. Reads are included, because the shell page carries the attach token.
 - **Ownership (AUTH_MODE=required).** A shell belongs to the actor that started it (`started_by`). Other ADMINs of the organization can see the row, but they get no attach token, cannot attach (4403, audited `SHELL_ATTACH_REFUSED reason=SHELL_NOT_OWNER`) and cannot cancel or stop it (403 `SHELL_NOT_OWNER`). An organization OWNER may stop a runaway shell, but cannot attach.
+- **Finished transcripts** are shown only to the starter or an organization OWNER (a closed shell's tail can hold typed or printed secrets).
 - **Stop outcome race.** The stop route now waits (bounded, 2 s) for the PTY thread's exit update, so it no longer answers `RUNNING` under load.
 
 ## Rollout

@@ -142,6 +142,11 @@ def test_shell_belongs_to_its_starter_other_admins_get_no_token_input_or_cancel(
     assert "'pf-token.' + \"" not in u["owner2"].get(f"/workspaces/{wid}/shell/{sid}").text
     r = _post(u["owner2"], f"/api/workspaces/{wid}/shell/{sid}/stop")
     assert r.status_code == 200 and r.json()["status"] == "EXITED", r.text
+    # The finished transcript is private to the starter (and org OWNERs).
+    db.execute("UPDATE shell_sessions SET transcript_tail=? WHERE id=?", ("SECRET-CANARY-TRANSCRIPT", sid))
+    assert "SECRET-CANARY-TRANSCRIPT" not in u["admin2"].get(f"/workspaces/{wid}/shell/{sid}").text
+    assert "SECRET-CANARY-TRANSCRIPT" in u["admin"].get(f"/workspaces/{wid}/shell/{sid}").text
+    assert "SECRET-CANARY-TRANSCRIPT" in u["owner2"].get(f"/workspaces/{wid}/shell/{sid}").text
 
 
 def test_live_agents_overview_does_not_list_shells_in_hosted_mode(org):
