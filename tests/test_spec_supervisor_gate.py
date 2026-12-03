@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name):
@@ -17,10 +18,19 @@ def register(client, repo, name):
     assert r.status_code in (200, 303), r.text
 
 
-def new_task(client, title, risk="LOW"):
+def new_task(client, title, risk="LOW", contract=True):
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    task_id=[t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    if contract:
+        # PR #110: a Task is dispatchable only with an approved FeatureSpec
+        # link and a complete seven-section V2 contract.
+        configure_backlog_task(client, task_id, title)
+    return task_id
+
+
+def workspace_request(client, tid, rid, agent="claude", role="Backend"):
+    return client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": agent, "role": role, "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
 
 
 def add_workspace(client, tid, rid, agent="claude", role="Backend"):
@@ -96,20 +106,33 @@ def test_save_task_spec_round_trips_and_is_readable_via_gate_endpoint(client, gi
 
 # ------------------------------------------------------------- Supervisor gate
 
-def test_legacy_task_with_no_spec_classification_starts_unaffected(client, git_repo):
-    """REQ-005: a Task nobody ever touched the Spec Layer for behaves
-    exactly as before this feature existed."""
+def test_legacy_task_with_no_spec_classification_is_readable_but_not_dispatchable(client, git_repo):
+    """REQ-005 as amended by the ORCH-STD V2 task contract (PR #110): a
+    historical V1 Task nobody ever touched the Spec Layer for stays
+    readable (the SpecGate itself still reports NOT_APPLICABLE), but it
+    is never dispatched -- title-only legacy content is refused with
+    LEGACY_UPGRADE_REQUIRED before any workspace or session exists.
+    Saving a spec link and a complete contract is the explicit upgrade,
+    after which the Task starts normally."""
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     setup_fast_ready_launcher(client)
-    tid = new_task(client, "Legacy task")
+    tid = new_task(client, "Legacy task", contract=False)
+    client.app.state.db.execute("UPDATE tasks SET task_contract_version='V1' WHERE id=?", (tid,))
     client.post(f"/api/tasks/{tid}/select")
-    w = add_workspace(client, tid, rid)
 
     gate = client.get(f"/api/tasks/{tid}/spec-gate").json()
     assert gate["outcome"] == "NOT_APPLICABLE"
 
+    refused = workspace_request(client, tid, rid)
+    assert refused.status_code == 409
+    assert refused.json()["code"] == "LEGACY_UPGRADE_REQUIRED"
+    assert client.app.state.db.one("SELECT id FROM agent_workspaces WHERE task_id=?", (tid,)) is None
+    assert client.app.state.db.one("SELECT id FROM agent_sessions WHERE task_id=?", (tid,)) is None
+
+    configure_backlog_task(client, tid, "Legacy task")
+    w = add_workspace(client, tid, rid)
     r = client.post(f"/api/workspaces/{w['id']}/sessions", follow_redirects=False)
     assert r.status_code == 303
 
@@ -153,17 +176,24 @@ def test_behavior_change_with_valid_spec_linkage_starts_and_injects_spec_context
     assert "SPEC RULES (mandatory)" in prompt_row["content"]
 
 
-def test_no_spec_linkage_means_no_spec_section_in_prompt(client, git_repo):
+def test_no_spec_linkage_is_refused_before_any_workspace_or_prompt(client, git_repo):
+    """ORCH-STD V2 (PR #110): a Task with a complete contract but no spec
+    linkage is no longer startable without a SPEC section -- it is
+    refused with SPEC_REQUIRED, so no workspace, session or prompt is
+    ever created for it."""
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     setup_fast_ready_launcher(client)
     tid = new_task(client, "Unlinked task")
+    set_spec(client, tid)  # clear the spec linkage, keep the contract
     client.post(f"/api/tasks/{tid}/select")
-    w = add_workspace(client, tid, rid)
 
-    r = client.post(f"/api/workspaces/{w['id']}/sessions", follow_redirects=False)
-    assert r.status_code == 303
-
-    prompt_row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
-    assert "## SPEC" not in prompt_row["content"]
+    r = workspace_request(client, tid, rid)
+    assert r.status_code == 409
+    assert r.json()["code"] == "SPEC_REQUIRED"
+    db = client.app.state.db
+    assert db.one("SELECT id FROM agent_workspaces WHERE task_id=?", (tid,)) is None
+    assert db.one("SELECT id FROM agent_sessions WHERE task_id=?", (tid,)) is None
+    # Only the saved task contract exists; no Builder prompt was ever rendered.
+    assert db.one("SELECT COUNT(*) c FROM prompts WHERE workspace_id IS NOT NULL")["c"] == 0

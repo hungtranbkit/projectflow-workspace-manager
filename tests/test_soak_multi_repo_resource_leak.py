@@ -18,6 +18,7 @@ import subprocess
 import pytest
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import configure_backlog_task
 
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
@@ -78,6 +79,7 @@ def test_multi_repo_task_session_sandbox_soak_leaves_no_leak(client, tmp_path, s
         r = client.post("/api/tasks", data={"title": f"Soak task {i}"}, follow_redirects=False)
         assert r.status_code == 303, r.text
         tid = int(r.headers["location"].split("/")[-1])
+        configure_backlog_task(client, tid, f"Soak task {i}")
         client.post(f"/api/tasks/{tid}/select")
         r = client.post(f"/api/tasks/{tid}/workspaces",
                          data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "backend"},

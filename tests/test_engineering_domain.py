@@ -12,6 +12,7 @@ import pytest
 
 from app.services.change_service import ChangeError
 from app.services.work_product_service import WorkProductError
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name="demo"):
@@ -370,6 +371,7 @@ def test_supervisor_still_starts_a_change_linked_task(client, git_repo):
     client.app.state.agent_sessions.prompt_quiet_window = 0.1
 
     tid = new_task(client, "Change-linked, still startable")
+    configure_backlog_task(client, tid, "Change-linked, still startable")
     client.post(f"/api/tasks/{tid}/select")
     w = add_workspace(client, tid, rid)
     cid = client.app.state.changes.create(title="Parent change")
