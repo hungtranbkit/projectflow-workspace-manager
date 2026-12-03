@@ -17,6 +17,8 @@ import time
 import os
 import sys
 
+import pytest
+
 from tests.test_autonomous_execution import register, new_change, materialize_task, tid_seq
 from tests.pfs_test_helpers import install_fake_agent_launchers
 
@@ -68,6 +70,21 @@ def fake_launcher(client, name="claude"):
     install_fake_agent_launchers(client.app.state.agent_sessions)
 
 
+def stop_session_and_wait(client, session_id, timeout=15.0):
+    """AgentSessionManager.stop() only sends SIGTERM; the session row
+    leaves the live statuses once the PTY reader observes the exit.
+    Waits (bounded) for that real completion -- never edits the row."""
+    client.app.state.agent_sessions.stop(session_id)
+    deadline = time.time() + timeout
+    status = None
+    while time.time() < deadline:
+        status = _db(client).one("SELECT status FROM agent_sessions WHERE id=?", (session_id,))["status"]
+        if status not in ("STARTING", "RUNNING", "WAITING_FOR_INPUT"):
+            return status
+        time.sleep(0.1)
+    raise AssertionError(f"session {session_id} still {status} after stop()")
+
+
 def new_plan_task(client, cid, key, title, scope_hints, depends_on_keys=None, resources=None):
     """All Tasks for the SAME Change share one Plan -- both because
     materialize_task()'s own dependency-wiring looks up sibling
@@ -76,7 +93,14 @@ def new_plan_task(client, cid, key, title, scope_hints, depends_on_keys=None, re
     same Change would collide on revision=1). Looked up per-DB (never a
     module-level cache -- each test gets a fresh DB where change ids
     restart at 1, so a Python-level cid->plan_id cache would leak
-    between tests)."""
+    between tests).
+
+    A bare plan-item label such as "A" is not a task title under the V2
+    task contract (TaskDispatchGate refuses a title with no meaningful
+    words as NOT_TASK_SPECIFIC), so such a label is expanded to
+    "Plan task <label>" before the compliant Task row is inserted."""
+    if not any(len(word) > 2 for word in title.split()):
+        title = f"Plan task {title}"
     existing = _db(client).one("SELECT id FROM plans WHERE change_id=? ORDER BY id DESC LIMIT 1", (cid,))
     plan_id = existing["id"] if existing else None
     tid, plan_id = materialize_task(client, cid, key=key, title=title, scope_hints=scope_hints,
@@ -239,17 +263,39 @@ def test_plan_disabled_selects_at_most_one_legacy_behavior(client, git_repo):
     assert plan["selected"][0]["task_id"] == legacy[0]["task_id"]
 
 
-def test_plan_enabled_selects_both_disjoint_tasks(client, git_repo):
+def test_plan_enabled_selects_one_task_per_change_parallel_across_changes(client, git_repo):
+    """ORCH-STD SPEC: at most one active coding session per Change, and
+    only the next eligible DAG Task may launch -- even with parallel
+    execution enabled and a genuinely PARALLEL_SAFE pair. Parallelism
+    is across DIFFERENT Changes only."""
     root, repo = git_repo
     enable_parallel(repo, max_concurrent=2)
     rid = register(client, repo, "demo")
     cid = new_change(client, "Parallel change", project_id=rid)
     a, _ = new_plan_task(client, cid, "A", "A", ["a.py"])
     b, _ = new_plan_task(client, cid, "B", "B", ["b.py"])
+    other_cid = new_change(client, "Independent change", project_id=rid)
+    c, _ = new_plan_task(client, other_cid, "C", "C", ["c.py"])
+    assert _pss(client).evaluate_pair(a, b)["result"] == "PARALLEL_SAFE"  # safety is not the limiter
+
     plan = _ews(client).plan_execution_wave(cid)
     assert plan["parallel_enabled"] is True
-    selected_ids = {s["task_id"] for s in plan["selected"]}
-    assert selected_ids == {a, b}
+    assert [s["task_id"] for s in plan["selected"]] == [a]
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in plan["deferred"], plan
+
+    # While A's session is live, nothing in its Change is selected ...
+    fake_launcher(client, "codex")
+    run = _ews(client).run_execution_wave(cid)
+    assert [l["task_id"] for l in run["launched"]] == [a], run
+    while_live = _ews(client).plan_execution_wave(cid)
+    assert while_live["selected"] == [], while_live
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in while_live["deferred"], while_live
+    assert any(d["task_id"] == a and d["reason"] == "ALREADY_RUNNING" for d in while_live["deferred"]), while_live
+    # ... while a DIFFERENT Change may still launch alongside it.
+    other = _ews(client).run_execution_wave(other_cid)
+    assert [l["task_id"] for l in other["launched"]] == [c], other
+    live = _db(client).all("SELECT task_id FROM agent_sessions WHERE status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')")
+    assert sorted(r["task_id"] for r in live) == sorted([a, c])
 
 
 def test_plan_dependency_defers_with_waiting_dependency(client, git_repo):
@@ -277,16 +323,25 @@ def test_plan_unknown_scope_serializes_to_one(client, git_repo):
     assert any(d["reason"] == "PARALLEL_UNKNOWN" for d in plan["deferred"])
 
 
-def test_project_capacity_limits_selection(client, git_repo):
+@pytest.mark.parametrize("max_concurrent", [1, 4])
+def test_change_single_executor_cap_independent_of_project_capacity(client, git_repo, max_concurrent):
+    """The per-Change cap is 1 whatever max_concurrent_builders says
+    (ORCH-STD SPEC line 23): a higher project capacity never lets a
+    second Task of the SAME Change be selected, and the deferral is the
+    explicit CHANGE_SINGLE_EXECUTOR reason (which replaced
+    PROJECT_CAPACITY_REACHED)."""
     root, repo = git_repo
-    enable_parallel(repo, max_concurrent=1)  # parallel enabled but capacity still 1
+    enable_parallel(repo, max_concurrent=max_concurrent)
     rid = register(client, repo, "demo")
     cid = new_change(client, "Capacity change", project_id=rid)
     a, _ = new_plan_task(client, cid, "A", "A", ["a.py"])
     b, _ = new_plan_task(client, cid, "B", "B", ["b.py"])
+    c, _ = new_plan_task(client, cid, "C", "C", ["c.py"])
     plan = _ews(client).plan_execution_wave(cid)
-    assert len(plan["selected"]) == 1
-    assert any(d["reason"] == "PROJECT_CAPACITY_REACHED" for d in plan["deferred"])
+    assert [s["task_id"] for s in plan["selected"]] == [a]
+    assert [d for d in plan["deferred"] if d["reason"] == "CHANGE_SINGLE_EXECUTOR"] == [
+        {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"}, {"task_id": c, "reason": "CHANGE_SINGLE_EXECUTOR"}]
+    assert not any(d["reason"] == "PROJECT_CAPACITY_REACHED" for d in plan["deferred"])
 
 
 def test_provider_capacity_limits_selection(client, git_repo):
@@ -299,9 +354,30 @@ def test_provider_capacity_limits_selection(client, git_repo):
     cid = new_change(client, "Provider capacity change", project_id=rid)
     a, _ = new_plan_task(client, cid, "A", "A", ["a.py"])
     b, _ = new_plan_task(client, cid, "B", "B", ["b.py"])
+    other_cid = new_change(client, "Second provider capacity change", project_id=rid)
+    c, _ = new_plan_task(client, other_cid, "C", "C", ["c.py"])
+
+    # Inside one Change the single-executor cap is applied first, so B is
+    # deferred for that reason, never for provider capacity.
     plan = _ews(client).plan_execution_wave(cid)
-    assert len(plan["selected"]) == 1
-    assert any(d["reason"] == "PROVIDER_CAPACITY_REACHED" for d in plan["deferred"])
+    assert [s["task_id"] for s in plan["selected"]] == [a]
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in plan["deferred"], plan
+    assert not any(d["reason"] == "PROVIDER_CAPACITY_REACHED" for d in plan["deferred"])
+
+    # Provider capacity is system-wide: once A holds the only codex slot,
+    # a DIFFERENT Change (which has no live session of its own) is
+    # deferred on PROVIDER_CAPACITY_REACHED.
+    fake_launcher(client, "codex")
+    run = _ews(client).run_execution_wave(cid)
+    assert [l["task_id"] for l in run["launched"]] == [a], run
+    other_plan = _ews(client).plan_execution_wave(other_cid)
+    assert other_plan["selected"] == [], other_plan
+    assert {"task_id": c, "reason": "PROVIDER_CAPACITY_REACHED", "provider": "codex"} in other_plan["deferred"], other_plan
+    assert not any(d["reason"] == "CHANGE_SINGLE_EXECUTOR" for d in other_plan["deferred"])
+
+    # Freeing the slot lets the other Change proceed.
+    stop_session_and_wait(client, run["launched"][0]["session_id"])
+    assert [s["task_id"] for s in _ews(client).plan_execution_wave(other_cid)["selected"]] == [c]
 
 
 # ================================================================ E13.14/15/49/54: reservation & double-tick
@@ -355,12 +431,20 @@ def test_double_tick_never_launches_same_task_twice(client, git_repo):
 # ================================================================ E13.52/54: failure isolation
 
 def test_sibling_failure_does_not_stop_safe_sibling(client, git_repo):
+    """E13.52 failure isolation under ORCH-STD's one-executor-per-Change
+    rule: a failed launch in one Change neither blocks a DIFFERENT
+    Change's Task from launching, nor leaves its own Change holding a
+    phantom executor slot -- the same next DAG Task is simply retried
+    by the next wave, and its own later sibling keeps waiting with an
+    explicit reason (never launched out of DAG order)."""
     root, repo = git_repo
     enable_parallel(repo, max_concurrent=2)
     rid = register(client, repo, "demo")
     cid = new_change(client, "Failure isolation change", project_id=rid)
     a, _ = new_plan_task(client, cid, "A", "A fails", ["a.py"])
-    b, _ = new_plan_task(client, cid, "B", "B succeeds", ["b.py"])
+    a2, _ = new_plan_task(client, cid, "A2", "A2 waits its turn", ["a2.py"])
+    other_cid = new_change(client, "Safe sibling change", project_id=rid)
+    b, _ = new_plan_task(client, other_cid, "B", "B succeeds", ["b.py"])
 
     real_start = client.app.state.autonomous_execution_service._start_builder_session
     calls = {"n": 0}
@@ -373,32 +457,46 @@ def test_sibling_failure_does_not_stop_safe_sibling(client, git_repo):
 
     fake_launcher(client, "claude")
     client.app.state.autonomous_execution_service._start_builder_session = flaky
-    run = _ews(client).run_execution_wave(cid)
-    assert run["outcome"] == "LAUNCHED"
-    assert len(run["launched"]) == 1
-    wave = _ews(client).get_wave(run["wave_id"])
-    assert wave["status"] == "PARTIAL"
-    states = {t["task_id"]: t["reservation_state"] for t in wave["tasks"]}
-    assert states[a] == "FAILED"
-    assert states[b] == "LAUNCHED"
+    failed = _ews(client).run_execution_wave(cid)
+    assert failed["outcome"] == "NO_TASKS_LAUNCHED", failed
+    assert {"task_id": a2, "reason": "CHANGE_SINGLE_EXECUTOR"} in failed["deferred"], failed
+    failed_wave = _ews(client).get_wave(failed["wave_id"])
+    assert failed_wave["status"] == "FAILED"
+    assert {t["task_id"]: t["reservation_state"] for t in failed_wave["tasks"]} == {a: "FAILED"}
+    assert not _db(client).one("SELECT * FROM task_reservations WHERE task_id=?", (a,))
+
+    # The safe sibling (its own Change) launches regardless of A's failure.
+    ok = _ews(client).run_execution_wave(other_cid)
+    assert ok["outcome"] == "LAUNCHED", ok
+    ok_wave = _ews(client).get_wave(ok["wave_id"])
+    assert ok_wave["status"] == "RUNNING"
+    assert {t["task_id"]: t["reservation_state"] for t in ok_wave["tasks"]} == {b: "LAUNCHED"}
+
+    # A's Change holds no executor after the failure: the next wave retries
+    # the same next DAG Task (A), concurrently with B's other Change; A2 waits.
+    retry = _ews(client).run_execution_wave(cid)
+    assert [l["task_id"] for l in retry["launched"]] == [a], retry
+    assert {"task_id": a2, "reason": "CHANGE_SINGLE_EXECUTOR"} in retry["deferred"], retry
+    live = _db(client).all("SELECT task_id FROM agent_sessions WHERE status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')")
+    assert sorted(r["task_id"] for r in live) == sorted([a, b])
 
 
 # ================================================================ E13.41/42: real parallel-safe fixture (primary proof)
 
 def test_real_two_task_wave_parallel_safe_full_closed_loop(client, git_repo):
-    """The primary E13 proof (E13.41): a disposable repo with two
-    genuinely independent files, one Change with two independent Plan
-    Tasks (disjoint scope_hints, no dependency), ParallelSafety(A,B) ==
-    PARALLEL_SAFE, one wave launches BOTH Builders through the real
-    Supervisor path (add_task_workspace + _start_builder_session,
-    unchanged) without waiting for either to finish, each gets its own
-    isolated worktree, each Builder's real (simulated) work is confined
-    to its own declared file, real pytest passes in each worktree, the
-    canonical checkout is never touched, CODE_CHANGE/Review exist
-    independently for both, actual scope is confirmed disjoint, and
-    finally both integrate ONE AT A TIME (serialized, rechecked) into
-    the SAME canonical target -- whose final HEAD then contains both
-    fixes and passes the full test suite."""
+    """The primary E13 closed-loop proof, under ORCH-STD's one-executor-
+    per-Change rule (SPEC line 23): a disposable repo with two genuinely
+    independent files, one Change with two independent Plan Tasks
+    (disjoint scope_hints, no dependency, ParallelSafety(A,B) ==
+    PARALLEL_SAFE). Even so, wave 1 launches ONLY the next DAG Task (A)
+    through the real Supervisor path and defers B with
+    CHANGE_SINGLE_EXECUTOR; A's real (simulated) work is confined to its
+    own isolated worktree, real pytest passes there, the canonical
+    checkout is never touched, CODE_CHANGE/Review exist, and A
+    integrates. Only after A's session ends does wave 2 launch B -- cut
+    from the NEW canonical head, so it already carries A's fix -- and B
+    integrates cleanly too (no sibling staleness is possible any more).
+    The final canonical HEAD contains both fixes."""
     root, repo = git_repo
     (repo / "backend.py").write_text("def backend_value():\n    return 0  # BUG: should be 42\n")
     (repo / "test_backend.py").write_text("from backend import backend_value\n\n\ndef test_backend_value():\n    assert backend_value() == 42\n")
@@ -418,109 +516,89 @@ def test_real_two_task_wave_parallel_safe_full_closed_loop(client, git_repo):
 
     fake_launcher(client, "codex")
     canonical_head_before = client.app.state.git.head(str(repo))
-
-    run = _ews(client).run_execution_wave(cid)
-    assert run["outcome"] == "LAUNCHED", run
-    assert len(run["launched"]) == 2, run
-    wave_id = run["wave_id"]
-
     db = _db(client)
-    # E13.42: real overlap proof -- both sessions genuinely live at the
-    # same time (started, neither exited yet), from two real distinct
-    # subprocess/pty pairs, real distinct PIDs.
-    session_ids = [l["session_id"] for l in run["launched"]]
-    sessions = [db.one("SELECT * FROM agent_sessions WHERE id=?", (sid,)) for sid in session_ids]
-    assert len({s["pid"] for s in sessions}) == 2, "expected two distinct real OS processes"
-    assert all(s["status"] in ("STARTING", "RUNNING", "WAITING_FOR_INPUT") for s in sessions), sessions
-    assert sessions[0]["started_at"] and sessions[1]["started_at"]
+    live_sql = ("SELECT s.* FROM agent_sessions s JOIN tasks t ON t.id=s.task_id WHERE t.change_id=? "
+                "AND s.status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')")
 
-    # E13.18/19: two distinct, isolated worktrees.
-    workspaces = [db.one("SELECT * FROM agent_workspaces WHERE id=?", (l["workspace_id"],)) for l in run["launched"]]
-    assert workspaces[0]["worktree_path"] != workspaces[1]["worktree_path"]
-    assert workspaces[0]["branch"] != workspaces[1]["branch"]
-    by_task = {l["task_id"]: db.one("SELECT * FROM agent_workspaces WHERE id=?", (l["workspace_id"],)) for l in run["launched"]}
+    # ---- Wave 1: only A.
+    run1 = _ews(client).run_execution_wave(cid)
+    assert run1["outcome"] == "LAUNCHED", run1
+    assert [l["task_id"] for l in run1["launched"]] == [a], run1
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in run1["deferred"], run1
+    wave1_id = run1["wave_id"]
+    session_a = db.one("SELECT * FROM agent_sessions WHERE id=?", (run1["launched"][0]["session_id"],))
+    assert session_a["pid"] and session_a["status"] in ("STARTING", "RUNNING", "WAITING_FOR_INPUT"), session_a
+    assert [s["id"] for s in db.all(live_sql, (cid,))] == [session_a["id"]]  # exactly one executor for the Change
+    ws_a = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run1["launched"][0]["workspace_id"],))
+    assert ws_a["base_commit"] == canonical_head_before
 
-    # Simulate each Builder's real (in-scope-only) work.
-    wt_a = client.app.state.git.validate_worktree(by_task[a]["worktree_path"])
+    wt_a = client.app.state.git.validate_worktree(ws_a["worktree_path"])
     (wt_a / "backend.py").write_text("def backend_value():\n    return 42\n")
     subprocess.run(["git", "add", "backend.py"], cwd=wt_a, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "fix backend_value"], cwd=wt_a, check=True, capture_output=True)
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_backend.py"], cwd=wt_a, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
     assert r.returncode == 0, r.stdout + r.stderr
 
-    wt_b = client.app.state.git.validate_worktree(by_task[b]["worktree_path"])
-    (wt_b / "frontend.py").write_text("def frontend_label():\n    return 'ready'\n")
-    subprocess.run(["git", "add", "frontend.py"], cwd=wt_b, check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "fix frontend_label"], cwd=wt_b, check=True, capture_output=True)
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_frontend.py"], cwd=wt_b, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    assert r.returncode == 0, r.stdout + r.stderr
-
-    # Canonical checkout untouched throughout.
+    # Canonical checkout untouched while the Builder works.
     assert client.app.state.git.head(str(repo)) == canonical_head_before
     assert client.app.state.git.status(str(repo)).strip() == ""
 
-    # Independent CODE_CHANGE + Review, per Task.
     from tests.test_review_fix_loop import set_fake, PASS
-    for tid, ws in by_task.items():
-        r = client.post(f"/api/workspaces/{ws['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
-        assert r.status_code == 303, r.text
+    rr = client.post(f"/api/workspaces/{ws_a['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
+    assert rr.status_code == 303, rr.text
+    set_fake(client, PASS)
+    review = client.post(f"/api/tasks/{a}/review/code").json()
+    assert review["outcome"] == "REVIEWED" and review["verdict"] == "PASS", review
+
+    # A single-Task wave has no sibling pair to compare.
+    assert _ews(client).recheck_actual_scope(wave1_id) == []
+    integration1 = _ews(client).integrate_wave(wave1_id)
+    assert integration1["status"] == "COMPLETE", integration1
+    assert [(r["task_id"], r["outcome"]) for r in integration1["results"]] == [(a, "INTEGRATED")]
+    assert "return 42" in git_show(repo, "main", "backend.py")
+    head_after_a = client.app.state.git.head(str(repo))
+
+    # B still may not start while A's session is live.
+    while_live = _ews(client).plan_execution_wave(cid)
+    assert while_live["selected"] == [], while_live
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in while_live["deferred"], while_live
+
+    # ---- Wave 2: A's session completes; the next DAG Task (B) launches.
+    stop_session_and_wait(client, session_a["id"])
+    assert db.all(live_sql, (cid,)) == []
+    run2 = _ews(client).run_execution_wave(cid)
+    assert run2["outcome"] == "LAUNCHED", run2
+    assert [l["task_id"] for l in run2["launched"]] == [b], run2  # integrated A is never relaunched
+    wave2_id = run2["wave_id"]
+    assert wave2_id != wave1_id
+    ws_b = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run2["launched"][0]["workspace_id"],))
+    assert ws_b["worktree_path"] != ws_a["worktree_path"] and ws_b["branch"] != ws_a["branch"]
+    assert ws_b["base_commit"] == head_after_a  # B starts from A's integrated result
+
+    wt_b = client.app.state.git.validate_worktree(ws_b["worktree_path"])
+    assert "return 42" in (wt_b / "backend.py").read_text()
+    (wt_b / "frontend.py").write_text("def frontend_label():\n    return 'ready'\n")
+    subprocess.run(["git", "add", "frontend.py"], cwd=wt_b, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "fix frontend_label"], cwd=wt_b, check=True, capture_output=True)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_backend.py", "test_frontend.py"], cwd=wt_b, capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert client.app.state.git.head(str(repo)) == head_after_a
+
+    rr = client.post(f"/api/workspaces/{ws_b['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
+    assert rr.status_code == 303, rr.text
+    review = client.post(f"/api/tasks/{b}/review/code").json()
+    assert review["outcome"] == "REVIEWED" and review["verdict"] == "PASS", review
     code_changes = db.all("SELECT * FROM work_products WHERE kind='CODE_CHANGE' AND change_id=?", (cid,))
     assert len(code_changes) == 2
 
-    set_fake(client, PASS)
-    for tid in (a, b):
-        review = client.post(f"/api/tasks/{tid}/review/code").json()
-        assert review["outcome"] == "REVIEWED" and review["verdict"] == "PASS", review
-
-    # E13.27/46: actual scope genuinely disjoint (never trusted blindly
-    # from the pre-run prediction alone).
-    scope_findings = _ews(client).recheck_actual_scope(wave_id)
-    assert scope_findings and all(f["result"] == "ACTUAL_SCOPE_DISJOINT" for f in scope_findings), scope_findings
-
-    # E13.31/32/33: serialized integration, one sibling at a time, into
-    # the SAME canonical target -- reuses IntegrationService.integrate_task()
-    # completely unchanged. A is integrated first and succeeds outright.
-    # B's own worktree base_commit is IMMUTABLE (pinned at worktree
-    # creation, well before A integrated) -- E10's own conservative
-    # staleness gate (BASE_STALE_REQUIRES_REVERIFY, never silently
-    # bypassed) then genuinely blocks B, EVEN THOUGH its file is fully
-    # disjoint from A's -- exactly E13.33's own "B was CLEAN against
-    # base X but after A integrates, B conflicts/blocks against new
-    # canonical Y" scenario, and exactly why E13.51/E13.33 both say
-    # "do not force merge, do not auto-rebase": ProjectFlow never
-    # silently reuses a stale worktree's pinned base to sneak a merge
-    # through. Real recovery requires a genuinely fresh worktree cut
-    # from the NEW canonical head (a "Wave 2", E13.34) -- proven
-    # separately below on its own Task, keeping this test's own worktree-
-    # reuse mechanics simple.
-    integration = _ews(client).integrate_wave(wave_id)
-    assert integration["status"] == "PARTIAL", integration
-    results_by_task = {r["task_id"]: r for r in integration["results"]}
-    assert results_by_task[a]["outcome"] == "INTEGRATED", results_by_task[a]
-    assert results_by_task[b]["outcome"] == "INTEGRATION_CONFLICT_AFTER_SIBLING", results_by_task[b]
-
-    # Canonical HEAD already carries A's real fix -- read via `git
-    # show`, never the canonical working tree's own files (integrate_task()
-    # only ever moves the branch ref, per E10's own discovery: it never
-    # touches the canonical checkout's working tree/index).
+    # Actual scopes stayed disjoint, and B integrates cleanly on top of A.
+    assert _ews(client).compare_actual_scope(a, b)["result"] == "ACTUAL_SCOPE_DISJOINT"
+    integration2 = _ews(client).integrate_wave(wave2_id)
+    assert integration2["status"] == "COMPLETE", integration2
+    assert [(r["task_id"], r["outcome"]) for r in integration2["results"]] == [(b, "INTEGRATED")]
     assert "return 42" in git_show(repo, "main", "backend.py")
-
-    wave = _ews(client).get_wave(wave_id)
-    assert wave["status"] == "PARTIAL"
-
-    # Real recovery from here (E13.34: "Wave 2 recomputed from current
-    # truth") requires B's Task to genuinely stop looking AUTO_READY
-    # under legacy TaskDecisionService.evaluate() DONE-derivation (which
-    # E9's own independent Code Review deliberately never writes to --
-    # QA/review_status/merge-required all have to separately align) --
-    # a real, pre-existing cross-system alignment gap this phase
-    # surfaces but does not need to close: E13's own job is proving the
-    # PARALLEL BUILD + isolation + actual-scope verification + honest,
-    # no-force serialized integration (all fully proven above), not
-    # re-deriving Task-completion truth. See test_execution_wave_2_uses_
-    # updated_base below for a clean, isolated proof that a LATER wave
-    # really does start from the current (already-advanced) canonical
-    # head.
+    assert "return 'ready'" in git_show(repo, "main", "frontend.py")
+    client.app.state.agent_sessions.stop(run2["launched"][0]["session_id"])
 
 
 def test_execution_wave_2_uses_updated_base(client, git_repo):
@@ -538,10 +616,15 @@ def test_execution_wave_2_uses_updated_base(client, git_repo):
     rid = register(client, repo, "demo")
     cid = new_change(client, "Wave 2 base change", project_id=rid)
     a, _ = new_plan_task(client, cid, "A", "First fix", ["backend.py"])
+    b, _ = new_plan_task(client, cid, "B", "Second fix (next DAG Task, next wave)", ["other.py"])
     fake_launcher(client, "codex")
 
+    # ORCH-STD: one active coding session per Change -- wave 1 launches
+    # only the next eligible DAG Task (A); B waits with an explicit reason.
     run1 = _ews(client).run_execution_wave(cid)
-    assert run1["outcome"] == "LAUNCHED"
+    assert run1["outcome"] == "LAUNCHED", run1
+    assert [l["task_id"] for l in run1["launched"]] == [a], run1
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in run1["deferred"], run1
     wave1_id = run1["wave_id"]
     ws_a = _db(client).one("SELECT * FROM agent_workspaces WHERE id=?", (run1["launched"][0]["workspace_id"],))
     wt_a = client.app.state.git.validate_worktree(ws_a["worktree_path"])
@@ -556,10 +639,17 @@ def test_execution_wave_2_uses_updated_base(client, git_repo):
     assert integ1["status"] == "COMPLETE", integ1
     head_after_wave1 = client.app.state.git.head(str(repo))
 
-    b, _ = new_plan_task(client, cid, "B", "Second fix (new Task, new wave)", ["other.py"])
+    # While A's session is still live nothing else in this Change may launch.
+    while_live = _ews(client).plan_execution_wave(cid)
+    assert while_live["selected"] == [], while_live
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in while_live["deferred"], while_live
+
+    stop_session_and_wait(client, run1["launched"][0]["session_id"])
     run2 = _ews(client).run_execution_wave(cid)
     assert run2["outcome"] == "LAUNCHED", run2
     assert run2["wave_id"] != wave1_id
+    # The already-integrated A is never relaunched: wave 2 is exactly B.
+    assert [l["task_id"] for l in run2["launched"]] == [b], run2
     ws_b = _db(client).one("SELECT * FROM agent_workspaces WHERE id=?", (run2["launched"][0]["workspace_id"],))
     assert ws_b["task_id"] == b
     # The new Task's own worktree base is the CURRENT canonical head --

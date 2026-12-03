@@ -49,7 +49,7 @@ READINESS_STATES = (
     "AUTO_READY", "WAITING_DEPENDENCY", "WAITING_SPEC", "WAITING_DESIGN", "WAITING_TEST_DESIGN",
     "WAITING_CONTRACT",
     "WAITING_HUMAN", "STALE_PLAN", "ROLE_ASSIGNMENT_INVALID", "SCOPE_BLOCKED", "ALREADY_RUNNING",
-    "REPEATED_FAILURE_STOP", "NOT_AUTONOMOUS_TASK", "COMPLETE",
+    "REPEATED_FAILURE_STOP", "NOT_AUTONOMOUS_TASK", "COMPLETE", "PAST_DEVELOPMENT",
     # Named explicitly by E8.19 (not in E8.4's own list, but given its
     # own real state name there). E8.5.6 relaxed evaluate_task() to no
     # longer EMIT this for a dirty CANONICAL checkout (worktree isolation
@@ -666,6 +666,15 @@ class AutonomousExecutionService:
 
         if self._live_session_for_task(task_id):
             return _item("ALREADY_RUNNING", "A live Agent session already exists for this Task", task_id=task_id)
+
+        # A Task whose Builder work is already done (reviewed, in QA,
+        # integrated or merging) is not a Builder candidate. Without this,
+        # a NORMAL/HIGH-risk Task that is integrated but awaiting QA (not
+        # yet DONE) came back AUTO_READY once its session exited, and the
+        # scheduler relaunched a Builder on it instead of the next Task.
+        stage = self.decision.evaluate(task_id).get("stage")
+        if stage not in ("PLANNING", "DEVELOPMENT"):
+            return _item("PAST_DEVELOPMENT", f"Builder work is complete; the Task is in {stage}", task_id=task_id, stage=stage)
 
         if self._repeated_failures(task_id) >= REPEATED_FAILURE_THRESHOLD:
             return _item("REPEATED_FAILURE_STOP",

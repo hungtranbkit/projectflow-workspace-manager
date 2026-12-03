@@ -7,9 +7,10 @@ APPROVED WorkProducts -- the same direct-construction convention every
 E10-E13 real test already uses, since E4-E7's own LLM-authoring cycle
 already has its OWN dedicated real-provider tests; chaining a dozen more
 real Claude calls here would not add new system-coherence evidence, only
-cost) -> real TestCaseSpec -> real Plan -> 2 REAL parallel implementation
-Tasks (E13 wave) -> real CodeReview (E9, fake invoker) -> real Security
-applicability (deterministic, E9, no LLM) -> real Integration (E10) ->
+cost) -> real TestCaseSpec -> real Plan -> 2 REAL implementation Tasks
+run sequentially, one executor per Change (E13 waves, ORCH-STD) -> real
+CodeReview (E9, fake invoker) -> real Security applicability
+(deterministic, E9, no LLM) -> real Integration (E10) ->
 real build-once Release (E10) -> real TEST deploy -> real PRODUCTION
 deploy+verify (E10) -> real Product Acceptance (E11) -> Workflow COMPLETE.
 
@@ -37,7 +38,7 @@ import sys
 
 from tests.test_autonomous_execution import register, new_change, materialize_task
 from tests.test_review_fix_loop import set_fake, PASS
-from tests.test_execution_waves import enable_parallel, new_plan_task, fake_launcher
+from tests.test_execution_waves import enable_parallel, new_plan_task, fake_launcher, stop_session_and_wait
 from tests.test_release_pipeline import FakeResp
 
 
@@ -162,7 +163,7 @@ def _approve_test_design(client, cid, tid_placeholder_req_ids=("REQ-1", "REQ-2")
 
 def test_golden_end_to_end_inventory_app_reaches_complete(client, git_repo, tmp_path):
     """P0.5: Change -> Requirement Analysis -> Spec -> Architecture/
-    Design -> Test Design -> Plan -> 2 parallel implementation Tasks ->
+    Design -> Test Design -> Plan -> 2 sequential implementation Tasks ->
     CodeReview -> Security applicability -> Integration -> Build ->
     TEST deploy -> Production deploy -> Product Acceptance -> COMPLETE."""
     root, _ = git_repo
@@ -177,7 +178,7 @@ def test_golden_end_to_end_inventory_app_reaches_complete(client, git_repo, tmp_
     _approve_test_design(client, cid)
     client.post(f"/api/changes/{cid}/workflow", data={"profile_key": "AGENTIC_STANDARD"})
 
-    # -- Plan: 2 independent implementation Tasks (E13 parallel wave) --
+    # -- Plan: 2 independent implementation Tasks (one wave each) --
     a, plan_id = new_plan_task(client, cid, "A", "Fix adjust_stock() to apply delta", ["stock.py", "test_stock.py"])
     b, _ = new_plan_task(client, cid, "B", "Confirm stock_label renders correctly", ["ui.py", "test_ui.py"])
     for tid in (a, b):
@@ -213,15 +214,19 @@ def test_golden_end_to_end_inventory_app_reaches_complete(client, git_repo, tmp_
     safety = client.app.state.parallel_safety_service.evaluate_pair(a, b)
     assert safety["result"] == "PARALLEL_SAFE", safety
 
+    # ORCH-STD (SPEC line 23): one active coding session per Change --
+    # the two PARALLEL_SAFE Tasks still run SEQUENTIALLY: wave 1 launches
+    # only the next DAG Task (A); B waits with an explicit reason.
+    ews = client.app.state.execution_wave_service
     fake_launcher(client, "codex")
-    run = client.app.state.execution_wave_service.run_execution_wave(cid)
-    assert run["outcome"] == "LAUNCHED" and len(run["launched"]) == 2, run
+    run = ews.run_execution_wave(cid)
+    assert run["outcome"] == "LAUNCHED" and [l["task_id"] for l in run["launched"]] == [a], run
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in run["deferred"], run
     wave_id = run["wave_id"]
-    by_task = {l["task_id"]: db.one("SELECT * FROM agent_workspaces WHERE id=?", (l["workspace_id"],)) for l in run["launched"]}
-    session_ids = {l["task_id"]: l["session_id"] for l in run["launched"]}
+    ws_a = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run["launched"][0]["workspace_id"],))
 
-    # Real, isolated Builder work per Task.
-    wt_a = client.app.state.git.validate_worktree(by_task[a]["worktree_path"])
+    # Real, isolated Builder work for A.
+    wt_a = client.app.state.git.validate_worktree(ws_a["worktree_path"])
     (wt_a / "stock.py").write_text("def adjust_stock(current, delta):\n    return current + delta\n")
     subprocess.run(["git", "add", "stock.py"], cwd=wt_a, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "fix adjust_stock to apply delta"], cwd=wt_a, check=True, capture_output=True)
@@ -233,9 +238,45 @@ def test_golden_end_to_end_inventory_app_reaches_complete(client, git_repo, tmp_
     # WorkflowService._gate_tests_pass()) actually reads; a real pytest
     # PASS above is not, by itself, evidence until it is recorded here.
     db.execute("INSERT INTO test_runs(workspace_type,workspace_id,command,stage,status,tested_commit) VALUES('agent',?,?,?,?,?)",
-               (by_task[a]["id"], "pytest test_stock.py", "test", "PASS", client.app.state.git.head(wt_a)))
+               (ws_a["id"], "pytest test_stock.py", "test", "PASS", client.app.state.git.head(wt_a)))
 
-    wt_b = client.app.state.git.validate_worktree(by_task[b]["worktree_path"])
+    # Nothing else in this Change may start while A's session is live.
+    while_live = ews.plan_execution_wave(cid)
+    assert while_live["selected"] == [], while_live
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in while_live["deferred"], while_live
+
+    stop_session_and_wait(client, run["launched"][0]["session_id"])
+    rr = client.post(f"/api/workspaces/{ws_a['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
+    assert rr.status_code == 303, rr.text
+
+    # Real independent CodeReview (E9) + real Security review call -- the
+    # latter just proves the same real route/evidence-capture path
+    # CodeReview uses also works for SECURITY_REVIEW WorkProducts
+    # (applicability itself is review_fix_orchestrator.security_pass()'s
+    # job, see test_review_fix_loop.py).
+    set_fake(client, PASS)
+
+    def review_both(tid):
+        review = client.post(f"/api/tasks/{tid}/review/code").json()
+        assert review["outcome"] == "REVIEWED" and review["verdict"] == "PASS", review
+        sec_review = client.post(f"/api/tasks/{tid}/review/security").json()
+        assert sec_review["outcome"] == "REVIEWED" and sec_review["verdict"] == "PASS", sec_review
+
+    review_both(a)
+    assert ews.recheck_actual_scope(wave_id) == []  # single-Task wave: no sibling pair
+    integration = ews.integrate_wave(wave_id)
+    assert integration["status"] == "COMPLETE", integration
+    assert [(r["task_id"], r["outcome"]) for r in integration["results"]] == [(a, "INTEGRATED")]
+    head_after_a = client.app.state.git.head(str(repo))
+
+    # Wave 2: A is integrated and its session has ended -> the next DAG
+    # Task (B) launches from the NEW canonical head (already holds A's fix).
+    run2 = ews.run_execution_wave(cid)
+    assert run2["outcome"] == "LAUNCHED" and [l["task_id"] for l in run2["launched"]] == [b], run2
+    ws_b = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run2["launched"][0]["workspace_id"],))
+    assert ws_b["base_commit"] == head_after_a
+    wt_b = client.app.state.git.validate_worktree(ws_b["worktree_path"])
+    assert "return current + delta" in (wt_b / "stock.py").read_text()
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_ui.py"], cwd=wt_b,
                         capture_output=True, text=True, env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin"})
     assert r.returncode == 0, r.stdout + r.stderr  # stock_label already correct -- Task B confirms, no change needed
@@ -243,102 +284,16 @@ def test_golden_end_to_end_inventory_app_reaches_complete(client, git_repo, tmp_
     subprocess.run(["git", "add", "NOTES.md"], cwd=wt_b, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "confirm stock_label"], cwd=wt_b, check=True, capture_output=True)
     db.execute("INSERT INTO test_runs(workspace_type,workspace_id,command,stage,status,tested_commit) VALUES('agent',?,?,?,?,?)",
-               (by_task[b]["id"], "pytest test_ui.py", "test", "PASS", client.app.state.git.head(wt_b)))
-
-    for l in run["launched"]:
-        client.app.state.agent_sessions.stop(l["session_id"])
-        rr = client.post(f"/api/workspaces/{by_task[l['task_id']]['id']}/verification-report",
-                          data={"work_status": "READY"}, follow_redirects=False)
-        assert rr.status_code == 303, rr.text
-
-    # Real independent CodeReview (E9) + real deterministic Security
-    # applicability (no LLM) -- both Tasks.
-    set_fake(client, PASS)
-    for tid in (a, b):
-        review = client.post(f"/api/tasks/{tid}/review/code").json()
-        assert review["outcome"] == "REVIEWED" and review["verdict"] == "PASS", review
-        # Real Security review call (E9) -- review_task() itself never
-        # skips on applicability (that's review_fix_orchestrator.
-        # security_pass()'s own job, using SecurityApplicabilityService
-        # separately, see test_review_fix_loop.py's own dedicated
-        # applicability tests); this call just proves the same real
-        # route/evidence-capture path CodeReview uses also works for
-        # SECURITY_REVIEW WorkProducts.
-        sec_review = client.post(f"/api/tasks/{tid}/review/security").json()
-        assert sec_review["outcome"] == "REVIEWED" and sec_review["verdict"] == "PASS", sec_review
-
-    # Real serialized Integration (E10) -- both Tasks, disjoint files.
-    scope_findings = client.app.state.execution_wave_service.recheck_actual_scope(wave_id)
-    assert all(f["result"] == "ACTUAL_SCOPE_DISJOINT" for f in scope_findings), scope_findings
-    integration = client.app.state.execution_wave_service.integrate_wave(wave_id)
-    results_by_task = {r["task_id"]: r for r in integration["results"]}
-    assert results_by_task[a]["outcome"] == "INTEGRATED", results_by_task[a]
+               (ws_b["id"], "pytest test_ui.py", "test", "PASS", client.app.state.git.head(wt_b)))
+    stop_session_and_wait(client, run2["launched"][0]["session_id"])
+    rr = client.post(f"/api/workspaces/{ws_b['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
+    assert rr.status_code == 303, rr.text
+    review_both(b)
+    assert ews.compare_actual_scope(a, b)["result"] == "ACTUAL_SCOPE_DISJOINT"
+    integration2 = ews.integrate_wave(run2["wave_id"])
+    assert integration2["status"] == "COMPLETE", integration2
+    assert [(r["task_id"], r["outcome"]) for r in integration2["results"]] == [(b, "INTEGRATED")]
     final_b_task_id = b
-    if results_by_task[b]["outcome"] != "INTEGRATED":
-        # E13's own real, correct, conservative finding (reproduced
-        # here, confirming it's a genuine system property, not a one-
-        # off): B's worktree base_commit is pinned before A integrated,
-        # so E10's staleness gate honestly blocks it even though the
-        # files are fully disjoint -- proven in test_execution_waves.py.
-        assert results_by_task[b]["outcome"] == "INTEGRATION_CONFLICT_AFTER_SIBLING", results_by_task[b]
-        client.app.state.agent_sessions.stop(session_ids[b])
-        client.app.state.worktree_manager.abandon_task_worktree(b)
-        # P0.7/P0.10 audit finding: abandoning a worktree alone does NOT
-        # make its owning Task ineligible for auto-selection again --
-        # AutonomousExecutionService.evaluate_task()'s own readiness
-        # waterfall never consults agent_workspaces.abandoned_at/status
-        # at all (only WorktreeManager's own informational staleness
-        # note does). Left as-is, the SAME stale Task B would keep
-        # winning re-selection over the new retry Task below (ordered
-        # first by dependency depth). The real, correct closure here is
-        # exactly what a human/PM would do -- CANCEL the superseded
-        # attempt -- which decision.evaluate()'s own first check (tasks.
-        # status=='CANCELLED') does correctly exclude.
-        db.execute("UPDATE tasks SET status='CANCELLED' WHERE id=?", (b,))
-        # P0.7/P0.10 audit finding: recovery is NOT "a fresh worktree
-        # for the SAME Task" (E13.34's own words) in practice --
-        # agent_workspaces.branch/worktree_path are permanently UNIQUE
-        # even once CLOSED (remove_task_worktree only ever sets
-        # status='CLOSED', it never deletes the row), so the exact same
-        # deterministic branch/path name can never be reused for this
-        # Task+repo+agent triple again. Real, working recovery -- proven
-        # in E13's own test_execution_wave_2_uses_updated_base -- is a
-        # genuinely NEW Task carrying the same intent forward, which is
-        # also exactly what a human would do in practice (the original
-        # Task's own worktree/branch stays as permanent history).
-        c, _ = new_plan_task(client, cid, "B2", "Confirm stock_label renders correctly (retry)", ["ui.py", "test_ui.py"])
-        db.execute("UPDATE tasks SET risk_profile='LOW' WHERE id=?", (c,))
-        r = client.post(f"/api/tasks/{c}/spec", data={
-            "classification": "BUG_FIX_TO_EXISTING_SPEC", "feature_id": "FEAT-SPEC-LAYER",
-            "requirement_ids": "REQ-001", "acceptance_ids": "AC-001",
-        }, follow_redirects=False)
-        assert r.status_code == 303, r.text
-        run2 = client.app.state.execution_wave_service.run_execution_wave(cid)
-        assert run2["outcome"] == "LAUNCHED" and len(run2["launched"]) == 1, run2
-        ws_c = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run2["launched"][0]["workspace_id"],))
-        wt_c = client.app.state.git.validate_worktree(ws_c["worktree_path"])
-        assert "return current + delta" in (wt_c / "stock.py").read_text()
-        # ui.py is already correct (same real situation as the original
-        # Task B) -- confirm via real pytest, then commit a real note so
-        # there is an actual diff for CodeReview/Integration to act on.
-        r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_ui.py"], cwd=wt_c,
-                            capture_output=True, text=True, env={"PYTHONDONTWRITEBYTECODE": "1", "PATH": "/usr/bin:/bin"})
-        assert r.returncode == 0, r.stdout + r.stderr
-        (wt_c / "NOTES.md").write_text("Retry (B2): confirmed stock_label already renders correctly; no code change needed.\n")
-        subprocess.run(["git", "add", "NOTES.md"], cwd=wt_c, check=True, capture_output=True)
-        subprocess.run(["git", "commit", "-m", "confirm stock_label (retry)"], cwd=wt_c, check=True, capture_output=True)
-        db.execute("INSERT INTO test_runs(workspace_type,workspace_id,command,stage,status,tested_commit) VALUES('agent',?,?,?,?,?)",
-                   (ws_c["id"], "pytest test_ui.py", "test", "PASS", client.app.state.git.head(wt_c)))
-        client.app.state.agent_sessions.stop(run2["launched"][0]["session_id"])
-        rr = client.post(f"/api/workspaces/{ws_c['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
-        assert rr.status_code == 303, rr.text
-        review2 = client.post(f"/api/tasks/{c}/review/code").json()
-        assert review2["outcome"] == "REVIEWED" and review2["verdict"] == "PASS", review2
-        sec_review2 = client.post(f"/api/tasks/{c}/review/security").json()
-        assert sec_review2["outcome"] == "REVIEWED" and sec_review2["verdict"] == "PASS", sec_review2
-        integration2 = client.app.state.execution_wave_service.integrate_wave(run2["wave_id"])
-        assert integration2["results"][0]["outcome"] == "INTEGRATED", integration2
-        final_b_task_id = c
 
     # Real build-once Release, real TEST deploy, real PRODUCTION deploy
     # (E10).
