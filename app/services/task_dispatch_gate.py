@@ -19,18 +19,12 @@ class TaskDispatchGate:
         contract = validate_task_contract(task)
         spec = self.spec_gate.evaluate(task)
         version = str(task.get("task_contract_version") or "V1").upper()
-        if version == "V1":
-            # Historical Tasks retain their original SpecGate semantics
-            # and remain readable/operable. V2 is assigned by the current
-            # schema default to every new Task and is mandatory for new
-            # coding dispatches.
-            blockers=[]
-            if spec.get("outcome") not in ("PASS","NOT_APPLICABLE"):
-                blockers.append({"code":spec.get("outcome","SPEC_REFERENCE_INVALID"),"message":spec.get("reason","SpecGate refused dispatch.")})
-            ready=not blockers
-            return {"ready":ready,"code":None if ready else blockers[0]["code"],"blockers":blockers,
-                    "spec_gate":spec,"contract":{**contract,"ready":True,"legacy_v1":True},
-                    "legacy_upgrade_required":True}
+        # ORCH-STD SPEC (V2 task contract): reject title-only and incomplete
+        # legacy content; historical V1 Tasks remain readable and migration
+        # is explicit. So a V1 Task is never dispatched: it reports the same
+        # missing pieces as V2 plus LEGACY_UPGRADE_REQUIRED. Saving a
+        # complete contract is the explicit migration (it sets V2).
+        legacy = version == "V1"
         blockers: list[dict] = []
 
         classification = str(task.get("spec_change_classification") or "").strip().upper()
@@ -52,6 +46,11 @@ class TaskDispatchGate:
                 "contract_issues": contract["contract_issues"],
             })
 
+        if legacy:
+            blockers.insert(0, {
+                "code": "LEGACY_UPGRADE_REQUIRED",
+                "message": "Historical V1 Task: link an approved FeatureSpec and save the complete seven-section contract before dispatch.",
+            })
         ready = not blockers
         return {
             "ready": ready,
@@ -59,5 +58,5 @@ class TaskDispatchGate:
             "blockers": blockers,
             "spec_gate": spec,
             "contract": contract,
-            "legacy_upgrade_required": False,
+            "legacy_upgrade_required": legacy,
         }

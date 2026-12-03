@@ -2640,47 +2640,73 @@ def create_app(settings=None):
         earlier, clearer message. Never blocks on a catalog/policy
         lookup failure itself (fail-open) -- a broken PROJECT.yaml
         engineering: block or catalog bug must never take down Start."""
-        if w.get("task_id"):
-            task = task_row(w["task_id"])
-            require_task_dispatch(task)
-            change_id = task.get("change_id")
-            if change_id:
-                with goal_dispatch_lock:
-                    lease_owner=f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(8)}"
-                    lease_key=f"goal-dispatch:{change_id}"
-                    if not db.acquire_lease(lease_key,lease_owner,120):
-                        readiness=dict(task_dispatch_gate.evaluate(task)); readiness["ready"]=False
-                        readiness["code"]="GOAL_DISPATCH_LEASE_HELD"
-                        readiness["blockers"]=[{"code":"GOAL_DISPATCH_LEASE_HELD",
-                            "message":f"Change goal #{change_id} is being reconciled by another ProjectFlow worker; retry after its lease expires or releases.",
-                            "change_id":change_id}]
+        if not w.get("task_id"):
+            return _start_builder_session_unlocked(w, mode, note_exited_without_report)
+        # One Start at a time per Builder Workspace, across threads and
+        # processes: the atomic lease closes the check-then-start race
+        # where two concurrent Start/Resume requests each saw no live
+        # session and launched two agents. Inside it, the Task is re-read
+        # and re-gated, and a live session is returned instead of a second
+        # one being launched.
+        ws_owner=f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(8)}"
+        ws_key=f"builder-start:workspace:{w['id']}"
+        if not db.acquire_lease(ws_key,ws_owner,120):
+            readiness=dict(task_dispatch_gate.evaluate(task_row(w["task_id"]))); readiness["ready"]=False
+            readiness["code"]="BUILDER_START_IN_PROGRESS"
+            readiness["blockers"]=[{"code":"BUILDER_START_IN_PROGRESS",
+                "message":f"Builder Workspace #{w['id']} is already being started by another request; open its live session instead of starting again.",
+                "workspace_id":w["id"]}]
+            raise TaskDispatchBlocked(readiness)
+        try:
+            return _start_builder_session_leased(w, mode, note_exited_without_report)
+        finally:
+            db.release_lease(ws_key,ws_owner)
+
+    def _start_builder_session_leased(w,mode="INTERACTIVE",note_exited_without_report=False):
+        task = task_row(w["task_id"])
+        require_task_dispatch(task)
+        live = db.one("SELECT id FROM agent_sessions WHERE workspace_id=? AND status IN ('STARTING','RUNNING','WAITING_FOR_INPUT') "
+                      "ORDER BY id DESC LIMIT 1", (w["id"],))
+        if live and agent_sessions.is_process_live(live["id"]):
+            return live["id"]
+        change_id = task.get("change_id")
+        if change_id:
+            with goal_dispatch_lock:
+                lease_owner=f"{os.getpid()}-{threading.get_ident()}-{secrets.token_hex(8)}"
+                lease_key=f"goal-dispatch:{change_id}"
+                if not db.acquire_lease(lease_key,lease_owner,120):
+                    readiness=dict(task_dispatch_gate.evaluate(task)); readiness["ready"]=False
+                    readiness["code"]="GOAL_DISPATCH_LEASE_HELD"
+                    readiness["blockers"]=[{"code":"GOAL_DISPATCH_LEASE_HELD",
+                        "message":f"Change goal #{change_id} is being reconciled by another ProjectFlow worker; retry after its lease expires or releases.",
+                        "change_id":change_id}]
+                    raise TaskDispatchBlocked(readiness)
+                try:
+                    active = db.one(
+                        "SELECT s.id,s.task_id,s.workspace_id,s.status FROM agent_sessions s "
+                        "JOIN tasks t ON t.id=s.task_id WHERE t.change_id=? "
+                        "AND s.status IN ('STARTING','RUNNING','WAITING_FOR_INPUT') ORDER BY s.id DESC LIMIT 1",
+                        (change_id,),
+                    )
+                    if active:
+                        process_live=agent_sessions.is_process_live(active["id"])
+                        if active["task_id"] == task["id"] and active["workspace_id"] == w["id"] and process_live:
+                            return active["id"]
+                        readiness = task_dispatch_gate.evaluate(task)
+                        readiness = dict(readiness)
+                        readiness["ready"] = False
+                        code="GOAL_EXECUTOR_ACTIVE" if process_live else "SESSION_LIVENESS_UNKNOWN"
+                        readiness["code"] = code
+                        readiness["blockers"] = [{
+                            "code": code,
+                            "message": (f"Change goal #{change_id} already has live executor session #{active['id']} for Task #{active['task_id']}; finish or resolve it before starting another Task." if process_live else
+                                        f"Change goal #{change_id} has an unverified stored session #{active['id']} for Task #{active['task_id']}; confirm its process exit before any retry."),
+                            "active_session_id": active["id"], "active_task_id": active["task_id"],
+                        }]
                         raise TaskDispatchBlocked(readiness)
-                    try:
-                        active = db.one(
-                            "SELECT s.id,s.task_id,s.workspace_id,s.status FROM agent_sessions s "
-                            "JOIN tasks t ON t.id=s.task_id WHERE t.change_id=? "
-                            "AND s.status IN ('STARTING','RUNNING','WAITING_FOR_INPUT') ORDER BY s.id DESC LIMIT 1",
-                            (change_id,),
-                        )
-                        if active:
-                            process_live=agent_sessions.is_process_live(active["id"])
-                            if active["task_id"] == task["id"] and active["workspace_id"] == w["id"] and process_live:
-                                return active["id"]
-                            readiness = task_dispatch_gate.evaluate(task)
-                            readiness = dict(readiness)
-                            readiness["ready"] = False
-                            code="GOAL_EXECUTOR_ACTIVE" if process_live else "SESSION_LIVENESS_UNKNOWN"
-                            readiness["code"] = code
-                            readiness["blockers"] = [{
-                                "code": code,
-                                "message": (f"Change goal #{change_id} already has live executor session #{active['id']} for Task #{active['task_id']}; finish or resolve it before starting another Task." if process_live else
-                                            f"Change goal #{change_id} has an unverified stored session #{active['id']} for Task #{active['task_id']}; confirm its process exit before any retry."),
-                                "active_session_id": active["id"], "active_task_id": active["task_id"],
-                            }]
-                            raise TaskDispatchBlocked(readiness)
-                        return _start_builder_session_unlocked(w, mode, note_exited_without_report)
-                    finally:
-                        db.release_lease(lease_key,lease_owner)
+                    return _start_builder_session_unlocked(w, mode, note_exited_without_report)
+                finally:
+                    db.release_lease(lease_key,lease_owner)
         return _start_builder_session_unlocked(w, mode, note_exited_without_report)
 
     def _start_builder_session_unlocked(w,mode="INTERACTIVE",note_exited_without_report=False):

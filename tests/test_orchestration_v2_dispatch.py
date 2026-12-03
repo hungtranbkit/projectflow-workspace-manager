@@ -282,12 +282,69 @@ def test_change_goal_refuses_second_active_executor_for_another_task(client, git
     client.app.state.agent_sessions.stop(first_session_id)
 
 
-def test_v1_task_history_keeps_legacy_specgate_dispatch_semantics(client, git_repo):
+def test_v1_task_is_readable_but_never_dispatched_without_explicit_migration():
+    """ORCH-STD SPEC: reject title-only and incomplete legacy content;
+    historical V1 Tasks remain readable and migration is explicit."""
     gate=TaskDispatchGate(SpecGate("specs"))
-    result=gate.evaluate({"title":"Historical task","task_contract_version":"V1"})
-    assert result["ready"] is True
-    assert result["contract"]["legacy_v1"] is True
-    assert result["legacy_upgrade_required"] is True
+    bare=gate.evaluate({"title":"Historical task","task_contract_version":"V1"})
+    assert bare["ready"] is False
+    assert bare["code"]=="LEGACY_UPGRADE_REQUIRED"
+    assert bare["legacy_upgrade_required"] is True
+    codes=[b["code"] for b in bare["blockers"]]
+    assert codes==["LEGACY_UPGRADE_REQUIRED","SPEC_REQUIRED","TASK_CONTRACT_INCOMPLETE"]
+
+    # Even complete content stays V1 until it is explicitly saved as V2.
+    complete={"title":"Calculator API: return arithmetic results","implementation_prompt":_valid_prompt(),
+              "task_contract_version":"V1","spec_change_classification":"NEW_FEATURE",
+              "spec_feature_id":"FEAT-ORCHESTRATION-STANDARD","spec_requirement_ids":'["REQ-OS-001"]',
+              "spec_acceptance_ids":'["AC-OS-001"]',"spec_invariant_ids":'["INV-OS-001"]'}
+    held=gate.evaluate(complete)
+    assert held["ready"] is False and [b["code"] for b in held["blockers"]]==["LEGACY_UPGRADE_REQUIRED"]
+    assert gate.evaluate({**complete,"task_contract_version":"V2"})["ready"] is True
+
+
+def test_historical_v1_task_start_is_refused_until_contract_is_saved(client, git_repo):
+    _, repo = git_repo
+    repository_id = _register(client, repo)
+    title = "Calculator API: return arithmetic results"
+    created = client.post("/api/tasks/create", data={
+        "title": title, "implementation_prompt": _valid_prompt(title),
+        "repository_id": str(repository_id), "agent": "claude",
+        "primary_role": "Backend", "primary_base_branch": "main",
+        "sandbox_profile": "NONE", "spec_change_classification": "NEW_FEATURE",
+        "spec_feature_id": "FEAT-ORCHESTRATION-STANDARD", "spec_version": "1",
+        "spec_requirement_ids": "REQ-OS-001", "spec_acceptance_ids": "AC-OS-001",
+        "spec_invariant_ids": "INV-OS-001",
+    }, follow_redirects=False)
+    assert created.status_code == 303, created.text
+    task_id = int(created.headers["location"].rsplit("/", 1)[1])
+    workspace = client.get(f"/api/tasks/{task_id}").json()["workspaces"][0]
+    db = client.app.state.db
+    # A row from before migration V39: title-only prompt, V1.
+    db.execute("UPDATE tasks SET task_contract_version='V1', implementation_prompt='' WHERE id=?", (task_id,))
+    client.app.state.agent_sessions.launchers = {"claude": AgentLauncher("Claude", "bash", ("-c", "echo READY; cat"))}
+    client.app.state.agent_sessions.prompt_ready_timeout = 3.0
+    client.app.state.agent_sessions.prompt_quiet_window = 0.1
+
+    for path, data in ((f"/api/workspaces/{workspace['id']}/sessions", None),
+                       (f"/api/tasks/{task_id}/setup-and-start", {"repository_id": workspace["repository_id"], "agent": "claude"})):
+        refused = client.post(path, data=data, follow_redirects=False)
+        assert refused.status_code == 409, (path, refused.status_code, refused.text)
+        assert refused.json()["code"] == "LEGACY_UPGRADE_REQUIRED"
+    assert db.one("SELECT COUNT(*) n FROM agent_sessions")["n"] == 0
+    # Still readable.
+    assert client.get(f"/tasks/{task_id}").status_code == 200
+    assert client.get(f"/api/tasks/{task_id}/decision").json()["dispatch_readiness"]["code"] == "LEGACY_UPGRADE_REQUIRED"
+
+    # Explicit migration: saving the complete contract makes it V2.
+    saved = client.post(f"/api/tasks/{task_id}/prompt", data={"implementation_prompt": _valid_prompt(title)}, follow_redirects=False)
+    assert saved.status_code == 303, saved.text
+    assert db.one("SELECT task_contract_version v FROM tasks WHERE id=?", (task_id,))["v"] == "V2"
+    started = client.post(f"/api/workspaces/{workspace['id']}/sessions", follow_redirects=False)
+    assert started.status_code == 303, started.text
+    sessions = db.all("SELECT id FROM agent_sessions WHERE task_id=?", (task_id,))
+    assert len(sessions) == 1
+    client.app.state.agent_sessions.stop(sessions[0]["id"])
 
 
 def test_change_view_escapes_owner_and_task_content_and_shows_honest_empty_state(client):
