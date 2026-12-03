@@ -16,6 +16,7 @@ import time
 import pytest
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name):
@@ -29,7 +30,7 @@ def create_task_with_workspace(client, root, repo, name="demo", agent="codex"):
     r = client.post("/api/tasks", data={"title": "Fix giao dien qa", "risk_profile": "LOW"}, follow_redirects=False)
     assert r.status_code == 303, r.text
     tid = client.get("/api/tasks").json()[0]["id"]
-    client.app.state.db.execute("UPDATE tasks SET task_contract_version='V1' WHERE id=?", (tid,))
+    configure_backlog_task(client, tid, "Fix giao dien qa")
     client.post(f"/api/tasks/{tid}/select", follow_redirects=False)
     created=client.post(f"/api/tasks/{tid}/workspaces",data={"repository_id":str(rid),"agent":agent,"role":"Backend","base_branch":"main","sandbox_profile":"NONE"},follow_redirects=False)
     assert created.status_code==303,created.text

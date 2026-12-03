@@ -11,6 +11,8 @@ already correctly orders DESC."""
 from __future__ import annotations
 import subprocess
 
+from tests.workspace_contract import configure_backlog_task
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -34,6 +36,7 @@ def test_wizard_shows_the_latest_sandbox_not_an_old_closed_one(client, tmp_path)
     r = client.post("/api/tasks", data={"title": "Wizard sandbox pick", "risk_profile": "NORMAL"}, follow_redirects=False)
     assert r.status_code == 303
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Wizard sandbox pick"][0]
+    configure_backlog_task(client, tid, "Wizard sandbox pick")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main"}, follow_redirects=False)
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]

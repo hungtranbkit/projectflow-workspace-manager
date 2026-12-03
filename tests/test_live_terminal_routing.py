@@ -25,6 +25,7 @@ import time
 import pytest
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import workspace_contract
 
 
 @pytest.fixture(autouse=True)
@@ -39,7 +40,7 @@ def create_task_with_workspace(client, root, repo, name="demo"):
     r = client.post("/api/repositories", data={"repo_path": str(repo), "repo_name": name, "default_branch": "main"})
     assert r.status_code in (200, 303), r.text
     rid = [x for x in client.get("/api/repositories").json() if x["repo_name"] == name][0]["id"]
-    r = client.post("/api/tasks/create", data={"title": "Fix giao dien qa", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Fix giao dien qa"), "title": "Fix giao dien qa", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     assert r.status_code == 303, r.text
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]

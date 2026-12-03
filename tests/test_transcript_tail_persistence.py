@@ -22,6 +22,7 @@ import time
 from app.launchers import AgentLauncher
 from app.services.completion_report_parser import parse_completion_report
 from app.services.completion_report_parser import parse_executor_completion_report
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name):
@@ -35,7 +36,7 @@ def create_task_with_workspace(client, root, repo, name="demo", agent="codex"):
     r = client.post("/api/tasks", data={"title": "Long report", "risk_profile": "LOW"}, follow_redirects=False)
     assert r.status_code == 303, r.text
     tid = client.get("/api/tasks").json()[0]["id"]
-    client.app.state.db.execute("UPDATE tasks SET task_contract_version='V1' WHERE id=?", (tid,))
+    configure_backlog_task(client, tid, "Long report")
     client.post(f"/api/tasks/{tid}/select", follow_redirects=False)
     r=client.post(f"/api/tasks/{tid}/workspaces",data={"repository_id":str(rid),"agent":agent,"role":"Backend","base_branch":"main","sandbox_profile":"NONE"},follow_redirects=False)
     assert r.status_code==303,r.text

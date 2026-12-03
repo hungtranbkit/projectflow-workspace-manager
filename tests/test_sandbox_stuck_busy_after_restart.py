@@ -16,6 +16,8 @@ import subprocess
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task
+
 from app.config import Settings
 from tests.conftest import build_client
 from tests.test_sandbox_docker import register, create_task_workspace
@@ -47,6 +49,7 @@ def test_sandbox_left_busy_by_a_dead_process_is_unrecoverable_before_fix_class(c
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-stuck-raw"][0]["id"]
     client.post("/api/tasks", data={"title": "Stuck sandbox raw"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Stuck sandbox raw")
     client.post(f"/api/tasks/{tid}/select")
     w = create_task_workspace(client, tid, rid)
     sb = client.get("/api/sandboxes").json()[0]
@@ -79,6 +82,7 @@ def test_restart_reconciliation_recovers_a_sandbox_stuck_busy_by_a_dead_process(
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-stuck-restart"][0]["id"]
     client.post("/api/tasks", data={"title": "Stuck sandbox restart"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Stuck sandbox restart")
     client.post(f"/api/tasks/{tid}/select")
     w = create_task_workspace(client, tid, rid)
     sb = client.get("/api/sandboxes").json()[0]

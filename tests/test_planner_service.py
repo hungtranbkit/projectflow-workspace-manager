@@ -13,6 +13,7 @@ import pytest
 from tests.pfs_test_helpers import install_fake_invoker_runner
 
 from app.services.planner_service import PlannerAgentError
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name="demo"):
@@ -512,6 +513,7 @@ def test_supervisor_start_unaffected_by_planner_module(client, git_repo):
     client.app.state.agent_sessions.prompt_ready_timeout = 3.0
     client.app.state.agent_sessions.prompt_quiet_window = 0.1
     tid = new_task(client, "Supervisor unaffected task")
+    configure_backlog_task(client, tid, "Supervisor unaffected task")
     client.post(f"/api/tasks/{tid}/select")
     w = client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
     w = [x for x in client.get(f"/api/tasks/{tid}").json()["workspaces"] if x["agent"] == "codex"][-1]

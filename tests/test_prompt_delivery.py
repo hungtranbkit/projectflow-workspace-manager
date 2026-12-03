@@ -8,7 +8,7 @@ from __future__ import annotations
 import time
 
 from app.launchers import AgentLauncher
-from tests.workspace_contract import workspace_contract
+from tests.workspace_contract import configure_backlog_task, workspace_contract
 
 
 def register(client, repo, name):
@@ -76,8 +76,11 @@ def test_start_builder_delivers_prompt_automatically(client, git_repo):
 
 
 def test_title_fallback_prompt_is_delivered_when_no_implementation_prompt(client, git_repo):
-    """Task Title fallback: an empty Implementation Prompt still resolves
-    to real, delivered intent -- never a blocked/blank Start."""
+    """Title-only intent is no longer dispatchable (ORCH-STD rejects
+    title-only and incomplete legacy content): a new Task without a
+    contract and a historical V1 Task with an empty prompt are both refused
+    before any session exists. Once the legacy Task is upgraded with a
+    complete contract, the delivered prompt carries the Task's intent."""
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
@@ -92,18 +95,26 @@ def test_title_fallback_prompt_is_delivered_when_no_implementation_prompt(client
     assert client.app.state.db.one("SELECT COUNT(*) n FROM tasks")["n"] == tasks_before
     assert client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions")["n"] == 0
 
-    # Title fallback remains for historical V1 Tasks with an empty prompt,
-    # which the gate still dispatches under their original semantics.
+    # A historical V1 Task with an empty prompt (title fallback) is never
+    # dispatched: it must be upgraded first.
     tid = create_task(client, "Create demo marker file", rid, agent="claude")
     client.app.state.db.execute("UPDATE tasks SET task_contract_version='V1', implementation_prompt='' WHERE id=?", (tid,))
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
-    client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"})
+    r = client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"}, follow_redirects=False)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "LEGACY_UPGRADE_REQUIRED"
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions WHERE workspace_id=?", (w["id"],))["n"] == 0
+
+    # Upgrading the legacy Task with a complete contract makes it dispatchable.
+    configure_backlog_task(client, tid, "Create demo marker file")
+    r = client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"}, follow_redirects=False)
+    assert r.status_code == 303, r.text
     session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     session = wait_prompt_status(client, session["id"], ("DELIVERED", "FAILED"))
     assert session["prompt_status"] == "DELIVERED"
     prompt_row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     assert "Create demo marker file" in prompt_row["content"]
-    assert "## OBJECTIVE" not in prompt_row["content"]  # title fallback, not the cleared contract
+    assert "## OBJECTIVE" in prompt_row["content"]  # the upgraded contract, never a bare title
 
 
 def test_delivery_failure_then_manual_retry_succeeds(client, git_repo):
