@@ -42,7 +42,8 @@ def org(git_repo, tmp_path, captured_logs):
     org_a = _create_org(owner, "Org A")
     rid_a = _link_repo(owner, org_a, repo_a, "repo-a")
     users = {"owner": owner}
-    for name, role in (("admin", "ADMIN"), ("member", "MEMBER"), ("viewer", "VIEWER"), ("owner2", "OWNER")):
+    for name, role in (("admin", "ADMIN"), ("admin2", "ADMIN"), ("member", "MEMBER"), ("viewer", "VIEWER"),
+                       ("owner2", "OWNER")):
         users[name] = _accept(owner.app, _invite(owner, org_a, f"{name}@example.com", role, captured_logs))
     org_b = _create_org(owner, "Org B")
     rid_b = _link_repo(owner, org_b, _second_repo(root, "repo-b"), "repo-b")
@@ -114,6 +115,33 @@ def test_shell_websocket_rejects_unauthenticated_and_lower_roles(org):
     assert e.value.code == 4403
     with u["admin"].websocket_connect(f"/ws/shell/{sid}", subprotocols=protos, headers={"origin": "http://testserver"}) as ws:
         assert ws.receive_json()["type"] == "hello"
+
+
+def test_shell_belongs_to_its_starter_other_admins_get_no_token_input_or_cancel(org):
+    u, wid, db = org["users"], org["wid"], org["db"]
+    sid = _post(u["admin"], f"/api/workspaces/{wid}/shell").json()["session_id"]
+    page = u["admin"].get(f"/workspaces/{wid}/shell/{sid}").text
+    token = page.split("'pf-token.' + \"", 1)[1].split('"', 1)[0]
+    # Another ADMIN of the same org can see the row but not the attach token.
+    other = u["admin2"].get(f"/workspaces/{wid}/shell/{sid}")
+    assert other.status_code == 200 and token not in other.text and "'pf-token.' + \"" not in other.text
+    # ...and cannot attach even with the starter's token.
+    with pytest.raises(WebSocketDisconnect) as e:
+        with u["admin2"].websocket_connect(f"/ws/shell/{sid}", subprotocols=["pf-shell.v1", f"pf-token.{token}"],
+                                           headers={"origin": "http://testserver"}) as ws:
+            ws.receive()
+    assert e.value.code == 4403
+    refused = db.all("SELECT details FROM workspace_events WHERE entity_type='shell' AND entity_id=? "
+                     "AND action='SHELL_ATTACH_REFUSED'", (sid,))
+    assert any("SHELL_NOT_OWNER" in r["details"] for r in refused)
+    for path in ("cancel", "stop"):
+        r = _post(u["admin2"], f"/api/workspaces/{wid}/shell/{sid}/{path}")
+        assert r.status_code == 403 and r.json()["code"] == "SHELL_NOT_OWNER", (path, r.text)
+    assert db.one("SELECT status FROM shell_sessions WHERE id=?", (sid,))["status"] == "RUNNING"
+    # An organization OWNER may end a runaway shell, but still gets no token.
+    assert "'pf-token.' + \"" not in u["owner2"].get(f"/workspaces/{wid}/shell/{sid}").text
+    r = _post(u["owner2"], f"/api/workspaces/{wid}/shell/{sid}/stop")
+    assert r.status_code == 200 and r.json()["status"] == "EXITED", r.text
 
 
 def test_live_agents_overview_does_not_list_shells_in_hosted_mode(org):

@@ -5,6 +5,11 @@
 - Branch `agent/claude/native-shell-mode-20261203` (Dell worktree `~/workspace/pf-native-shell-dell-20261203`). It adds a third session mode, Native Shell, plus a fail-closed privileged-op gate. Both are off by default (`PROJECTFLOW_SHELL_SESSIONS`, `PROJECTFLOW_PRIVILEGED_OPS`). Design and rollout: `docs/NATIVE_SHELL_MODE.md`. Code: `app/services/shell_sessions.py`, `app/services/privileged_ops.py`, `app/shell_routes.py`.
 - 2026-12-03 on Dell: merged main `541370f` into the branch. The only conflict was in `app/main.py`: kept main's `AgentSessionManager(final_output_root=…)` plus the shell hooks. Main's V2 TaskDispatchGate made bare task creation return 409; the shell tests and canary now use `tests/workspace_contract.py`. The canary port can be overridden with `PF_SHELL_CANARY_PORT`, because Dell's tailnet IP already serves 18765.
 - Verified: shell tests 43/43. Dell canary `scripts/shell_mode_canary.py` 22/22 at `e8ad51a`, uid 1000, loopback :18795. Full deterministic suite: see the PR comment (the earlier NEC1 run had 28 pre-existing failures).
+- Audit fixes (2026-12-03, second pass), in `app/shell_routes.py`:
+  - Single-user mode now requires a loopback Host header, which blocks DNS rebinding.
+  - A shell belongs to its starter: only that user gets the token, attaches or cancels. An org OWNER may also stop it.
+  - The stop route waits (bounded) for the exit row.
+  - Tests: shell suites 48/48. The new rebinding and ownership tests fail on `5f479fe`.
 - Not merged, not deployed. No sudo or privileged access was used or enabled. Next: M910 canary from an approved session, owner review and merge, then per-host enablement. The privileged gate needs a separate owner approval.
 - Terminal MCP side: docs PR hungtranbkit/terminal-mcp#161 (audit). Fix PR hungtranbkit/terminal-mcp#163: a queued `execution_mode=shell` task that exits non-zero now ends FAILED with `SHELL_EXIT_NONZERO: rc=N` instead of timing out.
 

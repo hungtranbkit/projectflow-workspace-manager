@@ -18,6 +18,12 @@ Authorization
   (cross-site WebSocket hijacking), and a per-session attach token. The
   token is issued only inside the authorized same-origin page; only its
   SHA-256 is stored.
+- AUTH_MODE=none also requires a loopback Host header (127.0.0.1, ::1 or
+  localhost). Origin == Host alone does not stop DNS rebinding: a page on
+  evil.example re-resolved to 127.0.0.1 sends Origin and Host that match.
+- Ownership: a shell belongs to the actor that started it (started_by).
+  Only that actor receives the attach token, attaches or cancels; stop is
+  also open to an organization OWNER so a runaway shell can be ended.
 """
 from __future__ import annotations
 
@@ -47,6 +53,18 @@ def _is_loopback(host: str | None) -> bool:
         return ipaddress.ip_address(host.strip("[]")).is_loopback
     except ValueError:
         return False
+
+
+def host_is_loopback(conn: HTTPConnection) -> bool:
+    """The Host header names a loopback address or localhost (any port)."""
+    host = conn.headers.get("host") or ""
+    if not host:
+        return False
+    try:
+        name = urlsplit("//" + host).hostname
+    except ValueError:
+        return False
+    return _is_loopback(name)
 
 
 def origin_matches_host(conn: HTTPConnection) -> bool:
@@ -94,9 +112,31 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
             raise ShellError("SHELL_REQUIRES_AUTH",
                              "Without AUTH_MODE=required, shells are only available on a loopback-bound "
                              "ProjectFlow from the same machine", 403)
+        if not host_is_loopback(conn):
+            # DNS rebinding: the browser is on loopback but the page's origin
+            # (and so Host) is a foreign name. Reads are refused too, because
+            # the shell page carries the attach token.
+            raise ShellError("HOST_NOT_LOOPBACK", "Host header must be a loopback address", 403)
         if mutation and not origin_matches_host(conn):
             raise ShellError("CROSS_ORIGIN_REFUSED", "cross-origin request refused", 403)
         return "local-single-user"
+
+    def is_org_owner(conn: HTTPConnection, wid: int) -> bool:
+        if settings.auth_mode != "required":
+            return False
+        user = current_user(conn)
+        org_ids = authz_service.resolve_organization_ids("workspace", wid) if user else []
+        return bool(org_ids) and all(
+            (role := org_service.member_role(org_id, user["id"])) and ROLE_LEVEL[role] >= ROLE_LEVEL["OWNER"]
+            for org_id in org_ids)
+
+    def require_owner_of(row: dict, actor: str, *, conn: HTTPConnection | None = None,
+                         allow_org_owner: bool = False) -> None:
+        if row["started_by"] == actor:
+            return
+        if allow_org_owner and conn is not None and is_org_owner(conn, row["workspace_id"]):
+            return
+        raise ShellError("SHELL_NOT_OWNER", "This shell belongs to another user", 403)
 
     def ws_authorize(websocket: WebSocket, wid: int) -> str:
         """WebSockets get no Depends() guard in this app: same rules inline.
@@ -176,12 +216,14 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
 
     @app.get("/workspaces/{wid}/shell/{sid}")
     def shell_page(request: Request, wid: int, sid: int, _authz: None = Depends(ADMIN_R)):
-        local_guard(request, mutation=False)
+        actor = local_guard(request, mutation=False)
         row = shell_row(wid, sid)
         w = agent_row(wid)
         live = shells.get(sid)
+        # Only the starting actor's page carries the attach token.
         response = render(request, "shell_session.html", w=w, s=row,
-                          attach_token=live.attach_token if live and not live.closed else None,
+                          attach_token=(live.attach_token if live and not live.closed
+                                        and row["started_by"] == actor else None),
                           transcript=None if live else strip_markers(row["transcript_tail"].encode()).decode("utf-8", "replace"))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
@@ -197,13 +239,13 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
     @app.post("/api/workspaces/{wid}/shell/{sid}/cancel")
     async def shell_cancel(request: Request, wid: int, sid: int, _authz: None = Depends(ADMIN_W)):
         actor = local_guard(request, mutation=True)
-        shell_row(wid, sid)
+        require_owner_of(shell_row(wid, sid), actor)
         return {"ok": True, "method": shells.cancel(sid, actor)}
 
     @app.post("/api/workspaces/{wid}/shell/{sid}/stop")
     async def shell_stop(request: Request, wid: int, sid: int, _authz: None = Depends(ADMIN_W)):
         actor = local_guard(request, mutation=True)
-        shell_row(wid, sid)
+        require_owner_of(shell_row(wid, sid), actor, conn=request, allow_org_owner=True)
         stopped = shells.stop(sid, actor)
         # Bounded, non-blocking wait so the answer reflects the outcome
         # (SIGHUP, then SIGKILL after the grace period) rather than "asked".
@@ -211,8 +253,14 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
         deadline = asyncio.get_running_loop().time() + shells.policy.stop_grace_seconds + 2.0
         while live is not None and not live.closed and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.05)
-        await asyncio.sleep(0)  # let on_exit's row update land
+        # on_exit updates the row from the PTY reader thread; one event-loop
+        # yield is not enough under load, so wait (bounded) for it to land.
         final = shells.row(sid)
+        settle = asyncio.get_running_loop().time() + 2.0
+        while (live is not None and live.closed and final["status"] in ("STARTING", "RUNNING")
+               and asyncio.get_running_loop().time() < settle):
+            await asyncio.sleep(0.02)
+            final = shells.row(sid)
         if wants_json(request):
             return {"ok": True, "stopping": stopped, "status": final["status"], "exit_code": final["exit_code"],
                     "stop_reason": final["stop_reason"]}
@@ -225,6 +273,7 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
             if not row:
                 raise HTTPException(404)
             actor = ws_authorize(websocket, row["workspace_id"])
+            require_owner_of(row, actor)
         except (HTTPException, ShellError) as exc:
             if row:
                 shells.audit(sid, "SHELL_ATTACH_REFUSED",

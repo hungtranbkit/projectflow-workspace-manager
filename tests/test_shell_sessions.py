@@ -25,7 +25,7 @@ from tests.pfs_test_helpers import cleanup_test_client
 from tests.workspace_contract import workspace_contract
 
 LOOPBACK = ("127.0.0.1", 50000)
-SAME_ORIGIN = {"origin": "http://testserver"}
+SAME_ORIGIN = {"origin": "http://127.0.0.1", "host": "127.0.0.1"}  # WS TestClient ignores base_url
 
 
 # ---------------------------------------------------------------- helpers
@@ -47,7 +47,8 @@ def _make_client(git_repo, tmp_path, monkeypatch, *, enabled=True, client_addr=L
     root, _ = git_repo
     settings = Settings(root, host, 8765, tmp_path / "test.db", 30, configured_state_dir=tmp_path / "state")
     base = build_client(settings)
-    return base, TestClient(base.app, client=client_addr)
+    # Single-user mode requires a loopback Host header (DNS-rebinding guard).
+    return base, TestClient(base.app, client=client_addr, base_url="http://127.0.0.1")
 
 
 @pytest.fixture
@@ -489,3 +490,31 @@ def test_codex_builder_sessions_never_see_shell_rows(shell_client, git_repo):
     assert _start(shell_client, w["id"]).status_code == 200
     assert shell_client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions")["n"] == 0
     assert shell_client.app.state.decision.latest_session(w["id"]) is None
+
+
+def test_dns_rebinding_foreign_host_is_refused_even_when_origin_matches(shell_client, git_repo):
+    """A page on evil.example re-resolved to 127.0.0.1: the browser is on
+    loopback and sends Origin == Host == evil.example. Every shell surface,
+    including the read that carries the attach token, must refuse."""
+    w = _workspace(shell_client, git_repo)
+    rebound = {"host": "evil.example:8765", "origin": "http://evil.example:8765", "accept": "application/json"}
+    r = shell_client.post(f"/api/workspaces/{w['id']}/shell", headers=rebound)
+    assert r.status_code == 403 and r.json()["code"] == "HOST_NOT_LOOPBACK", r.text
+    sid = _start(shell_client, w["id"]).json()["session_id"]
+    page = shell_client.get(f"/workspaces/{w['id']}/shell/{sid}", headers=rebound)
+    assert page.status_code == 403 and "pf-token" not in page.text
+    assert shell_client.get(f"/api/workspaces/{w['id']}/shell/{sid}", headers=rebound).status_code == 403
+    token = _attach_token(shell_client, w["id"], sid)
+    with pytest.raises(WebSocketDisconnect) as e:
+        with shell_client.websocket_connect(f"/ws/shell/{sid}", subprotocols=_proto(token),
+                                            headers={"host": "evil.example:8765",
+                                                     "origin": "http://evil.example:8765"}) as ws:
+            ws.receive()
+    assert e.value.code == 4403
+
+
+@pytest.mark.parametrize("host", ["localhost:8765", "127.0.0.1:8765", "[::1]:8765"])
+def test_loopback_host_names_are_accepted(shell_client, git_repo, host):
+    w = _workspace(shell_client, git_repo)
+    r = shell_client.get(f"/api/workspaces/{w['id']}/shell/status", headers={"host": host})
+    assert r.status_code == 200, r.text
