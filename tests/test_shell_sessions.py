@@ -22,6 +22,7 @@ from app.services.shell_sessions import (ExitMarkerParser, ShellError, ShellPoli
                                          build_rcfile, sanitized_env, strip_markers)
 from conftest import build_client
 from tests.pfs_test_helpers import cleanup_test_client
+from tests.workspace_contract import workspace_contract
 
 LOOPBACK = ("127.0.0.1", 50000)
 SAME_ORIGIN = {"origin": "http://testserver"}
@@ -71,8 +72,11 @@ def _workspace(client, git_repo, title="Shell mode"):
     r = client.post("/api/repositories", data={"repo_path": str(repo), "repo_name": "demo", "default_branch": "main"})
     assert r.status_code in (200, 303), r.text
     rid = [x for x in client.get("/api/repositories").json() if x["repo_name"] == "demo"][0]["id"]
+    # New Tasks are V2: TaskDispatchGate needs a FeatureSpec link and the
+    # seven-section contract, same fixture as the other dispatch tests.
     r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": "codex",
-                                               "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+                                               "sandbox_profile": "NONE", "risk_profile": "LOW",
+                                               **workspace_contract(title)}, follow_redirects=False)
     assert r.status_code == 303, r.text
     tid = int(r.headers["location"].split("/")[-1])
     return client.get(f"/api/tasks/{tid}").json()["workspaces"][0]

@@ -10,6 +10,8 @@ import httpx, websockets
 BRANCH = Path(sys.argv[1]).resolve()
 PY = sys.argv[2]
 OUT = Path(sys.argv[3])
+sys.path.insert(0, str(BRANCH))
+from tests.workspace_contract import workspace_contract  # V2 TaskDispatchGate needs spec link + contract
 PORT = 18765
 BASE = f"http://127.0.0.1:{PORT}"
 ORIGIN = {"Origin": BASE}
@@ -117,7 +119,9 @@ def main():
         r = c.post("/api/repositories", data={"repo_path": str(repo), "repo_name": "canary", "default_branch": "main"})
         rid = [x for x in c.get("/api/repositories").json() if x["repo_name"] == "canary"][0]["id"]
         r = c.post("/api/tasks/create", data={"title": "shell canary", "repository_id": rid, "agent": "codex",
-                                              "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+                                              "sandbox_profile": "NONE", "risk_profile": "LOW",
+                                              **workspace_contract("shell canary")}, follow_redirects=False)
+        assert r.status_code == 303, f"task create refused: {r.status_code} {r.text[:300]}"
         tid = int(r.headers["location"].rsplit("/", 1)[1])
         wid = c.get(f"/api/tasks/{tid}").json()["workspaces"][0]["id"]
         page = c.get(f"/workspaces/{wid}").text
