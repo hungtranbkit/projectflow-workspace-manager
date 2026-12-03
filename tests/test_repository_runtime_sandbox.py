@@ -6,6 +6,7 @@ second, potentially-conflicting copy of sandbox semantics. Real docker
 (nginx:alpine, no network pull) for the Test Configuration provisioning
 tests, same convention as sandboxable_repo_factory."""
 from __future__ import annotations
+import shutil
 import subprocess
 
 import pytest
@@ -240,7 +241,16 @@ def test_configured_repo_shows_create_sandbox_on_workspace_page(client, git_repo
 
 
 # --------------------------------------------------------------- real test config
-@pytest.mark.skipif(subprocess.run(["docker", "info"], capture_output=True, timeout=10).returncode != 0, reason="docker daemon not reachable")
+def _docker_reachable() -> bool:
+    # No docker binary is the same "daemon not reachable" case: it must skip
+    # this one real test, not raise FileNotFoundError and abort collection
+    # of the whole suite.
+    if shutil.which("docker") is None:
+        return False
+    return subprocess.run(["docker", "info"], capture_output=True, timeout=10).returncode == 0
+
+
+@pytest.mark.skipif(not _docker_reachable(), reason="docker daemon not reachable")
 def test_test_configuration_pass_provisions_real_isolated_sandbox(client, git_repo):
     root, _ = git_repo
     repo = make_sandboxable_no_contract(root, "sbtest")
