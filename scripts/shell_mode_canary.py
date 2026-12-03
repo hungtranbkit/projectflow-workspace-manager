@@ -67,8 +67,8 @@ def is_status(msg):
 
 
 async def ws_probe(sid, token):
-    url = f"ws://127.0.0.1:{PORT}/ws/shell/{sid}?token={token}"
-    async with websockets.connect(url, additional_headers=ORIGIN) as ws:
+    url = f"ws://127.0.0.1:{PORT}/ws/shell/{sid}"
+    async with websockets.connect(url, additional_headers=ORIGIN, subprotocols=["pf-shell.v1", f"pf-token.{token}"]) as ws:
         hello = json.loads(await ws.recv())
         check("ws hello", hello["type"] == "hello" and hello["session_id"] == sid, json.dumps(hello))
         await ws.send(b"echo canary-$((6*7)) uid=$(id -u) cwd=$(pwd) tty=$(tty)\r")
@@ -92,9 +92,9 @@ async def ws_probe(sid, token):
         return int(re.search(rb"BG=(\d+)", bg).group(1))
 
 
-async def refused(url, headers):
+async def refused(url, headers, token):
     try:
-        async with websockets.connect(url, additional_headers=headers) as ws:
+        async with websockets.connect(url, additional_headers=headers, subprotocols=["pf-shell.v1", f"pf-token.{token}"]) as ws:
             await asyncio.wait_for(ws.recv(), 5)
         return None
     except websockets.exceptions.ConnectionClosed as e:
@@ -132,15 +132,15 @@ def main():
         check("other node refused (fail closed)", r.status_code == 400 and r.json()["code"] == "NODE_NOT_AVAILABLE", r.json()["code"])
         sid = c.post(f"/api/workspaces/{wid}/shell", headers={"accept": "application/json"}).json()["session_id"]
         html = c.get(f"/workspaces/{wid}/shell/{sid}").text
-        token = re.search(r"\?token=' \+ encodeURIComponent\(\"([^\"]+)\"\)", html).group(1)
+        token = re.search(r"'pf-token\.' \+ \"([^\"]+)\"", html).group(1)
         check("shell page: labels + mobile input", all(s in html for s in ("Native Shell", "Gửi + Enter", "Copy selection", "Cancel (Ctrl-C)")))
         bg = asyncio.run(ws_probe(sid, token))
         info = c.get(f"/api/workspaces/{wid}/shell/{sid}").json()
         check("disconnect keeps shell running", info["session"]["status"] == "RUNNING" and info["viewers"] == 0,
               json.dumps({k: info["session"][k] for k in ("status", "command_count", "last_command_exit", "cancel_count")}))
         wsurl = f"ws://127.0.0.1:{PORT}/ws/shell/{sid}"
-        check("ws wrong token refused", asyncio.run(refused(wsurl + "?token=nope", ORIGIN)) in (4403, 403))
-        check("ws cross-origin refused", asyncio.run(refused(wsurl + f"?token={token}", {"Origin": "http://evil.example"})) in (4403, 403))
+        check("ws wrong token refused", asyncio.run(refused(wsurl, ORIGIN, "nope")) in (4403, 403))
+        check("ws cross-origin refused", asyncio.run(refused(wsurl, {"Origin": "http://evil.example"}, token)) in (4403, 403))
         sid2 = c.post(f"/api/workspaces/{wid}/shell", headers={"accept": "application/json"}).json()["session_id"]
         r = c.post(f"/api/workspaces/{wid}/shell", headers={"accept": "application/json"})
         check("capacity cap 2 -> third refused 429", r.status_code == 429, r.json()["code"])
@@ -186,6 +186,8 @@ def main():
         check("restart reconciles to LOST (never RUNNING)", row["status"] == "LOST", row["status"])
     finally:
         stop_server(server)
+    log = (work / "server.log").read_text(errors="replace")
+    check("attach token never in access log", "pf-token" not in log and "token=" not in log)
     import sqlite3
     db = sqlite3.connect(work / "pf.db")
     evidence["audit_events"] = [r for r in db.execute(

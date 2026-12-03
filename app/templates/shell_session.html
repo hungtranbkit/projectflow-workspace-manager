@@ -55,7 +55,8 @@
   {% else %}
   var csrf = (typeof CSRF_TOKEN !== 'undefined') ? CSRF_TOKEN : null;
   var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  var ws = new WebSocket(proto + '//' + location.host + '/ws/shell/{{s.id}}?token=' + encodeURIComponent({{ attach_token | tojson }}));
+  // The attach token rides in Sec-WebSocket-Protocol, never in the URL.
+  var ws = new WebSocket(proto + '//' + location.host + '/ws/shell/{{s.id}}', ['pf-shell.v1', 'pf-token.' + {{ attach_token | tojson }}]);
   ws.binaryType = 'arraybuffer';
   var enc = new TextEncoder();
   var note = document.getElementById('shell-note');

@@ -98,15 +98,21 @@ def test_shell_websocket_rejects_unauthenticated_and_lower_roles(org):
     u, wid = org["users"], org["wid"]
     sid = _post(u["admin"], f"/api/workspaces/{wid}/shell").json()["session_id"]
     page = u["admin"].get(f"/workspaces/{wid}/shell/{sid}").text
-    token = page.split("?token=' + encodeURIComponent(\"", 1)[1].split('"', 1)[0]
+    token = page.split("'pf-token.' + \"", 1)[1].split('"', 1)[0]
+    protos = ["pf-shell.v1", f"pf-token.{token}"]
     from fastapi.testclient import TestClient
     anon = TestClient(org["app"])
     for client in (anon, u["member"], u["outsider"]):
         with pytest.raises(WebSocketDisconnect) as e:
-            with client.websocket_connect(f"/ws/shell/{sid}?token={token}", headers={"origin": "http://testserver"}) as ws:
+            with client.websocket_connect(f"/ws/shell/{sid}", subprotocols=protos, headers={"origin": "http://testserver"}) as ws:
                 ws.receive()
         assert e.value.code == 4403
-    with u["admin"].websocket_connect(f"/ws/shell/{sid}?token={token}", headers={"origin": "http://testserver"}) as ws:
+    # hosted mode: a cross-site page riding the ADMIN's cookies is refused even with the token
+    with pytest.raises(WebSocketDisconnect) as e:
+        with u["admin"].websocket_connect(f"/ws/shell/{sid}", subprotocols=protos, headers={"origin": "http://evil.example"}) as ws:
+            ws.receive()
+    assert e.value.code == 4403
+    with u["admin"].websocket_connect(f"/ws/shell/{sid}", subprotocols=protos, headers={"origin": "http://testserver"}) as ws:
         assert ws.receive_json()["type"] == "hello"
 
 

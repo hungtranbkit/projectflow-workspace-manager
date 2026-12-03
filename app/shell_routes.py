@@ -61,6 +61,20 @@ def origin_matches_host(conn: HTTPConnection) -> bool:
     return conn.headers.get("sec-fetch-site") in (None, "same-origin", "none")
 
 
+WS_SUBPROTOCOL = "pf-shell.v1"
+WS_TOKEN_PREFIX = "pf-token."
+
+
+def attach_token_from(websocket: WebSocket) -> str | None:
+    """The attach token travels as a Sec-WebSocket-Protocol entry
+    ("pf-token.<token>"), never in the URL, so access logs never see it."""
+    for item in (websocket.headers.get("sec-websocket-protocol") or "").split(","):
+        item = item.strip()
+        if item.startswith(WS_TOKEN_PREFIX):
+            return item[len(WS_TOKEN_PREFIX):] or None
+    return None
+
+
 def register_shell_routes(app, *, settings, db, render, templates, current_user, authz_service, org_service,
                           agent_row, require_role, require_read_role,
                           shells: ShellSessionService, privileged: PrivilegedOpsService):
@@ -85,7 +99,11 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
         return "local-single-user"
 
     def ws_authorize(websocket: WebSocket, wid: int) -> str:
-        """WebSockets get no Depends() guard in this app: same rules inline."""
+        """WebSockets get no Depends() guard in this app: same rules inline.
+        Origin must match Host in every auth mode (cross-site WebSocket
+        hijacking), not only in single-user mode."""
+        if not origin_matches_host(websocket):
+            raise ShellError("CROSS_ORIGIN_REFUSED", "cross-origin WebSocket refused", 403)
         actor = local_guard(websocket, mutation=True)
         if settings.auth_mode == "required":
             user = current_user(websocket)
@@ -214,12 +232,12 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
                              f"client={websocket.client.host if websocket.client else '-'}")
             await websocket.close(code=4403)
             return
-        if not shells.verify_attach_token(sid, websocket.query_params.get("token")):
+        if not shells.verify_attach_token(sid, attach_token_from(websocket)):
             shells.audit(sid, "SHELL_ATTACH_REFUSED", f"actor={actor} client={websocket.client.host if websocket.client else '-'}")
             await websocket.close(code=4403)
             return
         live = shells.get(sid)
-        await websocket.accept()
+        await websocket.accept(subprotocol=WS_SUBPROTOCOL)
         if not live or live.closed:
             await websocket.send_json({"type": "exit", "exit_code": row["exit_code"], "status": row["status"],
                                        "reason": row["stop_reason"]})

@@ -350,7 +350,12 @@ def _attach_token(client, wid, sid):
     page = client.get(f"/workspaces/{wid}/shell/{sid}")
     assert page.status_code == 200, page.text
     assert page.headers["cache-control"] == "no-store"
-    return re.search(r"\?token=' \+ encodeURIComponent\(\"([^\"]+)\"\)", page.text).group(1)
+    assert "?token=" not in page.text
+    return re.search(r"'pf-token\.' \+ \"([^\"]+)\"", page.text).group(1)
+
+
+def _proto(token):
+    return ["pf-shell.v1", f"pf-token.{token}"]
 
 
 def _recv_until(ws, pred, limit=400):
@@ -371,7 +376,8 @@ def test_end_to_end_web_shell_roundtrip_status_cancel_and_detach(shell_client, g
     assert r.status_code == 200, r.text
     sid = r.json()["session_id"]
     token = _attach_token(shell_client, w["id"], sid)
-    with shell_client.websocket_connect(f"/ws/shell/{sid}?token={token}", headers=SAME_ORIGIN) as ws:
+    with shell_client.websocket_connect(f"/ws/shell/{sid}", subprotocols=_proto(token), headers=SAME_ORIGIN) as ws:
+        assert ws.accepted_subprotocol == "pf-shell.v1"
         hello = ws.receive_json()
         assert hello["type"] == "hello" and hello["session_id"] == sid
         ws.send_bytes(b"echo pf-$((6*7))\r")
@@ -397,7 +403,7 @@ def test_end_to_end_web_shell_roundtrip_status_cancel_and_detach(shell_client, g
     assert r.json()["stopping"] is True and r.json()["status"] == "EXITED" and r.json()["stop_reason"] == "STOPPED_BY_USER"
     assert live.closed
     ended = shell_client.get(f"/workspaces/{w['id']}/shell/{sid}")
-    assert "?token=" not in ended.text and "STOPPED_BY_USER" in ended.text
+    assert "pf-token." not in ended.text and "STOPPED_BY_USER" in ended.text
     events = [e["action"] for e in shell_client.app.state.db.all(
         "SELECT action FROM workspace_events WHERE entity_type='shell' AND entity_id=? ORDER BY id", (sid,))]
     for expected in ("SHELL_STARTED", "SHELL_ATTACHED", "SHELL_CANCEL", "SHELL_DETACHED", "SHELL_STOP_REQUESTED", "SHELL_EXITED"):
@@ -408,17 +414,21 @@ def test_websocket_refuses_wrong_token_and_cross_origin(shell_client, git_repo):
     w = _workspace(shell_client, git_repo)
     sid = _start(shell_client, w["id"]).json()["session_id"]
     token = _attach_token(shell_client, w["id"], sid)
-    for url, headers in ((f"/ws/shell/{sid}?token=wrong", SAME_ORIGIN),
-                         (f"/ws/shell/{sid}", SAME_ORIGIN),
-                         (f"/ws/shell/{sid}?token={token}", {"origin": "http://evil.example"}),
-                         (f"/ws/shell/{sid}?token={token}", {"origin": "null"})):
+    for protos, headers in ((_proto("wrong"), SAME_ORIGIN),
+                            (["pf-shell.v1"], SAME_ORIGIN),
+                            (_proto(token), {"origin": "http://evil.example"}),
+                            (_proto(token), {"origin": "null"})):
         with pytest.raises(WebSocketDisconnect) as e:
-            with shell_client.websocket_connect(url, headers=headers) as ws:
+            with shell_client.websocket_connect(f"/ws/shell/{sid}", subprotocols=protos, headers=headers) as ws:
                 ws.receive()
         assert e.value.code == 4403
+    # the old query-string transport is not accepted either
+    with pytest.raises(WebSocketDisconnect):
+        with shell_client.websocket_connect(f"/ws/shell/{sid}?token={token}", headers=SAME_ORIGIN) as ws:
+            ws.receive()
     refused = shell_client.app.state.db.one(
         "SELECT COUNT(*) n FROM workspace_events WHERE entity_type='shell' AND entity_id=? AND action='SHELL_ATTACH_REFUSED'", (sid,))
-    assert refused["n"] == 4
+    assert refused["n"] == 5
 
 
 def test_http_refusals_disabled_cross_origin_capacity_and_unknown_node(git_repo, tmp_path, monkeypatch):
