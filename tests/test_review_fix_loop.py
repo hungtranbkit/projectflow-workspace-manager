@@ -12,6 +12,7 @@ from tests.pfs_test_helpers import install_fake_agent_launchers, install_fake_in
 
 from tests.test_autonomous_execution import register, new_change, materialize_task
 from tests.test_worktree_manager import _select_and_create_workspace
+from tests.workspace_contract import configure_backlog_task
 
 
 def envelope(payload):
@@ -317,11 +318,23 @@ def test_fix_required_creates_fix_task_transfers_worktree(client, git_repo):
     result = client.app.state.review_fix_orchestrator.tick(tid)
     assert result["outcome"] == "CODE_REVIEW_RUN"
     result2 = client.app.state.review_fix_orchestrator.tick(tid)
-    assert result2["outcome"] in ("FIX_BUILDER_LAUNCHED", "EXECUTION_FAILED", "FIX_BUILDER_ALREADY_RUNNING"), result2
+    # The FIX Task is a V2 coding Task: it must pass TaskDispatchGate and
+    # actually launch (EXECUTION_FAILED here used to hide SPEC_REQUIRED).
+    assert result2["outcome"] in ("FIX_BUILDER_LAUNCHED", "FIX_BUILDER_ALREADY_RUNNING"), result2
     fix_task_id = result2["fix_task_id"]
     fix_task = client.app.state.db.one("SELECT * FROM tasks WHERE id=?", (fix_task_id,))
+    original = client.app.state.db.one("SELECT * FROM tasks WHERE id=?", (tid,))
     assert fix_task["fix_of_task_id"] == tid
     assert fix_task["task_type"] == "FIX"
+    assert fix_task["task_contract_version"] == "V2"
+    for field in ("spec_change_classification", "spec_feature_id", "spec_version", "spec_requirement_ids",
+                  "spec_acceptance_ids", "spec_invariant_ids"):
+        assert fix_task[field] == original[field], field
+    readiness = client.get(f"/api/tasks/{fix_task_id}/decision").json()["dispatch_readiness"]
+    assert readiness["ready"] is True, readiness
+    assert "[CORRECTNESS/HIGH] wrong return value" in fix_task["implementation_prompt"]
+    assert "should return 42" in fix_task["implementation_prompt"]
+    assert "## RULES" not in fix_task["implementation_prompt"]  # only the seven contract sections
     ws_now = client.app.state.db.one("SELECT * FROM agent_workspaces WHERE id=?", (w["id"],))
     assert ws_now["task_id"] == fix_task_id  # ownership transferred, same branch/worktree_path
     assert ws_now["branch"] == w["branch"]
@@ -521,6 +534,7 @@ def test_legacy_manual_review_runs_unaffected(client, git_repo):
     rid = register(client, repo, "demo")
     r = client.post("/api/tasks", data={"title": "Legacy manual review task", "risk_profile": "LOW"}, follow_redirects=False)
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Legacy manual review task"][0]
+    configure_backlog_task(client, tid, "Legacy manual review task")
     w = _select_and_create_workspace(client, tid, rid, agent="codex")
     r0 = client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
     assert r0.status_code == 303, r0.text
