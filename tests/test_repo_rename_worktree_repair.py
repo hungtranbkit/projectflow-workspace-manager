@@ -22,9 +22,17 @@ def test_renamed_repo_breaks_worktree_without_repair(git_repo):
     moved = root / "demo-moved-raw"
     repo.rename(moved)
     r = subprocess.run(["git", "status", "--porcelain"], cwd=root / "wt1", capture_output=True, text=True)
-    assert r.returncode != 0
-    error = (r.stderr or "").lower()
-    assert "git" in error and "repository" in error
+    # The same failure is worded differently across git versions: older git
+    # follows the gitfile and reports "not a git repository: <repo>/.git/
+    # worktrees/wt1"; newer git (hosted runners) reports "gitfile does not
+    # point to a valid repository: <wt1>/.git". Assert the meaning, not the
+    # wording: git's fatal exit, a broken-repository diagnosis, about wt1.
+    assert r.returncode == 128, r
+    error = (r.stderr or "").strip()
+    assert error.startswith("fatal: "), error
+    assert ("not a git repository" in error
+            or "gitfile does not point to a valid repository" in error), error
+    assert "wt1" in error, error
     moved.rename(repo)  # restore for any fixture teardown expecting the original path
 
 
