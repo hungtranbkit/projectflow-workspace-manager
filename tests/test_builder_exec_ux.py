@@ -61,7 +61,7 @@ def create_and_start(client, title, rid, agent="claude", prompt="", role=""):
     return int(r.headers["location"].split("/")[-1])
 
 
-def test_title_exists_prompt_empty_start_builder_allowed_effective_prompt_is_title(client, git_repo):
+def test_title_only_task_is_refused_and_contract_task_starts_builder(client, git_repo):
     """Title-only dispatch now contradicts ORCH-STD: an empty prompt (with or
     without a spec trace) is refused before any Task or Workspace exists. A
     compliant Task is still START_BUILDER-ready and its Start Builder is

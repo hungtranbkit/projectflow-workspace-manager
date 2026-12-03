@@ -841,7 +841,9 @@ class AutonomousExecutionService:
             dominant = "REPEATED_FAILURE_STOP"
         elif any(o == "WAITING_DEPENDENCY" for o in outcomes) and all(o in ("WAITING_DEPENDENCY", "COMPLETE") for o in outcomes):
             dominant = "WAITING_DEPENDENCY"
-        elif any(o not in ("AUTO_READY", "COMPLETE", "NOT_AUTONOMOUS_TASK") for o in outcomes):
+        # PAST_DEVELOPMENT is progress (review/QA/integration/merge gates
+        # own the Task now), not a blocker.
+        elif any(o not in ("AUTO_READY", "COMPLETE", "NOT_AUTONOMOUS_TASK", "PAST_DEVELOPMENT") for o in outcomes):
             dominant = "BLOCKED"
         else:
             dominant = "NO_READY_TASK"

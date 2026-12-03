@@ -337,11 +337,16 @@ def _fix_task_contract(fix_title: str, original_task: dict, review: dict, ws: di
     EXECUTION_PLAN; the original Task's approved sections bound the rest."""
     original = _contract_sections(original_task.get("implementation_prompt") or "")
     worktree = ws.get("worktree_path") or ""
+    # Findings are named by id and fixed metadata only. Their free-text
+    # title/description (reviewer prose that may say TODO, quote code
+    # with "...", or contain markdown headings) is delivered as quoted
+    # data in the Builder prompt, never inside the validated contract.
     findings = "\n".join(
-        f"- [{f['category']}/{f['severity']}] {f['title']} ({f['file_path'] or 'n/a'}): {f['description']}" for f in blocking
+        f"- Finding #{f['id']} [{f['category']}/{f['severity']}] in {_safe_path(f['file_path'])}" for f in blocking
     ) or "- No HIGH or CRITICAL finding is open; verify the review state before changing code."
     objective = (f"{fix_title}: fix exactly the blocking review findings below and verify each one passes re-review, "
-                 f"while the original Task #{original_task['id']} behavior is preserved.\n{findings}")
+                 f"while the original Task #{original_task['id']} behavior is preserved. "
+                 f"Their full reviewer text is in the FINDING DETAILS of the delivered prompt.\n{findings}")
     baseline = (f"Branch `{ws.get('branch')}` in worktree `{worktree}` at commit {ws.get('last_commit') or 'recorded by ProjectFlow'}, "
                 f"currently FIX_REQUIRED by review #{review['id']} of Task #{original_task['id']}.\n"
                 + original.get("BASELINE", ""))
@@ -361,3 +366,10 @@ def _fix_task_contract(fix_title: str, original_task: dict, review: dict, ws: di
     parts = (("OBJECTIVE", objective), ("BASELINE", baseline), ("SCOPE", scope), ("EXECUTION_PLAN", plan),
              ("CONSTRAINTS", constraints), ("ACCEPTANCE_DOD", acceptance), ("EVIDENCE", evidence))
     return "\n\n".join(f"## {name}\n{body.strip()}" for name, body in parts) + "\n"
+
+
+def _safe_path(value) -> str:
+    """A finding's file path as one inert token for the contract."""
+    import re
+    text = re.sub(r"[^\w./-]", "", str(value or ""))[:200].strip("./")
+    return f"`{text}`" if text else "an unspecified file"
