@@ -187,8 +187,17 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
         actor = local_guard(request, mutation=True)
         shell_row(wid, sid)
         stopped = shells.stop(sid, actor)
+        # Bounded, non-blocking wait so the answer reflects the outcome
+        # (SIGHUP, then SIGKILL after the grace period) rather than "asked".
+        live = shells.get(sid)
+        deadline = asyncio.get_running_loop().time() + shells.policy.stop_grace_seconds + 2.0
+        while live is not None and not live.closed and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.05)
+        await asyncio.sleep(0)  # let on_exit's row update land
+        final = shells.row(sid)
         if wants_json(request):
-            return {"ok": True, "stopping": stopped}
+            return {"ok": True, "stopping": stopped, "status": final["status"], "exit_code": final["exit_code"],
+                    "stop_reason": final["stop_reason"]}
         return RedirectResponse(f"/workspaces/{wid}/shell/{sid}", 303)
 
     @app.websocket("/ws/shell/{sid}")

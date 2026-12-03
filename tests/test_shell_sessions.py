@@ -394,8 +394,8 @@ def test_end_to_end_web_shell_roundtrip_status_cancel_and_detach(shell_client, g
     info = shell_client.get(f"/api/workspaces/{w['id']}/shell/{sid}").json()["session"]
     assert info["command_count"] == 3 and info["last_command_exit"] == 130 and "attach_token_sha256" not in info
     r = shell_client.post(f"/api/workspaces/{w['id']}/shell/{sid}/stop", headers={**SAME_ORIGIN, "accept": "application/json"})
-    assert r.json() == {"ok": True, "stopping": True}
-    assert _wait(lambda: live.closed)
+    assert r.json()["stopping"] is True and r.json()["status"] == "EXITED" and r.json()["stop_reason"] == "STOPPED_BY_USER"
+    assert live.closed
     ended = shell_client.get(f"/workspaces/{w['id']}/shell/{sid}")
     assert "?token=" not in ended.text and "STOPPED_BY_USER" in ended.text
     events = [e["action"] for e in shell_client.app.state.db.all(
