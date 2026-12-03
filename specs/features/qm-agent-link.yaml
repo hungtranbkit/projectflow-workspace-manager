@@ -1,0 +1,73 @@
+schema_version: 1
+id: FEAT-QM-AGENT-LINK
+title: QM Agent Remote Entry
+version: 1
+status: approved
+summary: >
+  ProjectFlow may provide a guarded navigation entry to a separately
+  hosted QM Agent when an operator configures its authorized HTTPS
+  origin. ProjectFlow shows a minimal local health result and sends the
+  browser directly to QM without proxying credentials or application
+  traffic.
+scope:
+  includes:
+    - Operator-configured HTTPS origin validation
+    - QM Agent navigation and status page
+    - Auth-aware status API and fixed-loopback health probe
+  excludes:
+    - Creating/modifying DNS, tunnels, gateway or access policies
+    - Reverse proxying QM traffic through ProjectFlow
+    - Changing QM credentials, database, model provider or auth
+    - Production deployment or merge
+requirements:
+  - id: REQ-QM-001
+    text: >
+      QM navigation and status are unavailable unless an operator has
+      configured a valid HTTPS origin at a public DNS hostname root.
+  - id: REQ-QM-002
+    text: >
+      ProjectFlow links directly to the configured QM origin in a new
+      browsing context with opener and referrer protection; it never
+      proxies QM traffic or credentials.
+  - id: REQ-QM-003
+    text: >
+      QM health checks contact only the fixed loopback web health path,
+      do not follow redirects, and report only healthy/unhealthy.
+  - id: REQ-QM-004
+    text: >
+      When ProjectFlow authentication is required, anonymous users are
+      redirected from the page and rejected by the status API.
+  - id: REQ-QM-005
+    text: >
+      Hosted mode (AUTH_MODE=required) has no instance-operator role, so
+      the QM link, page and status API are never served there, even to
+      signed-in users, and the loopback health probe is rate-limited by
+      a short cache.
+acceptance_criteria:
+  - id: AC-QM-001
+    text: >
+      Missing or invalid configured origin leaves no QM menu entry and
+      the QM page/status endpoint return 404 without probing health.
+  - id: AC-QM-002
+    text: >
+      A valid origin renders the exact link and status page; a failed
+      loopback probe is reported unavailable without response details.
+  - id: AC-QM-003
+    text: >
+      In AUTH_MODE=required, an anonymous status request returns 401
+      and page navigation redirects to the login page.
+  - id: AC-QM-004
+    text: >
+      QM remains on its own HTTPS origin so its auth callbacks,
+      streaming, WebSocket/SSE, cookies, Host and forwarded scheme are
+      not rewritten by ProjectFlow.
+  - id: AC-QM-005
+    text: >
+      In AUTH_MODE=required a signed-in user sees no QM menu entry, the
+      page and status API return 404 without probing health, and repeated
+      status calls within the cache window probe loopback once.
+invariants:
+  - id: INV-QM-001
+    text: >
+      No QM port is exposed or rebound by ProjectFlow, and its own auth
+      and gateway access checks remain responsible for authorization.

@@ -54,6 +54,7 @@
 <a class="nav-item{{ ' active' if _path == '/incidents' or _path.startswith('/incidents/') else '' }}" href="/incidents">Incidents</a>
 <a class="nav-item{{ ' active' if _path == '/agents/live' else '' }}" href="/agents/live">Live Agents</a>
 <a class="nav-item{{ ' active' if _path == '/skills' else '' }}" href="/skills">Plugins &amp; Skills</a>
+{% if qm_authorized_url %}<a class="nav-item{{ ' active' if _path == '/qm-agent' else '' }}" href="/qm-agent">QM Agent</a>{% endif %}
 <details class="nav-section nav-advanced"{{ ' open' if _advanced_active else '' }}>
 <summary class="nav-section-title">Advanced</summary>
 <div class="nav-submenu">

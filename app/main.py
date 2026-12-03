@@ -6,6 +6,7 @@ import json
 import logging
 import secrets
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,6 +54,7 @@ from app.services.change_service import ChangeService, ChangeError, CHANGE_TYPES
 from app.services.change_list_summary_service import ChangeListSummaryService
 from app.services.simple_view_service import SimpleViewService, t as simple_t
 from app.services.auth_service import AuthService, AuthError
+from app.services.qm_agent import normalize_authorized_qm_origin, qm_local_health_ok
 from app.services.organization_service import OrganizationService, OrganizationError, ROLES as ORG_ROLES
 from app.services.authz_service import AuthzService, ROLE_LEVEL
 from app.services.secrets_service import SecretsService, SecretsError
@@ -524,8 +526,28 @@ def create_app(settings=None):
             auth_logger.warning("B0.2_MIGRATION: %s -- no repository was auto-assigned.", migration_result["reason"])
 
     cleanup_worker.start(); agent_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
+    # QM Agent link: a single-operator Dell tool. Hosted mode
+    # (AUTH_MODE=required) has no instance-operator role -- any tenant
+    # member could otherwise see this machine's QM origin -- so, like the
+    # Wayfinder dashboard, it is only served in self-hosted mode.
+    qm_authorized_url = (normalize_authorized_qm_origin(settings.qm_authorized_url)
+                         if settings.auth_mode != "required" else None)
+    _qm_health_cache = {"at": 0.0, "ok": False}
+    _qm_health_lock = threading.Lock()
+    def _qm_health_cached(ttl: float = 5.0) -> bool:
+        # One loopback probe per TTL, serialized, so a request flood cannot
+        # tie up worker threads on a stalled QM listener.
+        with _qm_health_lock:
+            now = time.monotonic()
+            if _qm_health_cache["at"] and now - _qm_health_cache["at"] < ttl:
+                return _qm_health_cache["ok"]
+            ok = bool(qm_local_health_ok())
+            _qm_health_cache.update(at=time.monotonic(), ok=ok)
+            return ok
     def render(request, name, **ctx):
-        resp = templates.TemplateResponse(request=request, name=name, context={"settings": settings, "mode": _ui_mode(request), **ctx})
+        qm_visible_url = qm_authorized_url
+        resp = templates.TemplateResponse(request=request, name=name, context={
+            "settings": settings, "mode": _ui_mode(request), "qm_authorized_url": qm_visible_url, **ctx})
         _apply_mode_cookie(request, resp)
         return resp
 
@@ -2723,6 +2745,23 @@ def create_app(settings=None):
             row["activity_hint"]=activity_summary(row["id"], 160)
             row["possibly_stuck"]=session_possibly_stuck(row)
         return render(request,"agents_live.html",sessions=rows)
+    @app.get("/qm-agent", response_class=HTMLResponse)
+    def qm_agent_page(request: Request):
+        if settings.auth_mode == "required":
+            user = _require_login_redirect(request)
+            if not isinstance(user, dict):
+                return user
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return render(request, "qm_agent.html", qm_authorized_url=qm_authorized_url)
+    @app.get("/api/qm-agent/status")
+    def qm_agent_status(request: Request):
+        if settings.auth_mode == "required" and not current_user(request):
+            raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return JSONResponse({"configured": True, "healthy": _qm_health_cached()},
+                            headers={"Cache-Control": "no-store"})
     @app.get("/workspaces/{wid}/sessions/{sid}",response_class=HTMLResponse)
     def session_detail(request:Request,wid:int,sid:int, _authz: None = Depends(require_read_role("workspace", "wid"))):
         w=agent_row(wid); s=session_row(sid)
