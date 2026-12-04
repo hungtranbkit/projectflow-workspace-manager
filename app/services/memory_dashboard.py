@@ -61,6 +61,14 @@ def configured() -> bool:
 
 
 ADMIN_NOAUTH_DEV_ENV = "PROJECTFLOW_MEMORY_ADMIN_NOAUTH_DEV"
+USERS_ENV = "PROJECTFLOW_MEMORY_DASHBOARD_USERS"
+
+
+def user_allowed(email: str | None) -> bool:
+    """AUTH_MODE=required: memory spans every project/org, so only users explicitly listed
+    (comma-separated emails, case-insensitive) may open it. Empty/unset = nobody (secure default)."""
+    allowed = {e.strip().lower() for e in os.getenv(USERS_ENV, "").split(",") if e.strip()}
+    return bool(email) and email.strip().lower() in allowed
 
 
 def admin_enabled(auth_required: bool = False) -> bool:
@@ -100,9 +108,9 @@ def safe_link(ref: str | None) -> str | None:
     return ref if ref and GH_LINK_RE.match(ref) else None
 
 
-def overview(project: str | None, auth_required: bool = False) -> dict:
+def overview(project: str | None, admin: bool = False) -> dict:
     """Everything the page needs in one bounded pass. Never raises."""
-    out: dict = {"status": "ok", "health": None, "projects": [], "project": None, "admin": admin_enabled(auth_required)}
+    out: dict = {"status": "ok", "health": None, "projects": [], "project": None, "admin": bool(admin)}  # caller decides: token + mode + client eligibility
     try:
         out["health"] = _call("GET", "/v1/health")
         out["projects"] = _call("GET", "/v1/projects").get("projects", [])

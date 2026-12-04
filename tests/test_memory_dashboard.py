@@ -94,6 +94,7 @@ def stub(tmp_path, monkeypatch):
     monkeypatch.setenv(md.READ_TOKEN_ENV, str(tmp_path / "read.token"))
     monkeypatch.delenv(md.ADMIN_TOKEN_ENV, raising=False)
     monkeypatch.delenv(md.ADMIN_NOAUTH_DEV_ENV, raising=False)
+    monkeypatch.delenv(md.USERS_ENV, raising=False)
     yield s
     s.srv.shutdown()
 

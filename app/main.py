@@ -2931,17 +2931,27 @@ def create_app(settings=None):
     # Service-wide (bound to no ProjectFlow repository), so like Wayfinder it
     # is single-user only: never served when visibility is restricted.
     def _memory_guard(request:Request, api:bool=False):
+        """Secure by default. AUTH_MODE=none: single-user self-hosted view (like Wayfinder).
+        AUTH_MODE=required: logged-in AND listed in PROJECTFLOW_MEMORY_DASHBOARD_USERS (memory is
+        cross-org, so org/repo visibility is not enough); everyone else gets 404."""
         if memory_dashboard.mode()!=memory_dashboard.MODE_ON: raise HTTPException(404)
-        if settings.auth_mode == "required" and not current_user(request):
-            if api: raise HTTPException(401,"AUTHENTICATION_REQUIRED")
-            return RedirectResponse("/auth/login",303)
+        if settings.auth_mode == "required":
+            user=current_user(request)
+            if not user:
+                if api: raise HTTPException(401,"AUTHENTICATION_REQUIRED")
+                return RedirectResponse("/auth/login",303)
+            if not memory_dashboard.user_allowed(user.get("email")): raise HTTPException(404)
+            return None
         if _visible_repo_ids(request) is not None: raise HTTPException(404)
         return None
 
-    def _memory_admin_ok(request:Request) -> bool:
+    def _memory_admin_eligible(request:Request) -> bool:
         auth_required=settings.auth_mode=="required"
         if not memory_dashboard.admin_enabled(auth_required): return False
-        if not auth_required and (request.client is None or request.client.host not in ("127.0.0.1","::1")): return False
+        return auth_required or (request.client is not None and request.client.host in ("127.0.0.1","::1"))
+
+    def _memory_admin_ok(request:Request) -> bool:
+        if not _memory_admin_eligible(request): return False
         # same-origin: a cross-site form post cannot make Origin/Referer name our host
         src=request.headers.get("origin") or request.headers.get("referer") or ""
         return bool(src) and urlparse(src).netloc==request.headers.get("host","")
@@ -2950,7 +2960,7 @@ def create_app(settings=None):
     def memory_dashboard_page(request:Request, project:str|None=None, notice:str|None=None):
         redirect=_memory_guard(request)
         if redirect: return redirect
-        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, auth_required=settings.auth_mode=="required")
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, admin=_memory_admin_eligible(request))
         response=render(request,"memory.html",view=view,flag=memory_dashboard.FLAG,
                         notice=notice if notice in ("resolved","released","rejected","error") else None)
         response.headers["Cache-Control"]="no-store"
@@ -2959,7 +2969,7 @@ def create_app(settings=None):
     @app.get("/api/memory/overview")
     def memory_dashboard_api(request:Request, project:str|None=None):
         _memory_guard(request, api=True)
-        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, auth_required=settings.auth_mode=="required")
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, admin=_memory_admin_eligible(request))
         return JSONResponse(view,status_code=200,headers={"Cache-Control":"no-store"})
 
     @app.post("/memory/conflicts/{conflict_id}/resolve")
