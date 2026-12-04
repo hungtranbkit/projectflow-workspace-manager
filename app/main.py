@@ -38,6 +38,7 @@ from app.services.agent_session_manager import AgentSessionManager, SessionError
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
 from app.services import wayfinder_adapter
+from app.services import memory_dashboard
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -2925,6 +2926,61 @@ def create_app(settings=None):
         if plan is None:
             return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})
         return JSONResponse({"ok":True,"plan":plan},headers={"Cache-Control":"no-store"})
+
+    # ---- Memory Dashboard (memanto-pilot, dev). Flag OFF = 404 = rollback.
+    # Service-wide (bound to no ProjectFlow repository), so like Wayfinder it
+    # is single-user only: never served when visibility is restricted.
+    def _memory_guard(request:Request, api:bool=False):
+        if memory_dashboard.mode()!=memory_dashboard.MODE_ON: raise HTTPException(404)
+        if settings.auth_mode == "required" and not current_user(request):
+            if api: raise HTTPException(401,"AUTHENTICATION_REQUIRED")
+            return RedirectResponse("/auth/login",303)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        return None
+
+    @app.get("/memory",response_class=HTMLResponse)
+    def memory_dashboard_page(request:Request, project:str|None=None, notice:str|None=None):
+        redirect=_memory_guard(request)
+        if redirect: return redirect
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None)
+        response=render(request,"memory.html",view=view,flag=memory_dashboard.FLAG,
+                        notice=notice if notice in ("resolved","released","rejected","error") else None)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/memory/overview")
+    def memory_dashboard_api(request:Request, project:str|None=None):
+        _memory_guard(request, api=True)
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None)
+        return JSONResponse(view,status_code=200,headers={"Cache-Control":"no-store"})
+
+    @app.post("/memory/conflicts/{conflict_id}/resolve")
+    def memory_resolve_conflict(request:Request, conflict_id:str, winner:str=Form(...), confirm:str=Form(...),
+                                project:str=Form(""), note:str=Form(""), csrf:None=Depends(_mutating_csrf)):
+        redirect=_memory_guard(request)
+        if redirect: return redirect
+        if not memory_dashboard.admin_enabled(): raise HTTPException(404)
+        if confirm.strip()!=conflict_id: raise HTTPException(400,"CONFIRMATION_MISMATCH")
+        try:
+            memory_dashboard.resolve_conflict(conflict_id,winner,note); state="resolved"
+        except memory_dashboard.GatewayError:
+            state="error"
+        q=urlencode({"project":project,"notice":state}) if memory_dashboard.valid_project(project) else urlencode({"notice":state})
+        return RedirectResponse(f"/memory?{q}",303)
+
+    @app.post("/memory/quarantine/{memory_id}/{action}")
+    def memory_review_quarantine(request:Request, memory_id:str, action:str, confirm:str=Form(...),
+                                 project:str=Form(""), note:str=Form(""), csrf:None=Depends(_mutating_csrf)):
+        redirect=_memory_guard(request)
+        if redirect: return redirect
+        if not memory_dashboard.admin_enabled() or action not in ("release","reject"): raise HTTPException(404)
+        if confirm.strip()!=memory_id: raise HTTPException(400,"CONFIRMATION_MISMATCH")
+        try:
+            memory_dashboard.review_quarantine(memory_id,action,note); state="released" if action=="release" else "rejected"
+        except memory_dashboard.GatewayError:
+            state="error"
+        q=urlencode({"project":project,"notice":state}) if memory_dashboard.valid_project(project) else urlencode({"notice":state})
+        return RedirectResponse(f"/memory?{q}",303)
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):

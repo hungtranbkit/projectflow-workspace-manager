@@ -1,5 +1,12 @@
 # Project Context
 
+## 2026-12-04: Memory Dashboard (memanto-pilot), branch `feat/memory-dashboard-20261204`, flag OFF, dev only
+- New: `app/services/memory_dashboard.py`, `app/templates/memory.html`, and routes `/memory`, `/api/memory/overview`, `POST /memory/conflicts/{id}/resolve`, `POST /memory/quarantine/{id}/{release|reject}` in `app/main.py`.
+- Flag `PROJECTFLOW_MEMORY_DASHBOARD` must be exactly `on`; otherwise every route returns 404 (that is also the rollback). It is single-user only, like Wayfinder (404 when `_visible_repo_ids` is restricted).
+- Env: `PROJECTFLOW_MEMORY_GATEWAY_URL`, `PROJECTFLOW_MEMORY_READ_TOKEN_FILE` (read principal), optional `PROJECTFLOW_MEMORY_ADMIN_TOKEN_FILE`. Review forms appear only when that file is set; mutations need `_mutating_csrf` plus typed-id confirmation, and the gateway re-checks the admin role.
+- Shows health, project filter, current decisions, history (superseded/rejected/expired), conflicts, quarantine, checkpoints with handoff, provenance and source evidence, task/PR link (GitHub https only) and audit. Responsive on PC and mobile. 3 s timeout with a degraded banner.
+- Verified: `tests/test_memory_dashboard.py` 6 + `tests/test_wayfinder.py` 23 = 29 passed. A live dev instance (memanto-pilot `scripts/pf-dev.sh`, 127.0.0.1:18865) rendered against the real gateway; PC and iPhone screenshots are in memanto-pilot `evidence/item6/`. Not deployed and the flag is not set on any service.
+
 ## Current remediation snapshot
 
 - Repository: ProjectFlow Workspace Manager. `AGENTS.md`, `PROJECT.yaml`, and `specs/SPEC.yaml` are the contracts. Work follows one agent, one assigned branch/worktree, and PR + CI; no main changes, self-approval, merge, or deployment.
