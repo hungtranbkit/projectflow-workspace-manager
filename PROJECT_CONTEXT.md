@@ -1,3 +1,16 @@
+## 2026-12-04 (latest): spec §5.1 fencing/completion contracts, bridge fix after Codex review dt_050f969d0b064717 (task dt_d145190a215f4a4f)
+
+- **Fencing.** A local lease re-check cannot fence a distributed send, so the bridge now sends input only with all three of:
+  - a fence authority (D1: PF `orchestration_leases.fence_generation`, **not implemented**; the default returns None);
+  - receiver-advertised capabilities `pf-fence-v1` + `session-pin-v1` (D2: TMCP receiver work, which **no PR implements**; #154 only pins the session);
+  - a receiver acknowledgement of that exact generation.
+
+  Until then every dispatch is BLOCKED before any call. Contracts and acceptance criteria are in PR #137 §5.1.
+- **Base.** Lowercase 40-hex, an existing git object, and an ancestor of the task branch head. The new read-only helpers are in `app/services/git_workspace.py`: `commit_exists`, `commit_is_ancestor`, `branch_head`, `commit_trailer_values`.
+- **Completion.** Requires TMCP execution evidence plus an identity-matched report (key, task, attempt, tmcp task, branch, worktree) plus a commit that exists, is after base, is on the branch, and is attributed with `ProjectFlow-Dispatch: <key>`. It is never inferred from HEAD. A later HEAD makes the evidence STALE.
+- **Tests.** `tests/test_tmcp_dispatch_bridge.py` has 36 tests (disposable git repos). With the harness terminal, B06, git_integration and worktree_manager suites: 77 passed, 0 failed.
+- Slice 2 wiring is **not done** (optional; deferred until D1/D2 exist). Real MCP e2e: NOT_RUN.
+
 ## 2026-12-04 (later): bridge spec revised after Codex review dt_bd557c62e4cb498d (task dt_3cb62875007949b8)
 
 - §5 of `docs/audits/ORCHESTRATION_UPGRADE_AUDIT_20261204.md` was rewritten.

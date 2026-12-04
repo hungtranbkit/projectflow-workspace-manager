@@ -142,7 +142,7 @@ completion: TMCP DONE → PF reads branch HEAD itself; DONE evidence pinned to t
 
 **Gaps (fail closed, not assumed).**
 
-1. **Receiver fencing.** There is no tmux-instance pin until TMCP **#154** lands (draft:
+1. **Receiver fencing.** See §5.1: session pinning (#154) and PF-lease fencing (D1+D2) are both required. There is no tmux-instance pin until TMCP **#154** lands (draft:
    `/send-pinned`, `PINNED_SEND_UNSUPPORTED`). Until then the bridge refuses every dispatch with
    `FENCING_UNAVAILABLE`. **This blocks enabling.**
 2. **Key collision across targets.** TMCP dedup is per key, not per target. A reused key with a
@@ -155,6 +155,62 @@ completion: TMCP DONE → PF reads branch HEAD itself; DONE evidence pinned to t
    `supervise_status` (which may tick) is the only lookup.
 5. **Exact commit.** TMCP does not report a commit. PF must read HEAD itself; a DONE with an unreadable
    HEAD is not accepted (`HEAD_UNREADABLE`).
+
+### 5.1 Fencing and completion contracts (revised after Codex review dt_050f969d0b064717)
+
+**A local lease re-check is not fencing.** The PF lease can be lost after the last local check and
+before the receiver acts on the input. That gap is a distributed TOCTOU, and only the **receiver**
+can close it. TMCP **#154** pins the receiving tmux *instance*. It does **not** fence the PF lease.
+Both protections are required.
+
+**D1 (ProjectFlow, not implemented): fence authority.**
+- `orchestration_leases` gains a monotonic `fence_generation`.
+- The generation is incremented atomically on every successful acquisition, including a takeover
+  after expiry.
+- The holder passes `{authority:"projectflow-supervisor", generation, holder}` with every
+  input-bearing call.
+
+**D2 (Terminal MCP, not in any PR): receiver contract `pf-fence-v1`.**
+- The receiver advertises `pf-fence-v1` and `session-pin-v1` (#154) on a read-only capability
+  surface. Today no such surface exists.
+- `supervise` (and every continuation send for that task) accepts `args.fence`. Inside the same
+  store transaction that would insert the `dt_*` row, the receiver compares the generation with the
+  highest generation durably stored for that authority:
+  - lower → `{"status":"FAILED","error":"FENCE_STALE"}`, nothing persisted, nothing sent;
+  - otherwise → store the max, proceed, and echo `fence:{authority, accepted: generation}`.
+- A task whose authority generation has advanced must not receive further continuations from the
+  older holder.
+- Acceptance for D2:
+  - stale generation rejected before persist;
+  - concurrent equal/higher generations;
+  - generation survives restart;
+  - a continuation from a deposed holder is refused;
+  - no change for callers that do not send a fence while the PF flag is OFF.
+
+**Bridge behaviour until D1 and D2 exist.** The bridge **blocks every dispatch before any call**:
+- `FENCE_AUTHORITY_UNAVAILABLE` (the production default authority returns None);
+- `RECEIVER_FENCING_UNSUPPORTED` (the production default capability set is empty);
+- a receiver that claims the capability but does not echo the generation → `UNCERTAIN
+  FENCE_NOT_ACKNOWLEDGED`, never resent.
+
+**Base commit.**
+- Lowercase 40-hex.
+- An existing git object (`cat-file -e`).
+- An ancestor of the task branch head.
+- Checks use read-only `GitWorkspaceService` helpers.
+
+**Completion (never inferred from HEAD).** DONE only when all of these hold:
+- TMCP state is DONE.
+- TMCP task evidence includes `input_sent_at` plus `execution_accepted_at` or `running_confirmed`.
+- A completion report exists, and its `request_key`, `pf_task_id`, `attempt`, `tmcp_task_id`,
+  `branch` and `worktree` all equal the ledger row.
+- The reported commit is 40-hex, exists, is not the base, descends from the base, and is an ancestor
+  of the task branch head.
+- The commit carries the trailer `ProjectFlow-Dispatch: <request_key>`.
+- Otherwise the row stays non-DONE with an explicit code.
+- Later commits on the branch make the evidence `STALE` (computed live).
+- Open item: the report source. Extend the executor report (`completion_report_parser`, which
+  already has `COMMIT_SHA`) with the identity fields; for now it is an injected callable.
 
 **Slice 1 implemented** (separate draft PR, flag OFF, not wired):
 `app/services/tmcp_dispatch_bridge.py`, tests `tests/test_tmcp_dispatch_bridge.py`.
