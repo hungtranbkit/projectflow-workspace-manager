@@ -66,6 +66,7 @@ from app.services.secrets_service import SecretsService, SecretsError
 from app.services.secret_redaction import redact as secret_redact
 from app.services.email_sender import EmailSenderService
 from app.services.csrf import issue_csrf_token, require_csrf, require_csrf_unless_bearer
+from app.services import ws_guard
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -2978,9 +2979,44 @@ def create_app(settings=None):
     async def session_ws(websocket:WebSocket,sid:int):
         """Browser <-> WebSocket <-> real PTY. VIEW_ONLY connections never
         forward stdin, enforced here server-side regardless of what the
-        client sends (section 15)."""
-        await websocket.accept()
+        client sends (section 15).
+
+        Admission runs BEFORE the handshake is accepted (ws_guard): an Origin,
+        when sent, must match Host; under AUTH_MODE=none the Host must be an
+        IP literal/localhost/allow-listed name (DNS rebinding); under
+        AUTH_MODE=required the caller must be a logged-in member of every org
+        owning the session's workspace -- VIEWER may watch, only MEMBER+ may
+        type or resize. Refusals close with 1008 and are audited."""
         row=db.one("SELECT * FROM agent_sessions WHERE id=?",(sid,))
+        refusal=ws_guard.origin_verdict(websocket.headers.get("origin"), websocket.headers.get("host"))
+        can_write=True
+        if refusal is None and settings.auth_mode!="required":
+            # Rebinding needs a browser, and a browser always sends Origin.
+            if websocket.headers.get("origin") is not None:
+                refusal=ws_guard.host_verdict_without_login(websocket.headers.get("host"))
+        elif refusal is None:
+            user=current_user(websocket)
+            if not user:
+                refusal="AUTHENTICATION_REQUIRED"
+            elif not row:
+                refusal="NOT_FOUND"
+            else:
+                org_ids=authz_service.resolve_organization_ids("workspace",int(row["workspace_id"]))
+                roles=[org_service.member_role(org_id,user["id"]) for org_id in org_ids]
+                if not org_ids or not all(roles):
+                    refusal="NOT_FOUND"  # existence-hiding, same as require_read_role
+                else:
+                    can_write=all(ROLE_LEVEL[r]>=ROLE_LEVEL["MEMBER"] for r in roles)
+        if refusal is not None:
+            if row and ws_guard.should_audit(sid,refusal,time.monotonic()):
+                db.event("agent_session",sid,"SESSION_WS_REFUSED",f"reason={refusal} workspace={row['workspace_id']}")
+            # Accept only to say why (the page shows it), then close: nothing
+            # is subscribed and no input is read.
+            await websocket.accept()
+            await websocket.send_json({"type":"refused","reason":refusal})
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
         live=agent_sessions.get(sid)
         if not row or not live:
             await websocket.send_json({"type":"exit","exit_code":row["exit_code"] if row else None,"status":row["status"] if row else "NOT_FOUND"})
@@ -2998,9 +3034,9 @@ def create_app(settings=None):
                 if "text" in msg and msg["text"] is not None:
                     try: data=json.loads(msg["text"])
                     except ValueError: continue
-                    if data.get("type")=="resize": live.resize(int(data.get("rows",24)),int(data.get("cols",80)))
+                    if data.get("type")=="resize" and can_write: live.resize(int(data.get("rows",24)),int(data.get("cols",80)))
                 elif "bytes" in msg and msg["bytes"] is not None:
-                    if live.mode=="INTERACTIVE" and not live.closed:
+                    if can_write and live.mode=="INTERACTIVE" and not live.closed:
                         try: live.write(msg["bytes"])
                         except SessionError: pass
         except WebSocketDisconnect:
