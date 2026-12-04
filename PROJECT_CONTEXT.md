@@ -8,6 +8,7 @@
 - Env: `PROJECTFLOW_MEMORY_GATEWAY_URL`, `PROJECTFLOW_MEMORY_READ_TOKEN_FILE` (read principal), optional `PROJECTFLOW_MEMORY_ADMIN_TOKEN_FILE`. Review forms appear only when that file is set; mutations need `_mutating_csrf` plus typed-id confirmation, and the gateway re-checks the admin role.
 - Shows health, project filter, current decisions, history (superseded/rejected/expired), conflicts, quarantine, checkpoints with handoff, provenance and source evidence, task/PR link (GitHub https only) and audit. Responsive on PC and mobile. 3 s timeout with a degraded banner.
 - Verified: `tests/test_memory_dashboard.py` 7 + `tests/test_qa_memory_auth_probe.py` 3 + `tests/test_wayfinder.py` 23 + `tests/test_b01_authn.py` 24 = 57 passed. A live dev instance (memanto-pilot `scripts/pf-dev.sh`, 127.0.0.1:18865) rendered against the real gateway; PC and iPhone screenshots are in memanto-pilot `evidence/item6/`. Not deployed and the flag is not set on any service.
+- 2026-12-04 baseline fix: GitHub CI `verify` on PR #135 (run 47344096043) failed 2/1874. The B0.3/B1 route-completeness sweeps (`tests/test_b03_authz.py`, `tests/test_b1_read_isolation.py`) did not account for the 4 memory routes, which are guarded inline (`_memory_guard`/`_memory_admin_ok`), not via Depends. Added them to the manual/list allowlists with the reason. Local: sweeps + memory tests 41 passed. Use `../projectflow-workspace-manager/.venv/bin/python -m pytest` (this worktree has no .venv).
 
 ## Current remediation snapshot
 
