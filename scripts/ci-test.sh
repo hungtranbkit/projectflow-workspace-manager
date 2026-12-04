@@ -21,6 +21,7 @@ case "$tier" in
       tests/test_runtime_preflight.py \
       tests/test_engineering_catalog.py \
       tests/test_pr100_followup_boundaries.py \
+      tests/test_pr_governance.py \
       "$@"
     ;;
   remaining)

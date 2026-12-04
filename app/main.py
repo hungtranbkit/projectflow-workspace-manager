@@ -38,6 +38,7 @@ from app.services.agent_session_manager import AgentSessionManager, SessionError
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
 from app.services import wayfinder_adapter
+from app.services import pr_governance
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -2926,6 +2927,37 @@ def create_app(settings=None):
         if plan is None:
             return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})
         return JSONResponse({"ok":True,"plan":plan},headers={"Cache-Control":"no-store"})
+
+    def _governance_ledger():
+        """PR lifecycle ledger (#133) written by scripts/pr_governance.py.
+        Read-only here; a missing ledger is an honest empty state."""
+        path=Path(os.getenv("PROJECTFLOW_GOVERNANCE_DB") or settings.state_dir/"governance"/"ledger.sqlite3")
+        return pr_governance.Ledger(path) if path.is_file() else None
+
+    @app.get("/governance",response_class=HTMLResponse)
+    def governance_queue(request:Request, show:str="actionable"):
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        # Fleet-wide and bound to no ProjectFlow repository: no tenant scope,
+        # so (like Wayfinder) it is served in single-user mode only.
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_governance_ledger()
+        rows=ledger.queue(include_waiting=show=="all") if ledger else []
+        response=render(request,"governance.html",rows=rows,summary=ledger.summary() if ledger else None,
+                        show="all" if show=="all" else "actionable",policy=pr_governance.POLICY_VERSION)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/governance/queue")
+    def governance_queue_api(request:Request, show:str="actionable"):
+        if settings.auth_mode == "required" and not current_user(request):
+            return JSONResponse({"ok":False,"code":"AUTH_REQUIRED"},status_code=401)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_governance_ledger()
+        if ledger is None:
+            return JSONResponse({"ok":False,"code":"NO_LEDGER"},status_code=404,headers={"Cache-Control":"no-store"})
+        return JSONResponse({"ok":True,"policy":pr_governance.POLICY_VERSION,"summary":ledger.summary(),
+                             "queue":ledger.queue(include_waiting=show=="all")},headers={"Cache-Control":"no-store"})
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
