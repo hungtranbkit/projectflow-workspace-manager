@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 import sys
@@ -36,6 +37,14 @@ FORBIDDEN_MERGE_FLAGS = {"--admin", "--auto", "--force", "-f"}
 COMMENT_URL = re.compile(r"^https://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:pull|issues)/(?P<num>\d+)"
                          r"#(?P<kind>issuecomment|pullrequestreview)-(?P<id>\d+)$")
 READBACK_LIMIT = 65536
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise urllib.error.URLError("redirect refused")
+
+
+_NO_REDIRECT = urllib.request.build_opener(_RefuseRedirect)
 
 
 class GitHub:
@@ -116,7 +125,8 @@ class GitHub:
         if parsed.scheme != "https" or not parsed.hostname or parsed.hostname not in set(allowed_hosts):
             return None
         try:
-            with urllib.request.urlopen(url, timeout=15) as res:  # noqa: S310 - https + allowlisted host
+            # Redirects are refused: a 3xx could leave the allowlisted host.
+            with _NO_REDIRECT.open(url, timeout=15) as res:  # noqa: S310 - https + allowlisted host
                 data = json.loads(res.read(READBACK_LIMIT).decode("utf-8"))
         except Exception:
             return None

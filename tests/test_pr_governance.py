@@ -594,7 +594,7 @@ def test_readback_refuses_unlisted_hosts_and_non_exact_revisions(monkeypatch):
         calls.append(url)
         return Res(bodies[url])
 
-    monkeypatch.setattr(cli.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(cli._NO_REDIRECT, "open", urlopen)
     hosts = ["ok.example.invalid"]
     assert cli.GitHub.readback("https://internal.example.invalid/a", hosts) is None
     assert cli.GitHub.readback("http://ok.example.invalid/a", hosts) is None
@@ -603,6 +603,40 @@ def test_readback_refuses_unlisted_hosts_and_non_exact_revisions(monkeypatch):
     assert cli.GitHub.readback("https://ok.example.invalid/b", hosts) is None  # SHA in free text is not a revision
     assert cli.GitHub.readback("https://ok.example.invalid/c", hosts) is None
     assert cli.GitHub.readback("https://ok.example.invalid/a", []) is None
+
+
+def test_readback_never_follows_redirects():
+    """A real local HTTP 302 to another host must not be followed."""
+    import http.server
+    import threading
+
+    hits = []
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "http://127.0.0.1:1/internal")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    t = threading.Thread(target=srv.handle_request, daemon=True)
+    t.start()
+    try:
+        with pytest.raises(urllib_error()):
+            cli._NO_REDIRECT.open(f"http://127.0.0.1:{srv.server_port}/v", timeout=5)
+    finally:
+        t.join(5)
+        srv.server_close()
+    assert hits == ["/v"]
+
+
+def urllib_error():
+    import urllib.error
+    return urllib.error.URLError
 
 
 def test_review_source_is_labelled():
