@@ -1,3 +1,16 @@
+## 2026-12-04 (later): bridge spec revised after Codex review dt_bd557c62e4cb498d (task dt_3cb62875007949b8)
+
+- §5 of `docs/audits/ORCHESTRATION_UPGRADE_AUDIT_20261204.md` was rewritten.
+  - Use **`supervise` with a stable `idempotency_key`**, not `start`. With the queue OFF, `start` is a plain guarded send and creates no durable task.
+  - Look up by key with `supervise_status idempotency_key`. This is `get_by_key`, which exists on TMCP main and in HP `591b411`.
+  - The API was verified with a probe against the real `DirectTaskSupervisor` on a disposable DB: persist first, same key returns the same task, unknown key returns `UNKNOWN_IDEMPOTENCY_KEY`.
+- Gaps that fail closed:
+  - no receiver fencing until TMCP **#154**, so enabling is blocked;
+  - the existing `TerminalMCPAdapter.dispatch` still uses `start` and is unused;
+  - status reads may tick the task;
+  - TMCP reports no commit, so PF reads HEAD itself.
+- Slice 1 (flag OFF, unwired) is a separate draft PR from branch `agent/claude/tmcp-bridge-slice-dt3c-20261204`.
+
 ## 2026-12-04: orchestration upgrade audit, 12-criterion matrix (branch `agent/claude/orchestration-audit-dt130-20261204`, task dt_130bfb6885624c56)
 
 - **Docs only. No ProjectFlow code changed.** See `docs/audits/ORCHESTRATION_UPGRADE_AUDIT_20261204.md`. It covers main `b1436f9`, the 12-criterion matrix, the P0 table, the target architecture, the bridge spec and the follow-up DAG.

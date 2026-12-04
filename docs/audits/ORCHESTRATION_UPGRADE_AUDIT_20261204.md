@@ -75,9 +75,9 @@ Owner: PF means the control plane (ProjectFlow), TMCP means the execution plane 
 | Item | Finding | Verdict | Action |
 |---|---|---|---|
 | STATUS_PROBE_TIMEOUT | Three root causes reproduced and fixed in **TMCP #164**: probe before persist, own reader refused, inline owner health. HP still runs 591b411, so the bug is live | FAIL (live); fix exists, unmerged | Review/merge #164 (its base #158 is merged) → next HP controller packet → its 10-cold-start canary. Not duplicated here |
-| Follower TTL | `StartedTaskFollower` dropped its thread at `TTL_EXPIRED` (default 900 s) with only the return value: no log, no event. The task stays active with nobody ticking (QueueLoop is OFF). Runtime: the queue has been dormant since 2026-10-08, so this is a **latent** gap with no live impact | FAIL (latent) | Canary in the TMCP companion PR: `queue.follower_expiry_evidence` (default **OFF**) records one durable `FOLLOWER_TTL_EXPIRED` event. Without the flag it adds a WARNING log only |
-| Bridge ID mapping | PF `harness_tasks.external_task_id` + `scripts/harness_monitor_bridge.py` map a monitor goal to a TMCP receipt. **AutonomousExecutionService has no mapping**: it launches local PTYs | FAIL | Spec §5 (no code) |
-| Idempotency | TMCP direct tasks: PASS. PF→TMCP request_key derivation: undefined | partial | Spec §5 |
+| Follower TTL (Codex FIX_REQUIRED addressed: atomic store guard, see TMCP #169) | `StartedTaskFollower` dropped its thread at `TTL_EXPIRED` (default 900 s) with only the return value: no log, no event. The task stays active with nobody ticking (QueueLoop is OFF). Runtime: the queue has been dormant since 2026-10-08, so this is a **latent** gap with no live impact | FAIL (latent) | Canary in the TMCP companion PR: `queue.follower_expiry_evidence` (default **OFF**) records one durable `FOLLOWER_TTL_EXPIRED` event. Without the flag it adds a WARNING log only |
+| Bridge ID mapping | PF `harness_tasks.external_task_id` + `scripts/harness_monitor_bridge.py` map a monitor goal to a TMCP receipt. **AutonomousExecutionService has no mapping**: it launches local PTYs | FAIL | Spec §5 (revised: `supervise` + key lookup); slice 1 ledger in separate draft PR, flag OFF, unwired |
+| Idempotency | TMCP direct tasks: PASS (UNIQUE `idempotency_key`, verified by probe). PF→TMCP key `pf:{task}:{ws}:{attempt}` | partial (slice 1 tests only) | Spec §5 |
 | Replay / reconcile | TMCP: SEND receipt never resent, DISPATCH_UNCERTAIN never auto-resent, `replay_guard.py`. PF: `reconcile_exited_goals` | PASS per plane | Cross-plane reconcile spec §5 |
 | Lease / fencing | PF: `orchestration_leases` single supervisor lease, re-checked before every side effect (`SUPERVISOR_LEASE_LOST`). TMCP: `lease.py` pane lease per send attempt. **tmux-instance fencing is open in TMCP #154** | partial | Land #154 |
 | Exact-commit evidence | PF: PASS (`reviewed_commit`, live STALE). TMCP: none | FAIL cross-plane | Spec §5 |
@@ -99,26 +99,69 @@ Owner: PF means the control plane (ProjectFlow), TMCP means the execution plane 
   primitives only*. A PF-owned task must never also be planned by them. Enforce this with a
   `owner=projectflow` marker on the TMCP side (future).
 
-## 5. Bridge spec (proposed, not implemented)
+## 5. Bridge spec (revised 2026-12-04 after Codex review dt_bd557c62e4cb498d)
+
+**Correction.** The first draft of this section used `terminal_turn start`. That was wrong for the
+live configuration:
+- With the queue OFF (production default), `start` is translated into a guarded plain `send`
+  (`compact_tools.py`: `if not queue_submission_enabled(): … normalized = "send"`).
+- That creates **no durable supervised task**, so there is no task id to reconcile.
+
+**The bridge must use the direct supervised path that is live today:**
+
+| Step | TMCP API (verified in source, TMCP main `5af5c0a`) | Verified how |
+|---|---|---|
+| Dispatch | `terminal_turn action="supervise" target text idempotency_key` → `DirectTaskSupervisor.start` | Code read |
+| Persist-first | `start` inserts the `dt_*` row (`state=DISPATCHING`, `receipt=PERSISTED`) **before** any observe/send | Code read; probe with the real `DirectTaskSupervisor` on a disposable DB: row exists, 0 sends at return |
+| Dedup | `idempotency_key` is `UNIQUE`; a repeat returns the same task with `deduplicated: true` and never resends | Same probe: second start returned the same id with `deduplicated=True` |
+| Lookup by key | `supervise_status idempotency_key=…` → `get_by_key`; an unknown key gives `{"error":"UNKNOWN_IDEMPOTENCY_KEY"}` | Code read; same probe; existing TMCP test `test_status_from_a_new_client_reads_the_same_task` |
+| Deployed? | `get_by_key` introduced in `c073c9b`, which is an ancestor of HP release `591b411` | `git merge-base --is-ancestor` |
+| Status read | `supervise_status task_id=…` (refresh=True **may advance** the task, i.e. it ticks like the loop does; it is not a pure read) | Code read |
+
+**Rules.**
 
 ```
-pf_dispatch(task_id, workspace_id, attempt, head_commit):
-  request_key  = "pf:{task_id}:{workspace_id}:{attempt}"        # stable across PF retries
-  PF row       = tmcp_dispatches(task_id, workspace_id, attempt, request_key UNIQUE,
-                                 tmcp_task_id NULL, base_commit, state=PREPARED)   # persist BEFORE call
-  call         = terminal_turn start(target, text, request_key)  # TMCP dedups on idempotency_key
-  on receipt   → UPDATE state=DISPATCHED, tmcp_task_id=dt_…  (only if lease still current)
-  on timeout   → state=UNCERTAIN; reconcile by GET task by request_key, never resend blindly
-  completion   = TMCP DONE + PF observes branch HEAD == commit named in the completion report
-                 → evidence row pinned to that commit; a later commit makes it STALE (existing rule)
+key        = "pf:{task_id}:{workspace_id}:{attempt}"          # stable; a retry never mints a new key
+persist    → ledger row PREPARED(target, exact 40-hex base_commit) BEFORE any TMCP call
+fence      → PF supervisor lease re-checked immediately before every call that can send input
+send       → supervise(target, text, idempotency_key=key)
+  task returned, same target        → DISPATCHED(tmcp_task_id)
+  task returned, other target       → BLOCKED TARGET_MISMATCH
+  DISPATCH_UNCERTAIN / status BLOCKED → UNCERTAIN, never resent automatically
+  transport error / lost response   → UNCERTAIN
+reconcile (restart, lost response, second dispatch of the same attempt):
+  supervise_status(idempotency_key=key)
+  task found            → apply its state (no send)
+  UNKNOWN_IDEMPOTENCY_KEY → nothing reached the pane (TMCP persists first) → supervise again with the
+                          SAME key; a still-in-flight first call is de-duplicated by TMCP's UNIQUE key
+  lookup error/timeout  → stay UNCERTAIN, fail closed, no send
+completion: TMCP DONE → PF reads branch HEAD itself; DONE evidence pinned to that exact commit;
+            HEAD ≠ completed_commit later → STALE (computed live, never stored)
+            TMCP BLOCKED / WAITING_INPUT → PF BLOCKED with TMCP's reason; FAILED/CANCELLED → FAILED
 ```
 
-Acceptance for a future implementation:
-- crash between PREPARED and DISPATCHED → restart finds one TMCP task, not two;
-- lease lost mid-dispatch → no send;
-- a stale commit flips PASS to STALE;
-- a TMCP BLOCKED marker surfaces as a PF blocking_reason;
-- the `PROJECT_CONTEXT.md` handoff is written.
+**Gaps (fail closed, not assumed).**
+
+1. **Receiver fencing.** There is no tmux-instance pin until TMCP **#154** lands (draft:
+   `/send-pinned`, `PINNED_SEND_UNSUPPORTED`). Until then the bridge refuses every dispatch with
+   `FENCING_UNAVAILABLE`. **This blocks enabling.**
+2. **Key collision across targets.** TMCP dedup is per key, not per target. A reused key with a
+   different target returns the old task. The PF ledger refuses this (`KEY_REUSED_WITH_DIFFERENT_INPUT`)
+   and checks the target returned by TMCP.
+3. **`TerminalMCPAdapter.dispatch` (existing code)** still calls `start`, so with the queue OFF its
+   "task_id" receipt contract cannot be met. It is unused, so it was not changed here. It should be
+   retired or ported to `supervise` when the bridge is wired.
+4. **Read-only receipt endpoint.** The scoped receipt GET for ProjectFlow is part of #154. Until then
+   `supervise_status` (which may tick) is the only lookup.
+5. **Exact commit.** TMCP does not report a commit. PF must read HEAD itself; a DONE with an unreadable
+   HEAD is not accepted (`HEAD_UNREADABLE`).
+
+**Slice 1 implemented** (separate draft PR, flag OFF, not wired):
+`app/services/tmcp_dispatch_bridge.py`, tests `tests/test_tmcp_dispatch_bridge.py`.
+
+Acceptance still open (slice 2, after #154):
+- wire the bridge into `AutonomousExecutionService._launch` behind the flag;
+- end-to-end on a disposable repo/session through a real controller.
 
 ## 6. DAG of follow-up work (checkpoints)
 
