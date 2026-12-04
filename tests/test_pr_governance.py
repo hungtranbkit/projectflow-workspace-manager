@@ -533,29 +533,83 @@ def test_cli_done_needs_github_post_merge_proof_not_envelope_receipt(tmp_path):
 
 def test_cli_deploy_facts_are_fetched_not_claimed(tmp_path, monkeypatch):
     merged = pr(1, state="MERGED", mergeCommit={"oid": M1})
-    led = g.Ledger(tmp_path / "l.db").init()
-    led.record_review(repository=PF, number=1, head_sha=H1, reviewer="codex@hp/r1", verdict="PASS", evidence="x")
+    trees = {M1: "1" * 40, H1: "1" * 40}
     mpath = tmp_path / "manifest.json"
     mpath.write_text(json.dumps(manifest()))
-    env = task(kind="DEPLOY", release_manifest=str(mpath), approval={"reference": comment_url(5, 21)},
-               acceptance={"readback_url": "https://kiosk.example.invalid/version", "evidence": comment_url(5, 22)})
-    epath = tmp_path / "deploy.json"
-    epath.write_text(json.dumps(env))
-    issue5 = f"https://api.github.com/repos/{PF}/issues/5"
-    comments = {"21": {"issue_url": issue5, "body": "looks fine"},  # no APPROVE DEPLOY <commit>
-                "22": {"issue_url": issue5, "body": f"ACCEPTANCE: PASS {M1}"}}
-    trees = {M1: "1" * 40, H1: "1" * 40}
-    monkeypatch.setattr(cli.GitHub, "readback", staticmethod(lambda url: f'{{"revision": "{M1}"}}'))
-    assert run_cli(tmp_path, FakeGH([merged], comments=comments, trees=trees), "task", "complete", str(epath)) == 4
-    comments["21"] = {"issue_url": issue5, "body": f"APPROVE DEPLOY {M1}"}
-    assert run_cli(tmp_path, FakeGH([merged], comments=comments, trees=trees), "task", "complete", str(epath)) == 0
-    monkeypatch.setattr(cli.GitHub, "readback", staticmethod(lambda url: '{"revision": "old"}'))
-    led.rows("SELECT 1")
-    env2 = {**env, "task_id": "t-deploy-2", "pr": 2}
-    (tmp_path / "d2.json").write_text(json.dumps(env2))
-    merged2 = pr(2, state="MERGED", mergeCommit={"oid": M1})
-    led.record_review(repository=PF, number=2, head_sha=H1, reviewer="codex@hp/r1", verdict="PASS", evidence="x")
-    assert run_cli(tmp_path, FakeGH([merged2], comments=comments, trees=trees), "task", "complete", str(tmp_path / "d2.json")) == 4
+    policy = {"repositories": [PF], "merge_scope": [PF], "readback_hosts": ["kiosk.example.invalid"]}
+    issue1, issue5 = (f"https://api.github.com/repos/{PF}/issues/{n}" for n in (1, 5))
+    seen = []
+
+    def readback(url, hosts):
+        seen.append((url, tuple(hosts)))
+        return M1
+
+    monkeypatch.setattr(cli.GitHub, "readback", staticmethod(readback))
+
+    def complete(task_id, approval_body, approval_issue=issue1, accept_issue=issue1):
+        led = g.Ledger(tmp_path / f"{task_id}.db").init()
+        led.record_review(repository=PF, number=1, head_sha=H1, reviewer="codex@hp/r1", verdict="PASS", evidence="x")
+        env = task(task_id=task_id, kind="DEPLOY", release_manifest=str(mpath),
+                   approval={"reference": comment_url(1, 21)},
+                   acceptance={"readback_url": "https://kiosk.example.invalid/version", "evidence": comment_url(1, 22)})
+        path = tmp_path / f"{task_id}.json"
+        path.write_text(json.dumps(env))
+        comments = {"21": {"issue_url": approval_issue, "body": approval_body},
+                    "22": {"issue_url": accept_issue, "body": f"ACCEPTANCE: PASS {M1}"}}
+        pol = tmp_path / "policy.json"
+        pol.write_text(json.dumps(policy))
+        return cli.main(["--db", str(tmp_path / f"{task_id}.db"), "--policy", str(pol), "task", "complete", str(path)],
+                        gh=cli.GitHub(FakeGH([merged], comments=comments, trees=trees)))
+
+    assert complete("d1", "looks fine") == 4  # no APPROVE DEPLOY <commit>
+    assert complete("d2", f"APPROVE DEPLOY {M1}", approval_issue=issue5) == 4  # approval on another PR
+    assert complete("d3", f"APPROVE DEPLOY {M1}", accept_issue=issue5) == 4  # acceptance on another PR
+    assert complete("d4", f"APPROVE DEPLOY {M1}") == 0
+    assert seen[-1] == ("https://kiosk.example.invalid/version", ("kiosk.example.invalid",))
+    monkeypatch.setattr(cli.GitHub, "readback", staticmethod(lambda url, hosts: H2))  # target reports another revision
+    assert complete("d5", f"APPROVE DEPLOY {M1}") == 4
+
+
+def test_readback_refuses_unlisted_hosts_and_non_exact_revisions(monkeypatch):
+    calls = []
+
+    class Res:
+        def __init__(self, body):
+            self.body = body
+
+        def read(self, n):
+            return self.body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    bodies = {"https://ok.example.invalid/a": json.dumps({"revision": M1}).encode(),
+              "https://ok.example.invalid/b": f"deployed {M1} soon".encode(),
+              "https://ok.example.invalid/c": json.dumps({"note": M1}).encode()}
+
+    def urlopen(url, timeout):
+        calls.append(url)
+        return Res(bodies[url])
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", urlopen)
+    hosts = ["ok.example.invalid"]
+    assert cli.GitHub.readback("https://internal.example.invalid/a", hosts) is None
+    assert cli.GitHub.readback("http://ok.example.invalid/a", hosts) is None
+    assert calls == []  # nothing outside the allowlist / https is ever fetched
+    assert cli.GitHub.readback("https://ok.example.invalid/a", hosts) == M1
+    assert cli.GitHub.readback("https://ok.example.invalid/b", hosts) is None  # SHA in free text is not a revision
+    assert cli.GitHub.readback("https://ok.example.invalid/c", hosts) is None
+    assert cli.GitHub.readback("https://ok.example.invalid/a", []) is None
+
+
+def test_review_source_is_labelled():
+    assert assess(pr(), reviews=passed_review())["review_source"] == "ATTESTED"
+    assert assess(pr(reviewDecision="APPROVED"))["review_source"] == "GITHUB"
+    blocked = assess(pr(reviewDecision="APPROVED"), reviews=[{"head_sha": H1, "verdict": "FAIL"}])
+    assert blocked["review"] == "CHANGES_REQUESTED"
 
 
 def test_cli_offline_inventory_cannot_merge(tmp_path):

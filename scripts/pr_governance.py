@@ -18,6 +18,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
 import urllib.request
 import sys
 from pathlib import Path
@@ -107,15 +108,20 @@ class GitHub:
         return out.strip() if code == 0 and g.SHA_RE.match(out.strip()) else None
 
     @staticmethod
-    def readback(url):
-        """GET an https readback endpoint of the deployed target (bounded)."""
-        if not str(url or "").startswith("https://"):
+    def readback(url, allowed_hosts=()):
+        """GET the deployed target's https readback endpoint (bounded). Only
+        hosts in the policy ``readback_hosts`` allowlist are ever fetched;
+        the response must be JSON with an exact ``revision`` or ``commit``."""
+        parsed = urllib.parse.urlsplit(str(url or ""))
+        if parsed.scheme != "https" or not parsed.hostname or parsed.hostname not in set(allowed_hosts):
             return None
         try:
-            with urllib.request.urlopen(url, timeout=15) as res:  # noqa: S310 - https only, operator-configured
-                return res.read(READBACK_LIMIT).decode("utf-8", "replace")
+            with urllib.request.urlopen(url, timeout=15) as res:  # noqa: S310 - https + allowlisted host
+                data = json.loads(res.read(READBACK_LIMIT).decode("utf-8"))
         except Exception:
             return None
+        value = data.get("revision") or data.get("commit") if isinstance(data, dict) else None
+        return value if isinstance(value, str) and g.SHA_RE.match(value) else None
 
     def merge(self, repo, number, head_sha):
         argv = ["gh", "pr", "merge", str(number), "-R", repo, "--merge", "--match-head-commit", head_sha]
@@ -275,7 +281,8 @@ def cmd_supersede(args, gh) -> int:
     return 0
 
 
-def gather_facts(gh: GitHub, ledger: g.Ledger, envelope: dict, artifact_root: Path | None) -> dict:
+def gather_facts(gh: GitHub, ledger: g.Ledger, envelope: dict, artifact_root: Path | None,
+                 readback_hosts=()) -> dict:
     repo, number = envelope["repository"], int(envelope["pr"])
     data = gh.pr(repo, number) or {}
     branch = data.get("baseRefName") or "main"
@@ -313,13 +320,15 @@ def gather_facts(gh: GitHub, ledger: g.Ledger, envelope: dict, artifact_root: Pa
             is_ancestor=lambda fix, commit: gh.is_ancestor(repo, fix, commit))
         facts["release"] = release
         commit = release.get("commit") or ""
+        def on_this_pr(c):  # never an approval/acceptance recorded on another PR or repo
+            return bool(c and c["repo"] == repo and c["number"] == number)
         approval = gh.comment((envelope.get("approval") or {}).get("reference"))
-        facts["approval_verified"] = bool(commit and approval and f"APPROVE DEPLOY {commit}" in approval["body"])
+        facts["approval_verified"] = bool(commit and on_this_pr(approval) and f"APPROVE DEPLOY {commit}" in approval["body"])
         acceptance = envelope.get("acceptance") or {}
-        body = gh.readback(acceptance.get("readback_url"))
-        facts["deployed_revision"] = commit if commit and body and commit in body else None
+        observed = gh.readback(acceptance.get("readback_url"), readback_hosts)
+        facts["deployed_revision"] = observed if observed and observed == commit else None
         evidence = gh.comment(acceptance.get("evidence"))
-        facts["acceptance_verified"] = bool(commit and evidence and commit in evidence["body"]
+        facts["acceptance_verified"] = bool(commit and on_this_pr(evidence) and commit in evidence["body"]
                                             and "ACCEPTANCE: PASS" in evidence["body"])
     return facts
 
@@ -335,7 +344,9 @@ def cmd_task(args, gh) -> int:
         print(json.dumps({"status": "INVALID", "reasons": problems}))
         return 2
     ledger.register_task(envelope)
-    facts = gather_facts(gh, ledger, envelope, Path(args.artifact_root) if args.artifact_root else None)
+    policy = g.load_policy(args.policy)
+    facts = gather_facts(gh, ledger, envelope, Path(args.artifact_root) if args.artifact_root else None,
+                         readback_hosts=policy["readback_hosts"])
     verdict = g.evaluate_completion(envelope, facts)
     ledger.record_completion(envelope["task_id"], envelope.get("claimed_status"), verdict, facts)
     print(json.dumps({"verdict": verdict, "facts": facts}, indent=2, sort_keys=True))

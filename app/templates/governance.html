@@ -30,7 +30,7 @@
     <td><b>{{r.kind}}</b><br><small>{{r.next_action}}</small>{% if r.escalation %}<br><small class="warning">{{r.escalation.code}}{% if r.escalation.link and r.escalation.link.startswith('https://github.com/') %} · <a href="{{r.escalation.link}}" rel="noopener noreferrer">mở</a>{% endif %}</small>{% endif %}</td>
     <td>{% if r.owner %}{{r.owner}}<br><small>lease đến {{r.lease_until}}</small>{% elif r.owner_hint %}{{r.owner_hint}}{% else %}<b>CHƯA CÓ</b>{% endif %}<br><small>lần thử {{r.attempts}}/{{r.max_attempts}}</small></td>
     <td>{{r.age_hours if r.age_hours is not none else '-'}} giờ<br><small>{{r.flags|join(' ')}}</small></td>
-    <td>{{r.ci}} / {{r.mergeable}} / {{r.review}}</td>
+    <td>{{r.ci}} / {{r.mergeable}} / {{r.review}}{% if r.review_source == 'ATTESTED' %} <small title="Ledger receipt; one shared GitHub login (#127), so attested, not authenticated">(attested)</small>{% endif %}</td>
     <td><small>{{r.merge_blockers|join(', ') or '-'}}</small></td>
   </tr>
   {% endfor %}

@@ -228,18 +228,19 @@ def assess_pr(pr: dict, *, repository: str, protection: dict | None, now: int,
 
     # Review: GitHub approval from a non-author, or a ledger receipt bound to
     # this exact head by an identity that never owned the PR.
-    review_state = "NONE"
+    review_state, review_source = "NONE", None
     for r in reviews or []:
         if r.get("head_sha") != head:
             continue
-        review_state = "CHANGES_REQUESTED" if r.get("verdict") == "FAIL" else "PASS"
+        # Ledger receipts are attested, not authenticated (shared login, #127).
+        review_state, review_source = ("CHANGES_REQUESTED" if r.get("verdict") == "FAIL" else "PASS"), "ATTESTED"
         if review_state == "CHANGES_REQUESTED":
             break
     gh_review = str(pr.get("reviewDecision") or "").upper()
     if gh_review == "CHANGES_REQUESTED":
-        review_state = "CHANGES_REQUESTED"
-    elif gh_review == "APPROVED" and review_state == "NONE":
-        review_state = "PASS"
+        review_state, review_source = "CHANGES_REQUESTED", "GITHUB"
+    elif gh_review == "APPROVED" and review_state != "CHANGES_REQUESTED":
+        review_state, review_source = "PASS", "GITHUB"
     if review_state == "CHANGES_REQUESTED":
         flags.append("CHANGES_REQUESTED")
     elif review_state == "NONE":
@@ -312,7 +313,7 @@ def assess_pr(pr: dict, *, repository: str, protection: dict | None, now: int,
         "age_hours": age_h, "idle_hours": idle_h, "owner": effective_owner,
         "author_agent": branch_agent(pr.get("headRefName")), "flags": flags,
         "ci": ci, "checks": checks, "mergeable": mergeable, "merge_state": merge_state,
-        "review": review_state, "protection": prot, "depends_on": depends_on,
+        "review": review_state, "review_source": review_source, "protection": prot, "depends_on": depends_on,
         "superseded_by": superseded_by, "merge_blockers": blockers,
         "technically_merge_ready": technically_ready, "merge_eligible": merge_eligible,
         "next_action": {"kind": kind, "detail": ACTIONS[kind]}, "actionable": actionable,
@@ -726,7 +727,7 @@ class Ledger:
                 "age_hours": round((now - created) / 3600, 1) if created else None,
                 "item_age_hours": round((now - row["created_at"]) / 3600, 1),
                 "flags": a.get("flags", []), "ci": a.get("ci", {}).get("state"),
-                "mergeable": a.get("mergeable"), "review": a.get("review"),
+                "mergeable": a.get("mergeable"), "review": a.get("review"), "review_source": a.get("review_source"),
                 "head_sha": row["head_sha"], "depends_on": a.get("depends_on"),
                 "superseded_by": a.get("superseded_by"), "merge_blockers": a.get("merge_blockers", []),
                 "escalation": json.loads(row["escalation"]) if row["escalation"] else None,
@@ -983,6 +984,7 @@ DEFAULT_POLICY = {
     "default_owner": {},
     "age_limit_hours": AGE_LIMIT_HOURS,
     "max_attempts": MAX_ATTEMPTS,
+    "readback_hosts": [],
 }
 
 

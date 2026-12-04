@@ -62,14 +62,17 @@ Merges go through GitHub branch protection, never around it.
   merge commit whose tree equals the tested head's tree; agent-written
   receipts are ignored. A DEPLOY task's approval (`APPROVE DEPLOY <commit>`)
   and acceptance (`ACCEPTANCE: PASS` + commit) are fetched GitHub comments,
-  and the deployed revision is read from the target's https readback URL.
+  both must be on the task's own repository and PR, and the deployed revision is read as an exact
+  `revision`/`commit` JSON field from an https readback URL whose host is in the policy
+  `readback_hosts` allowlist (empty by default, so no deploy verifies until the owner lists a target).
   Branch protection is re-read immediately before every merge.
 - **Known limit (#127):** all fleet agents and the owner share one GitHub
   login, so a comment proves *what* was recorded and for which exact SHA,
   not *who* wrote it. Review independence and approvals are therefore
   attested and auditable, not cryptographically authenticated, until
-  per-agent identities exist. A real GitHub approval from another login
-  is always accepted.
+  per-agent identities exist. Ledger receipts are labelled `ATTESTED` in
+  the queue/UI; a real GitHub approval (`GITHUB`) from another login is
+  always accepted. Accepted risk, raised by the independent review.
 - **Completion gate:** see `templates/agent-task-contract.md`. PR created is
   not DONE; a claimed DONE that fails is stored as `FALSE_DONE`; a
   verified DONE is terminal; a second task for the same PR is
