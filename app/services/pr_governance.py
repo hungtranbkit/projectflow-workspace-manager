@@ -52,7 +52,8 @@ REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 OWNER_RE = re.compile(r"^[A-Za-z0-9_.:@/+-]{1,120}$")
 SUPERSEDE_RE = re.compile(r"(?i)\bsuperseded\s+by\s+#(\d+)\b")
 
-CHECK_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}
+CHECK_OK = {"SUCCESS", "NEUTRAL", "SKIPPED"}  # acceptable for *reported* (non-required) checks only
+REQUIRED_OK = {"SUCCESS"}  # a required check that is skipped/neutral is not a pass
 CHECK_FAIL = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}
 
 # Next-action kinds. ``actionable`` means a remediation owner can act now;
@@ -147,7 +148,10 @@ def ci_state(checks: dict[str, str], required: list[str] | None) -> dict:
         return {"state": "MISSING", "failing": [], "pending": [], "missing": [], "basis": "none"}
     failing = [n for n in names if checks.get(n) in CHECK_FAIL]
     missing = [n for n in names if n not in checks]
-    pending = [n for n in names if n in checks and checks[n] not in CHECK_OK and checks[n] not in CHECK_FAIL]
+    ok = REQUIRED_OK if required else CHECK_OK
+    # A required check reported as NEUTRAL/SKIPPED never counts as SUCCESS.
+    failing += [n for n in names if required and checks.get(n) in CHECK_OK - REQUIRED_OK]
+    pending = [n for n in names if n in checks and checks[n] not in ok and checks[n] not in CHECK_FAIL and n not in failing]
     # A failing non-required check is still a defect the owner must see.
     extra_failing = [n for n, s in checks.items() if s in CHECK_FAIL and n not in names]
     if failing:
@@ -826,11 +830,13 @@ def validate_task_envelope(envelope: dict) -> list[str]:
 
 
 def evaluate_completion(envelope: dict, facts: dict) -> dict:
-    """``facts`` are read from GitHub by the CLI, never taken from the agent:
-    ``{"pr": {state, merged, head_sha, merge_commit, required_checks:
-    {name: state}, protection_required: [...], review: PASS|...},
-    "post_merge": {commit, exit_code} | None, "merge_commit_on_base": bool,
-    "release": validate_release_manifest(...) | None, "deployed_revision": sha}``.
+    """``facts`` are read by the CLI from GitHub / the deployed target, never
+    taken from the agent's envelope: ``{"pr": {state, head_sha,
+    merge_commit, required_checks: {name: state}, protection_required:
+    [...], review: PASS|...}, "post_merge": {commit, exit_code, source} |
+    None, "merge_commit_on_base": bool, "release": validate_release_manifest
+    (...) | None, "approval_verified": bool, "deployed_revision": sha |
+    None, "acceptance_verified": bool}``.
     Returns status DONE / BLOCKED / IN_PROGRESS / FALSE_DONE / INVALID."""
     problems = validate_task_envelope(envelope)
     if problems:
@@ -850,7 +856,7 @@ def evaluate_completion(envelope: dict, facts: dict) -> dict:
         if not required:
             reasons.append("NO_REQUIRED_CHECKS_DECLARED")
         for name in required:
-            if checks.get(name) not in CHECK_OK:
+            if checks.get(name) not in REQUIRED_OK:
                 reasons.append(f"REQUIRED_CHECK_{name}_{checks.get(name) or 'MISSING'}")
         if pr.get("review") != "PASS":
             reasons.append("REVIEW_" + str(pr.get("review") or "NONE"))
@@ -866,19 +872,17 @@ def evaluate_completion(envelope: dict, facts: dict) -> dict:
             elif post.get("exit_code") != 0:
                 reasons.append("POST_MERGE_CHECK_FAILED")
     if envelope["kind"] == "DEPLOY":
-        approval = envelope.get("approval") or {}
-        if not (approval.get("approved_by") and approval.get("reference")):
+        if not facts.get("approval_verified"):
             reasons.append("DEPLOY_APPROVAL_MISSING")
         release = facts.get("release")
         if not release:
             reasons.append("RELEASE_MANIFEST_NOT_VALIDATED")
         elif not release.get("ready_for_release"):
             reasons.extend("RELEASE_" + e for e in release.get("errors", []) + release.get("pending", []))
-        acceptance = envelope.get("acceptance") or {}
         manifest_commit = (release or {}).get("commit")
         if facts.get("deployed_revision") != manifest_commit or not manifest_commit:
             reasons.append("DEPLOYED_REVISION_UNVERIFIED")
-        if not acceptance.get("evidence"):
+        if not facts.get("acceptance_verified"):
             reasons.append("ACCEPTANCE_EVIDENCE_MISSING")
     if not reasons:
         status = "DONE"

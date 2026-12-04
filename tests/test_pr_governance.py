@@ -379,30 +379,62 @@ def test_artifact_hash_is_checked_against_the_real_file(tmp_path):
     assert "ARTIFACT_PATH_OUTSIDE_ROOT:fw.bin" in esc["errors"]
 
 
-def test_deploy_task_needs_approval_release_and_acceptance():
-    env = task(kind="DEPLOY", release_manifest="m.json", approval={"approved_by": "owner"},
-               acceptance={"observed_revision": H2})
+def test_deploy_task_needs_verified_approval_release_and_acceptance():
+    # Envelope claims alone never satisfy the gate: only CLI-read facts count.
+    env = task(kind="DEPLOY", release_manifest="m.json", approval={"reference": "claimed"},
+               acceptance={"readback_url": "https://x", "evidence": "claimed"})
     release = g.validate_release_manifest(manifest(), is_ancestor=yes)
-    v = g.evaluate_completion(env, facts(release=release, deployed_revision=H2))
+    v = g.evaluate_completion(env, facts(release=release))
     assert v["status"] == "FALSE_DONE"
     assert {"DEPLOY_APPROVAL_MISSING", "DEPLOYED_REVISION_UNVERIFIED", "ACCEPTANCE_EVIDENCE_MISSING"} <= set(v["reasons"])
-    env.update(approval={"approved_by": "owner", "reference": "https://github.com/x/y/issues/1#c"},
-               acceptance={"observed_revision": M1, "evidence": "readback receipt"})
-    assert g.evaluate_completion(env, facts(release=release, deployed_revision=M1))["status"] == "DONE"
+    ok = facts(release=release, deployed_revision=M1, approval_verified=True, acceptance_verified=True)
+    assert g.evaluate_completion(env, ok)["status"] == "DONE"
+    assert "DEPLOYED_REVISION_UNVERIFIED" in g.evaluate_completion(env, {**ok, "deployed_revision": H2})["reasons"]
     pending = g.validate_release_manifest(manifest(physical_acceptance={"required": True, "status": "PENDING"}), is_ancestor=yes)
-    v = g.evaluate_completion(env, facts(release=pending, deployed_revision=M1))
+    v = g.evaluate_completion(env, {**ok, "release": pending})
     assert v["status"] == "FALSE_DONE" and "RELEASE_PHYSICAL_ACCEPTANCE_PENDING" in v["reasons"]
+
+
+@pytest.mark.parametrize("state", ["SKIPPED", "NEUTRAL"])
+def test_required_check_must_be_success_not_skipped_or_neutral(state):
+    a = assess(pr(statusCheckRollup=[{"__typename": "CheckRun", "name": "local-ci/verify", "status": "COMPLETED",
+                                      "conclusion": state}]), reviews=passed_review())
+    assert not a["merge_eligible"] and a["ci"]["state"] == "FAILURE"
+    v = g.evaluate_completion(task(), facts(pr={**facts()["pr"], "required_checks": {"local-ci/verify": state}}))
+    assert v["status"] == "FALSE_DONE" and f"REQUIRED_CHECK_local-ci/verify_{state}" in v["reasons"]
+    # A non-required neutral check is fine when nothing is required.
+    assert g.ci_state({"lint": state}, None)["state"] == "SUCCESS"
 
 
 # ------------------------------------------------------------------ CLI executor
 class FakeGH:
-    def __init__(self, prs, protection=PROTECTED, merge_exit=0, fresh=None):
+    def __init__(self, prs, protection=PROTECTED, merge_exit=0, fresh=None, comments=None, trees=None,
+                 protections=None):
         self.calls = []
         self.prs, self.prot, self.merge_exit = prs, protection, merge_exit
         self.fresh = fresh
+        self.comments = comments or {}
+        self.trees = trees or {}
+        self.protections = list(protections or [])  # successive answers, then self.prot
 
     def __call__(self, argv):
         self.calls.append(argv)
+        if argv[:2] == ["gh", "api"] and "/issues/comments/" in argv[2]:
+            c = self.comments.get(argv[2].rsplit("/", 1)[1])
+            return (0, json.dumps(c), "") if c else (1, "", "404")
+        if argv[:2] == ["gh", "api"] and "/git/commits/" in argv[2]:
+            t = self.trees.get(argv[2].rsplit("/", 1)[1])
+            return (0, t + "\n", "") if t else (1, "", "404")
+        if argv[:2] == ["gh", "api"] and "/compare/" in argv[2]:
+            return 0, "ahead\n", ""  # target branch contains the commit
+        if argv[:2] == ["gh", "api"] and argv[2].endswith("/status"):
+            return 0, json.dumps({"statuses": []}), ""
+        if argv[:2] == ["gh", "api"] and argv[2].endswith("/protection") and self.protections:
+            nxt = self.protections.pop(0)
+            if nxt is None:
+                return 1, "", "HTTP 403"
+            raw = {"required_status_checks": {"contexts": nxt["required_checks"], "strict": True}} if nxt["protected"] else None
+            return (0, json.dumps(raw), "") if raw else (1, "", "gh: Branch not protected (HTTP 404)")
         if argv[:3] == ["gh", "pr", "list"]:
             return 0, json.dumps(self.prs), ""
         if argv[:3] == ["gh", "pr", "view"]:
@@ -450,6 +482,80 @@ def test_cli_refuses_merge_when_head_moved_or_out_of_scope(tmp_path):
     unreadable = FakeGH([pr(1)], protection=None)
     run_cli(tmp_path, unreadable, "reconcile", "--apply-merge")
     assert not [c for c in unreadable.calls if c[:3] == ["gh", "pr", "merge"]]
+
+
+def test_cli_rereads_protection_before_merging(tmp_path):
+    # Protection is readable at reconcile time but removed before the merge decision.
+    fake = FakeGH([pr(1)], protections=[PROTECTED, {"protected": False, "required_checks": []}])
+    fake.prot = {"protected": False, "required_checks": []}
+    g.Ledger(tmp_path / "l.db").init().record_review(repository=PF, number=1, head_sha=H1, reviewer="codex@hp/r",
+                                                       verdict="PASS", evidence="link")
+    run_cli(tmp_path, fake, "reconcile", "--apply-merge")
+    assert not [c for c in fake.calls if c[:3] == ["gh", "pr", "merge"]]
+    refused = g.Ledger(tmp_path / "l.db").rows("SELECT detail FROM events WHERE kind='MERGE_REFUSED'")
+    assert "BRANCH_UNPROTECTED" in refused[0]["detail"]
+
+
+def comment_url(n, cid):
+    return f"https://github.com/{PF}/pull/{n}#issuecomment-{cid}"
+
+
+def test_cli_review_receipt_must_be_a_real_exact_head_comment(tmp_path):
+    good = {"issue_url": f"https://api.github.com/repos/{PF}/issues/1",
+            "body": f"Review of {H1}\nReviewer: codex@hp/r1\nVERDICT: PASS"}
+    fake = FakeGH([pr(1)], comments={"11": good, "12": {**good, "body": "VERDICT: PASS"},
+                                     "13": {**good, "issue_url": f"https://api.github.com/repos/{PF}/issues/2"}})
+    base = ["review", "--repo", PF, "--pr", "1", "--head-sha", H1, "--reviewer", "codex@hp/r1", "--verdict", "PASS"]
+    assert run_cli(tmp_path, fake, *base, "--evidence", "free text") == 2
+    assert run_cli(tmp_path, fake, *base, "--evidence", comment_url(1, 12)) == 2  # no head SHA / reviewer in body
+    assert run_cli(tmp_path, fake, *base, "--evidence", comment_url(1, 13)) == 2  # comment belongs to another PR
+    assert run_cli(tmp_path, fake, *base, "--evidence", comment_url(1, 99)) == 2  # not fetchable
+    assert g.Ledger(tmp_path / "l.db").init().reviews_for(PF, 1) == []
+    assert run_cli(tmp_path, fake, *base, "--evidence", comment_url(1, 11)) == 0
+    assert g.Ledger(tmp_path / "l.db").reviews_for(PF, 1)[0]["evidence"] == comment_url(1, 11)
+
+
+def test_cli_done_needs_github_post_merge_proof_not_envelope_receipt(tmp_path):
+    merged = pr(1, state="MERGED", mergeCommit={"oid": M1})
+    review = {"issue_url": f"https://api.github.com/repos/{PF}/issues/1",
+              "body": f"{H1} Reviewer: codex@hp/r1 VERDICT: PASS"}
+    led = g.Ledger(tmp_path / "l.db").init()
+    led.record_review(repository=PF, number=1, head_sha=H1, reviewer="codex@hp/r1", verdict="PASS",
+                      evidence=comment_url(1, 11))
+    env = tmp_path / "task.json"
+    env.write_text(json.dumps(task(post_merge={"commit": M1, "exit_code": 0})))  # an agent claim: ignored
+    diverged = FakeGH([merged], comments={"11": review}, trees={M1: "1" * 40, H1: "2" * 40})
+    assert run_cli(tmp_path, diverged, "task", "complete", str(env)) == 4
+    same = FakeGH([merged], comments={"11": review}, trees={M1: "1" * 40, H1: "1" * 40})
+    assert run_cli(tmp_path, same, "task", "complete", str(env)) == 0
+    assert led.rows("SELECT status FROM tasks")[0]["status"] == "DONE"
+
+
+def test_cli_deploy_facts_are_fetched_not_claimed(tmp_path, monkeypatch):
+    merged = pr(1, state="MERGED", mergeCommit={"oid": M1})
+    led = g.Ledger(tmp_path / "l.db").init()
+    led.record_review(repository=PF, number=1, head_sha=H1, reviewer="codex@hp/r1", verdict="PASS", evidence="x")
+    mpath = tmp_path / "manifest.json"
+    mpath.write_text(json.dumps(manifest()))
+    env = task(kind="DEPLOY", release_manifest=str(mpath), approval={"reference": comment_url(5, 21)},
+               acceptance={"readback_url": "https://kiosk.example.invalid/version", "evidence": comment_url(5, 22)})
+    epath = tmp_path / "deploy.json"
+    epath.write_text(json.dumps(env))
+    issue5 = f"https://api.github.com/repos/{PF}/issues/5"
+    comments = {"21": {"issue_url": issue5, "body": "looks fine"},  # no APPROVE DEPLOY <commit>
+                "22": {"issue_url": issue5, "body": f"ACCEPTANCE: PASS {M1}"}}
+    trees = {M1: "1" * 40, H1: "1" * 40}
+    monkeypatch.setattr(cli.GitHub, "readback", staticmethod(lambda url: f'{{"revision": "{M1}"}}'))
+    assert run_cli(tmp_path, FakeGH([merged], comments=comments, trees=trees), "task", "complete", str(epath)) == 4
+    comments["21"] = {"issue_url": issue5, "body": f"APPROVE DEPLOY {M1}"}
+    assert run_cli(tmp_path, FakeGH([merged], comments=comments, trees=trees), "task", "complete", str(epath)) == 0
+    monkeypatch.setattr(cli.GitHub, "readback", staticmethod(lambda url: '{"revision": "old"}'))
+    led.rows("SELECT 1")
+    env2 = {**env, "task_id": "t-deploy-2", "pr": 2}
+    (tmp_path / "d2.json").write_text(json.dumps(env2))
+    merged2 = pr(2, state="MERGED", mergeCommit={"oid": M1})
+    led.record_review(repository=PF, number=2, head_sha=H1, reviewer="codex@hp/r1", verdict="PASS", evidence="x")
+    assert run_cli(tmp_path, FakeGH([merged2], comments=comments, trees=trees), "task", "complete", str(tmp_path / "d2.json")) == 4
 
 
 def test_cli_offline_inventory_cannot_merge(tmp_path):

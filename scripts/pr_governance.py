@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
+import urllib.request
 import sys
 from pathlib import Path
 
@@ -30,6 +32,9 @@ DEFAULT_DB = Path(os.getenv("PROJECTFLOW_GOVERNANCE_DB") or
                   Path.home() / ".local/state/projectflow-workspace-manager/governance/ledger.sqlite3")
 DEFAULT_POLICY = Path(__file__).resolve().parents[1] / "config/governance/policy.json"
 FORBIDDEN_MERGE_FLAGS = {"--admin", "--auto", "--force", "-f"}
+COMMENT_URL = re.compile(r"^https://github\.com/(?P<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(?:pull|issues)/(?P<num>\d+)"
+                         r"#(?P<kind>issuecomment|pullrequestreview)-(?P<id>\d+)$")
+READBACK_LIMIT = 65536
 
 
 class GitHub:
@@ -78,6 +83,39 @@ class GitHub:
         if code != 0:
             return {}
         return {s["context"]: str(s["state"]).upper() for s in json.loads(out).get("statuses", [])}
+
+    def comment(self, url):
+        """Fetch a GitHub issue comment or PR review named by its html URL.
+        Returns {repo, number, body, commit_id?} or None (fail closed)."""
+        m = COMMENT_URL.match(url or "")
+        if not m:
+            return None
+        repo, number, kind, cid = m["repo"], int(m["num"]), m["kind"], m["id"]
+        path = (f"repos/{repo}/issues/comments/{cid}" if kind == "issuecomment"
+                else f"repos/{repo}/pulls/{number}/reviews/{cid}")
+        code, out, _ = self.runner(["gh", "api", path])
+        if code != 0:
+            return None
+        data = json.loads(out)
+        if kind == "issuecomment" and not str(data.get("issue_url") or "").endswith(f"/{repo}/issues/{number}"):
+            return None
+        return {"repo": repo, "number": number, "kind": kind, "body": data.get("body") or "",
+                "commit_id": data.get("commit_id"), "state": data.get("state")}
+
+    def tree_of(self, repo, sha):
+        code, out, _ = self.runner(["gh", "api", f"repos/{repo}/git/commits/{sha}", "--jq", ".tree.sha"])
+        return out.strip() if code == 0 and g.SHA_RE.match(out.strip()) else None
+
+    @staticmethod
+    def readback(url):
+        """GET an https readback endpoint of the deployed target (bounded)."""
+        if not str(url or "").startswith("https://"):
+            return None
+        try:
+            with urllib.request.urlopen(url, timeout=15) as res:  # noqa: S310 - https only, operator-configured
+                return res.read(READBACK_LIMIT).decode("utf-8", "replace")
+        except Exception:
+            return None
 
     def merge(self, repo, number, head_sha):
         argv = ["gh", "pr", "merge", str(number), "-R", repo, "--merge", "--match-head-commit", head_sha]
@@ -142,9 +180,9 @@ def cmd_reconcile(args, gh: GitHub) -> int:
         results.append(summary)
         if args.apply_merge:
             merges += apply_merges(ledger, gh, repo, branch, protection, merge_scope)
-    summary = {"run": run_id, "repositories": results, "merges": merges, "queue": ledger.summary()}
+    summary = {"run": run_id, "repositories": results, "merges": merges}
     ledger.finish_run(run_id, summary, now=args.now)
-    print(json.dumps(summary, indent=2, sort_keys=True))
+    print(json.dumps({**summary, "queue": ledger.summary()}, indent=2, sort_keys=True))
     return 0
 
 
@@ -159,7 +197,8 @@ def apply_merges(ledger, gh, repo, branch, protection, merge_scope) -> list[dict
         fresh = gh.pr(repo, item["number"])
         if not fresh or fresh.get("state") != "OPEN":
             continue
-        a = g.assess_pr(fresh, repository=repo, protection=protection, now=g.utcnow(),
+        # Protection is re-read right before the merge decision, never reused.
+        a = g.assess_pr(fresh, repository=repo, protection=gh.protection(repo, branch), now=g.utcnow(),
                         reviews=ledger.reviews_for(repo, item["number"]),
                         supersede=ledger.supersede_for(repo, item["number"]),
                         default_branch=branch, merge_scope=merge_scope)
@@ -204,6 +243,15 @@ def cmd_review(args, gh) -> int:
     pr = gh.pr(args.repo, args.pr)
     if not pr or pr.get("headRefOid") != args.head_sha:
         raise g.GovernanceError("HEAD_SHA_MISMATCH", "review receipt must match the PR's current head")
+    c = gh.comment(args.evidence)
+    if not c or c["repo"] != args.repo or c["number"] != args.pr:
+        raise g.GovernanceError("EVIDENCE_UNVERIFIED", "evidence must be a fetchable comment/review URL on this PR")
+    body = c["body"]
+    if c["kind"] == "pullrequestreview" and c.get("commit_id") != args.head_sha:
+        raise g.GovernanceError("EVIDENCE_STALE", "the GitHub review is for another commit")
+    if args.head_sha not in body or f"Reviewer: {args.reviewer}" not in body or f"VERDICT: {args.verdict}" not in body:
+        raise g.GovernanceError("EVIDENCE_UNVERIFIED",
+                                "comment must contain the exact head SHA, 'Reviewer: <id>' and 'VERDICT: PASS|FAIL'")
     g.Ledger(args.db).init().record_review(repository=args.repo, number=args.pr, head_sha=args.head_sha,
                                            reviewer=args.reviewer, verdict=args.verdict, evidence=args.evidence,
                                            author_agent=g.branch_agent(pr.get("headRefName")))
@@ -245,20 +293,34 @@ def gather_facts(gh: GitHub, ledger: g.Ledger, envelope: dict, artifact_root: Pa
                     "review": review}}
     if merge_commit:
         facts["merge_commit_on_base"] = bool(gh.is_ancestor(repo, merge_commit, branch))
+        # Post-merge proof is read from GitHub, never from the envelope:
+        # required statuses on the merge commit itself, or a merge commit
+        # whose tree is byte-identical to the head that passed them.
         on_commit = gh.commit_checks(repo, merge_commit)
         required = protection.get("required_checks") or []
+        head = data.get("headRefOid")
         if required and all(on_commit.get(n) == "SUCCESS" for n in required):
             facts["post_merge"] = {"commit": merge_commit, "exit_code": 0, "source": "github-status"}
-        elif envelope.get("post_merge"):
-            pm = envelope["post_merge"]
-            facts["post_merge"] = {"commit": pm.get("commit"), "exit_code": pm.get("exit_code"),
-                                   "source": "agent-receipt", "receipt": pm.get("receipt")}
+        elif required and head and all(checks.get(n) == "SUCCESS" for n in required):
+            merged_tree, head_tree = gh.tree_of(repo, merge_commit), gh.tree_of(repo, head)
+            if merged_tree and merged_tree == head_tree:
+                facts["post_merge"] = {"commit": merge_commit, "exit_code": 0, "source": "tested-tree-identical",
+                                       "tree": merged_tree}
     if envelope.get("kind") == "DEPLOY":
         manifest = json.loads(Path(envelope["release_manifest"]).read_text(encoding="utf-8"))
-        facts["release"] = g.validate_release_manifest(
+        release = g.validate_release_manifest(
             manifest, artifact_root=artifact_root,
             is_ancestor=lambda fix, commit: gh.is_ancestor(repo, fix, commit))
-        facts["deployed_revision"] = (envelope.get("acceptance") or {}).get("observed_revision")
+        facts["release"] = release
+        commit = release.get("commit") or ""
+        approval = gh.comment((envelope.get("approval") or {}).get("reference"))
+        facts["approval_verified"] = bool(commit and approval and f"APPROVE DEPLOY {commit}" in approval["body"])
+        acceptance = envelope.get("acceptance") or {}
+        body = gh.readback(acceptance.get("readback_url"))
+        facts["deployed_revision"] = commit if commit and body and commit in body else None
+        evidence = gh.comment(acceptance.get("evidence"))
+        facts["acceptance_verified"] = bool(commit and evidence and commit in evidence["body"]
+                                            and "ACCEPTANCE: PASS" in evidence["body"])
     return facts
 
 

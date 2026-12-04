@@ -16,20 +16,28 @@ ChatGPT, Terminal MCP sessions) carries this envelope. It is enforced by
   "head_sha": "full 40-hex head SHA of the PR you want accepted",
   "claimed_status": "IN_PROGRESS | BLOCKED | DONE",
   "blocker": {"code": "only when BLOCKED", "owner_action": "one minimal owner action"},
-  "post_merge": {"commit": "merge commit SHA", "command": "what ran", "exit_code": 0, "receipt": "sha256 or link"},
   "release_manifest": "DEPLOY only: path to projectflow.release-manifest/v1 JSON",
-  "approval": {"approved_by": "DEPLOY only", "reference": "link to the approval"},
-  "acceptance": {"observed_revision": "DEPLOY only: SHA read back from the live target", "evidence": "receipt link/digest"}
+  "approval": {"reference": "DEPLOY only: GitHub comment URL whose body contains 'APPROVE DEPLOY <manifest commit>'"},
+  "acceptance": {"readback_url": "DEPLOY only: https endpoint of the live target that reports its revision",
+                 "evidence": "DEPLOY only: GitHub comment URL containing the manifest commit and 'ACCEPTANCE: PASS'"}
 }
 ```
+
+The gate reads every fact itself (GitHub PR/statuses/trees/comments and the
+readback URL). Fields in the envelope are claims; nothing in it can make a
+task DONE on its own.
 
 ## Definition of Done (checked by the gate, never self-declared)
 
 - **PR created is not DONE.** A CODE task is DONE only when the PR is
   MERGED, the merged head equals `head_sha`, every required check on that
-  head is SUCCESS, an independent review (GitHub approval or ledger receipt
-  by a non-owner) covers that exact head, the merge commit is on the base
-  branch and a post-merge check bound to the merge commit passed.
+  head is SUCCESS (skipped/neutral do not count), an independent review
+  covers that exact head (GitHub approval, or a ledger receipt whose
+  evidence is a PR comment containing the head SHA, `Reviewer: <id>` and
+  `VERDICT: PASS`, by an identity that never owned the PR), the merge
+  commit is on the base branch, and the post-merge proof comes from GitHub:
+  required statuses on the merge commit, or a merge commit whose tree is
+  identical to the tested head's tree.
 - A DEPLOY task additionally needs an approval reference, a release
   manifest that validates with `ready_for_release: true`, a deployed
   revision read back equal to the manifest commit, and acceptance evidence.

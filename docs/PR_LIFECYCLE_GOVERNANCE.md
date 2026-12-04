@@ -54,6 +54,22 @@ Merges go through GitHub branch protection, never around it.
 - **Superseded** PRs are closed only after `supersede` recorded evidence and
   a successor that exists (open or merged); closing is limited to
   `merge_scope` repos.
+- **Evidence is read, not claimed.** Required checks must be `SUCCESS`
+  (skipped/neutral never count). A ledger review receipt must name a PR
+  comment/review that the CLI fetches and that contains the exact head SHA,
+  `Reviewer: <id>` and `VERDICT: PASS|FAIL` (a GitHub review must be for
+  that commit). Post-merge proof is GitHub statuses on the merge commit or a
+  merge commit whose tree equals the tested head's tree; agent-written
+  receipts are ignored. A DEPLOY task's approval (`APPROVE DEPLOY <commit>`)
+  and acceptance (`ACCEPTANCE: PASS` + commit) are fetched GitHub comments,
+  and the deployed revision is read from the target's https readback URL.
+  Branch protection is re-read immediately before every merge.
+- **Known limit (#127):** all fleet agents and the owner share one GitHub
+  login, so a comment proves *what* was recorded and for which exact SHA,
+  not *who* wrote it. Review independence and approvals are therefore
+  attested and auditable, not cryptographically authenticated, until
+  per-agent identities exist. A real GitHub approval from another login
+  is always accepted.
 - **Completion gate:** see `templates/agent-task-contract.md`. PR created is
   not DONE; a claimed DONE that fails is stored as `FALSE_DONE`; a
   verified DONE is terminal; a second task for the same PR is
