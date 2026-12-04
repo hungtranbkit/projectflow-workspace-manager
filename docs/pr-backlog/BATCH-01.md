@@ -46,7 +46,7 @@ Live baseline was taken at 2026-12-04T13:05:31Z: **454 open PRs in 34 repos** (t
 Per-repo remaining counts are in `INVENTORY.md`. **Nowhere near all PRs are resolved.**
 
 ## Batch 02 plan (next)
-1. **chatgpt-ai-gateway (21)**: first confirm which PRs Codex task dt_d056f8b59f784fd1 owns and mark those ACTIVE_OWNER. Then audit the P0 security items #127 (public edge route gates) and #132 (fail-closed release gate), and the 7 conflicting PRs.
+1. **chatgpt-ai-gateway (21)**: **ON HOLD, repo-level ACTIVE_OWNER.** Codex task dt_d056f8b59f784fd1 is pushing `ops/aigw-restore-p0-20261204` today (no PR). `main` `0204a28` has been stale since 2026-10-20, so main ≠ runtime. #127 `6bdc255` and #132 `da54131` merge cleanly into main, but they must be compared with the runtime branch first. After the P0 restore hands off, audit the P0 security items #127 (public edge route gates) and #132 (fail-closed release gate), and the 7 conflicting PRs.
 2. **terminal-mcp `TRIAGE:REVIEW_CANDIDATE`s** (#69 #74 #76 #94 #99 #110 #123 #124 #155 #161): exact-head CI plus independent verification. Merges of TMCP need the human-approved route (see #141).
 3. **projectflow**: #130 (native shell, READY-like; the M910 canary passed 22/22, but rollout is plan-gated), #123, and the conflicting P0 #98 and #84.
 4. **The 2 archived test repos** (claude-wm-*): the owner must unarchive them to close their PRs.

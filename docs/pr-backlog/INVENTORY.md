@@ -8,11 +8,11 @@ Classes prefixed `TRIAGE:` are automated git/metadata hints, **not audit verdict
 
 | class | open PRs |
 |---|---|
-| TRIAGE:BLOCKED_DEPENDENCY | 140 |
-| TRIAGE:DESIGN_DRAFT | 117 |
-| TRIAGE:NEEDS_FIX | 46 |
-| TRIAGE:REVIEW_CANDIDATE | 35 |
-| ACTIVE_OWNER | 19 |
+| TRIAGE:BLOCKED_DEPENDENCY | 138 |
+| TRIAGE:DESIGN_DRAFT | 104 |
+| TRIAGE:NEEDS_FIX | 44 |
+| ACTIVE_OWNER | 40 |
+| TRIAGE:REVIEW_CANDIDATE | 31 |
 | DESIGN/DRAFT | 3 |
 | NEEDS_FIX | 3 |
 | SUPERSEDED | 2 |
@@ -30,7 +30,7 @@ Classes prefixed `TRIAGE:` are automated git/metadata hints, **not audit verdict
 | offline-pos | 34 | 0 | 0 | 0 |
 | startup-pixel | 34 | 0 | 0 | 0 |
 | rag-engine | 27 | 0 | 0 | 0 |
-| chatgpt-ai-gateway | 21 | 0 | 0 | 0 |
+| chatgpt-ai-gateway | 21 | 0 | 21 | 0 |
 | mesflow-parseflow | 19 | 0 | 0 | 0 |
 | chon-do-thong-minh-platform | 17 | 0 | 0 | 0 |
 | screen-remote | 13 | 1 | 0 | 0 |
@@ -74,27 +74,27 @@ Private repos are redacted: number, head SHA and status only, no title or branch
 | brandagent | 38 | `4936a3d6a6` | D | 4d | FAILURE | UNSTABLE | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #37. |
 | brandagent-mcp | 34 | `c6d3e057f9` | D | 19d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. head contained in open PR(s) [35] |
 | brandagent-mcp | 35 | `b33a20ed79` | D | 6d | SUCCESS | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #34. |
-| chatgpt-ai-gateway | 60 | `7db5a3c4b8` |  | 57d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| chatgpt-ai-gateway | 63 | `501d99ce14` |  | 55d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| chatgpt-ai-gateway | 70 | `73a1f2f117` | D | 54d | SUCCESS | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 82 | `0539472515` | D | 53d | SUCCESS | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 87 | `98d0cf4e4b` | D | 53d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 88 | `90c82e299f` | D | 53d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 92 | `60541892c7` | D | 52d | SUCCESS | DIRTY | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #87. |
-| chatgpt-ai-gateway | 93 | `c5f4adf88e` | D | 52d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 100 | `1e046164aa` |  | 52d | SUCCESS | DIRTY | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #87. |
-| chatgpt-ai-gateway | 101 | `74252ce285` | D | 52d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 104 | `8cb8321545` |  | 52d | SUCCESS | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| chatgpt-ai-gateway | 107 | `dec4197411` | D | 52d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 121 | `52bd252a62` |  | 46d | SUCCESS | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| chatgpt-ai-gateway | 122 | `ed1bd8543f` | D | 46d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 125 | `6e2c68f584` |  | 42d | NONE | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| chatgpt-ai-gateway | 127 | `6bdc255c1e` |  | 42d | NONE | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| chatgpt-ai-gateway | 129 | `9afdbfe854` | D | 42d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 130 | `a1d9940b86` | D | 40d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 131 | `d345a0d017` | D | 35d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 132 | `da5413119e` | D | 35d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| chatgpt-ai-gateway | 133 | `5409fda8d9` | D | 33d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| chatgpt-ai-gateway | 60 | `7db5a3c4b8` |  | 57d | SUCCESS | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 63 | `501d99ce14` |  | 55d | SUCCESS | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 70 | `73a1f2f117` | D | 54d | SUCCESS | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 82 | `0539472515` | D | 53d | SUCCESS | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 87 | `98d0cf4e4b` | D | 53d | NONE | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 88 | `90c82e299f` | D | 53d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 92 | `60541892c7` | D | 52d | SUCCESS | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 93 | `c5f4adf88e` | D | 52d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 100 | `1e046164aa` |  | 52d | SUCCESS | DIRTY | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 101 | `74252ce285` | D | 52d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 104 | `8cb8321545` |  | 52d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 107 | `dec4197411` | D | 52d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 121 | `52bd252a62` |  | 46d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 122 | `ed1bd8543f` | D | 46d | SUCCESS | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 125 | `6e2c68f584` |  | 42d | NONE | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 127 | `6bdc255c1e` |  | 42d | NONE | CLEAN | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 129 | `9afdbfe854` | D | 42d | FAILURE | UNSTABLE | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 130 | `a1d9940b86` | D | 40d | FAILURE | UNSTABLE | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 131 | `d345a0d017` | D | 35d | FAILURE | UNSTABLE | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 132 | `da5413119e` | D | 35d | FAILURE | UNSTABLE | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
+| chatgpt-ai-gateway | 133 | `5409fda8d9` | D | 33d | FAILURE | UNSTABLE | ACTIVE_OWNER | ACTIVE_OWNER hold: Codex task dt_d056f8b59f784fd1 pushing ops/aigw-restore-p0-20261204 (2026-12-04, no PR); main 0204a28 stale since 2026-10 |
 | chon-do-thong-minh-platform | 27 | `032017e28c` |  | 63d | NONE | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
 | chon-do-thong-minh-platform | 79 | `a3ede8de94` |  | 61d | NONE | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
 | chon-do-thong-minh-platform | 80 | `8a2d0f4347` |  | 61d | NONE | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
