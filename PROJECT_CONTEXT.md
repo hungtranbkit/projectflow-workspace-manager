@@ -12,6 +12,14 @@
 
 # Project Context
 
+## PR backlog audit tracker (TMCP dt_a85efbea0be04f1e, 2026-12-04)
+
+- Branch `agent/claude/pr-backlog-audit-20261204` (worktree `~/workspace/.worktrees/pr-backlog-audit-20261204`). It is docs and tools only: `docs/pr-backlog/{README,INVENTORY,BATCH-01}.md`, `docs/pr-backlog/manifest.json`, and `scripts/pr_backlog/{inventory,analyze,classify,table}.py`. Nothing in `app/` changed.
+- The repo is PUBLIC, so the committed manifest redacts PRIVATE-repo rows. The full manifest, decisions, analysis and bare mirrors stay on Dell at `~/.local/share/pr-backlog-audit/` (about 1.7 GB of mirrors).
+- Live baseline: 454 open PRs / 34 repos at 13:05Z. After batch 1 and the ZGH owner closure (13:43:58Z): 369 open. This audit merged PF#131 (`b1436f9`) and closed PF#109, screen-remote#69 and #76 as ALREADY_INTEGRATED. TMCP#141 is READY, but this session's merge was denied by its permission classifier; the admin route is in BATCH-01.
+- zalo-group-hub is owned by TMCP dt_7d3135eedbd54499, whose closure is COMPLETE (82 closed; 10 retained; tag zgh-golden-v290-qa-20261204). Make no ZGH mutations from this audit.
+- Next: batch 02 plan in `docs/pr-backlog/BATCH-01.md` (AIGW → TMCP review candidates → PF → large repos).
+
 ## Current remediation snapshot
 
 - Repository: ProjectFlow Workspace Manager. `AGENTS.md`, `PROJECT.yaml`, and `specs/SPEC.yaml` are the contracts. Work follows one agent, one assigned branch/worktree, and PR + CI; no main changes, self-approval, merge, or deployment.
