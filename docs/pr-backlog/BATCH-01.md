@@ -1,6 +1,6 @@
 # Batch 01: P0 security/dispatch + provable redundancy (2026-12-04)
 
-Live baseline was taken at 2026-12-04T13:05:31Z: **454 open PRs in 34 repos** (the admin snapshot said 456). Re-inventory at 13:30:09Z: **404 open in 35 repos**. The difference is mostly other owners' work (see the counts below).
+Live baseline was taken at 2026-12-04T13:05:31Z: **454 open PRs in 34 repos** (the admin snapshot said 456). Re-inventory at 13:43:58Z: **369 open in 35 repos**. The difference is mostly other owners' work (see the counts below).
 
 ## Actions by this audit (exact SHAs)
 | PR | head | result | evidence |
@@ -28,7 +28,7 @@ Live baseline was taken at 2026-12-04T13:05:31Z: **454 open PRs in 34 repos** (t
 | TMCP [#147](https://github.com/hungtranbkit/terminal-mcp/pull/147), [#134](https://github.com/hungtranbkit/terminal-mcp/pull/134), [#135](https://github.com/hungtranbkit/terminal-mcp/pull/135) | ACTIVE_OWNER (#128 lane) | #147 combines #135 and #146. #146 was superseded, and merged #157 put it on main (2026-12-02); only #135's SSH-Web half is unique. Release owner: close #147 as SUPERSEDED (successor #157 + #135) or rebuild it on main. |
 | TMCP [#159](https://github.com/hungtranbkit/terminal-mcp/pull/159) | ACTIVE_OWNER (HP release) | Its content is already on main (merge-tree no-op; 5/6 commits patch-equivalent). It is staged on HP waiting for a second-account review. |
 | TMCP #163–#166 | ACTIVE_OWNER | They are contained in `integration/p0-candidate-20261203`. Left to that P0 integration owner. |
-| zalo-group-hub (all) | ACTIVE_OWNER | **Exclusive owner: TMCP dt_7d3135eedbd54499.** It is executing an admin-approved closure of 82 PRs plus a golden tag. 10 PRs are retained: #74 #129 #132 #135 #137 #145 #149 #155 #156 #179. This audit independently confirmed #45, #122 and #125 as ALREADY_INTEGRATED: patch-equal on release `ad0584a`, where DATA05A 54/54, CustomerReplyTest 372 and the media-telemetry test 1/1 all pass. Those findings were handed to the owner; this audit made no ZGH mutation. The owner's disposition is on branch `docs/zgh-independent-audit-20261204` @ `5b936e97`. |
+| zalo-group-hub (all) | COMPLETE (owner) | **Exclusive owner: TMCP dt_7d3135eedbd54499.** It finished the admin-approved closure at 13:43Z: 82 PRs closed unmerged, branches kept, golden tag `zgh-golden-v290-qa-20261204` → `ad0584a5`. The ledger is on branch `docs/zgh-pr-closure-20261204` @ `edd9fa2d`. 10 PRs are retained (owned by that task): #74 #129 #132 #135 #137 #145 #149 #155 #156 #179. This audit independently confirmed #45, #122 and #125 as ALREADY_INTEGRATED: patch-equal on release `ad0584a`, where DATA05A 54/54, CustomerReplyTest 372 and the media-telemetry test 1/1 all pass. Those findings were handed to the owner; this audit made no ZGH mutation. The owner's disposition is on branch `docs/zgh-independent-audit-20261204` @ `5b936e97`. |
 
 ## Counts (no double counting)
 | metric | value |
@@ -36,9 +36,9 @@ Live baseline was taken at 2026-12-04T13:05:31Z: **454 open PRs in 34 repos** (t
 | live baseline open (13:05Z) | 454 |
 | merged by this audit | 1 (PF#131) |
 | closed by this audit (already integrated) | 3 (PF#109, SR#69, SR#76) |
-| closed or merged by other owners in the window | 46 ZGH (dt_7d3135eedbd54499, still in progress), 4 mesflow (MESFlow owners) |
-| newly opened in the window | 4 (PF#135, TMCP#168, rag-engine#34, memanto-pilot#1) |
-| current open (13:30Z) | 404 |
+| closed or merged by other owners in the window | 82 ZGH (dt_7d3135eedbd54499, complete), 4 mesflow (MESFlow owners) |
+| newly opened in the window | 5 (PF#135, PF#136 = this tracker, TMCP#168, rag-engine#34, memanto-pilot#1) |
+| current open (13:43:58Z) | **369** (454 − 1 − 3 − 82 − 4 + 5) |
 | blocked (permission) | 1 (TMCP#141) |
 | audited and still open | 19 (of 23 audited rows; ZGH excluded) |
 | not yet audited (`TRIAGE:*` only) | see `INVENTORY.md` class counts |

@@ -1,6 +1,6 @@
-# Open PR inventory — live 2026-12-04T13:30:09+00:00
+# Open PR inventory — live 2026-12-04T13:43:58+00:00
 
-Owner `hungtranbkit`: 75 repos scanned, 35 with open PRs, **404 open PRs**.
+Owner `hungtranbkit`: 75 repos scanned, 35 with open PRs, **369 open PRs**.
 
 Classes prefixed `TRIAGE:` are automated git/metadata hints, **not audit verdicts**. Only rows marked audited carry a verdict.
 
@@ -9,10 +9,10 @@ Classes prefixed `TRIAGE:` are automated git/metadata hints, **not audit verdict
 | class | open PRs |
 |---|---|
 | TRIAGE:BLOCKED_DEPENDENCY | 140 |
-| TRIAGE:DESIGN_DRAFT | 116 |
-| ACTIVE_OWNER | 55 |
+| TRIAGE:DESIGN_DRAFT | 117 |
 | TRIAGE:NEEDS_FIX | 46 |
 | TRIAGE:REVIEW_CANDIDATE | 35 |
+| ACTIVE_OWNER | 19 |
 | DESIGN/DRAFT | 3 |
 | NEEDS_FIX | 3 |
 | SUPERSEDED | 2 |
@@ -25,9 +25,8 @@ Classes prefixed `TRIAGE:` are automated git/metadata hints, **not audit verdict
 | repo | open | audited | ACTIVE_OWNER | TRIAGE:ALREADY_INTEGRATED_CANDIDATE |
 |---|---|---|---|---|
 | terminal-mcp | 57 | 11 | 8 | 0 |
-| zalo-group-hub | 46 | 0 | 46 | 0 |
 | facebook-sales-radar | 44 | 0 | 0 | 0 |
-| projectflow-workspace-manager | 34 | 7 | 1 | 0 |
+| projectflow-workspace-manager | 35 | 7 | 1 | 0 |
 | offline-pos | 34 | 0 | 0 | 0 |
 | startup-pixel | 34 | 0 | 0 | 0 |
 | rag-engine | 27 | 0 | 0 | 0 |
@@ -35,6 +34,7 @@ Classes prefixed `TRIAGE:` are automated git/metadata hints, **not audit verdict
 | mesflow-parseflow | 19 | 0 | 0 | 0 |
 | chon-do-thong-minh-platform | 17 | 0 | 0 | 0 |
 | screen-remote | 13 | 1 | 0 | 0 |
+| zalo-group-hub | 10 | 0 | 10 | 0 |
 | novafactory | 6 | 0 | 0 | 0 |
 | mesflow | 5 | 0 | 0 | 0 |
 | property-intelligence-vn | 5 | 0 | 0 | 0 |
@@ -126,7 +126,7 @@ Private repos are redacted: number, head SHA and status only, no title or branch
 | facebook-sales-radar | 111 | `bfdc3e6582` | D | 40d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | facebook-sales-radar | 135 | `25fc5d6e7f` | D | 39d | NONE | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. head contained in open PR(s) [144, 145, 146, 148, 150] |
 | facebook-sales-radar | 138 | `05ebebef09` |  | 39d | FAILURE | UNSTABLE | TRIAGE:NEEDS_FIX | failing checks on head |
-| facebook-sales-radar | 142 | `96a7e7fb04` |  | 38d | NONE | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
+| facebook-sales-radar | 142 | `96a7e7fb04` |  | 39d | NONE | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
 | facebook-sales-radar | 144 | `2129764fa3` | D | 38d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #135. head contained in open PR(s) [145, 146, 148, 150, 152] |
 | facebook-sales-radar | 145 | `a36b6166d7` | D | 38d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #144. head contained in open PR(s) [146, 148, 150, 152, 154] |
 | facebook-sales-radar | 146 | `fbe592899c` | D | 37d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #145. |
@@ -162,10 +162,10 @@ Private repos are redacted: number, head SHA and status only, no title or branch
 | facebook-sales-radar | 191 | `ca24149af5` | D | 28d | SUCCESS | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #187. |
 | jobradar | 14 | `a41c06a9b6` | D | 46d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | memanto-pilot | 1 | `e85bc6b530` | D | 0d | NONE | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| mesflow | 46 | `61ff1c17c0` |  | 55d | PENDING | UNSTABLE | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| mesflow | 48 | `57bb731bed` |  | 54d | PENDING | UNSTABLE | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
+| mesflow | 46 | `61ff1c17c0` |  | 55d | SUCCESS | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
+| mesflow | 48 | `57bb731bed` |  | 54d | SUCCESS | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
 | mesflow | 53 | `a88f185af8` | D | 15d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| mesflow | 71 | `3b0dd1aa80` |  | 1d | PENDING | UNSTABLE | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
+| mesflow | 71 | `3b0dd1aa80` |  | 1d | SUCCESS | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
 | mesflow | 88 | `67b7b32496` | D | 0d | PENDING | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | mesflow-esp32-kiosk | 52 | `731656b2f4` | D | 1d | SUCCESS | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | mesflow-esp32-kiosk | 67 | `8fcc398d45` | D | 1d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
@@ -237,40 +237,41 @@ Private repos are redacted: number, head SHA and status only, no title or branch
 | offline-pos | 56 | `26c9dce566` | D | 30d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #55. |
 | offline-pos | 57 | `349a1b41b0` | D | 20d | NONE | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | project-standards | 8 | `1b9e739107` | D | 35d | SUCCESS | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 37 | `db7dbbb021` | D | 26d | FAILURE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 38 | `8537d9b9af` | D | 19d | FAILURE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 47 | `e0d2bceda8` |  | 17d | SUCCESS | UNKNOWN | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| projectflow-workspace-manager | 51 | `b2afeaa88b` |  | 17d | SUCCESS | UNKNOWN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| projectflow-workspace-manager | 53 | `63722f1f93` | D | 17d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 54 | `00a768c92b` | D | 16d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 58 | `34751aa6cd` | D | 13d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 66 | `b3a0692f23` |  | 12d | SUCCESS | UNKNOWN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| projectflow-workspace-manager | 71 | `ccdbe9e38e` |  | 12d | SUCCESS | UNKNOWN | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| projectflow-workspace-manager | 74 | `f6b0861820` | D | 11d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 82 | `653abdcda2` | D | 10d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 84 | `851c3d20d8` |  | 9d | SUCCESS | UNKNOWN | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| projectflow-workspace-manager | 85 | `8918c52c34` |  | 9d | SUCCESS | UNKNOWN | DESIGN/DRAFT ✔ | #83 owner: decide whether canary evidence belongs on main; if not, close #85/#87/#88 together citing #83 acceptance record |
-| projectflow-workspace-manager | 87 | `4d548f2041` |  | 9d | SUCCESS | UNKNOWN | DESIGN/DRAFT ✔ | same as #85 |
-| projectflow-workspace-manager | 88 | `129b171f43` |  | 9d | SUCCESS | UNKNOWN | DESIGN/DRAFT ✔ | same as #85; do not merge root-level canary files |
-| projectflow-workspace-manager | 94 | `cb833344c4` |  | 9d | SUCCESS | UNKNOWN | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| projectflow-workspace-manager | 96 | `b28d8e73c7` | D | 9d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. head contained in open PR(s) [99, 102, 107] |
-| projectflow-workspace-manager | 98 | `06dfd385ab` | D | 8d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 99 | `707d96d20c` | D | 8d | NONE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. head contained in open PR(s) [102, 107] |
+| projectflow-workspace-manager | 37 | `db7dbbb021` | D | 26d | FAILURE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 38 | `8537d9b9af` | D | 19d | FAILURE | BEHIND | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 47 | `e0d2bceda8` |  | 17d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
+| projectflow-workspace-manager | 51 | `b2afeaa88b` |  | 17d | SUCCESS | BEHIND | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
+| projectflow-workspace-manager | 53 | `63722f1f93` | D | 17d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 54 | `00a768c92b` | D | 16d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 58 | `34751aa6cd` | D | 13d | NONE | BEHIND | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 66 | `b3a0692f23` |  | 12d | SUCCESS | BEHIND | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
+| projectflow-workspace-manager | 71 | `ccdbe9e38e` |  | 12d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
+| projectflow-workspace-manager | 74 | `f6b0861820` | D | 11d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 82 | `653abdcda2` | D | 10d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 84 | `851c3d20d8` |  | 9d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
+| projectflow-workspace-manager | 85 | `8918c52c34` |  | 9d | SUCCESS | BEHIND | DESIGN/DRAFT ✔ | #83 owner: decide whether canary evidence belongs on main; if not, close #85/#87/#88 together citing #83 acceptance record |
+| projectflow-workspace-manager | 87 | `4d548f2041` |  | 9d | SUCCESS | BEHIND | DESIGN/DRAFT ✔ | same as #85 |
+| projectflow-workspace-manager | 88 | `129b171f43` |  | 9d | SUCCESS | BEHIND | DESIGN/DRAFT ✔ | same as #85; do not merge root-level canary files |
+| projectflow-workspace-manager | 94 | `cb833344c4` |  | 9d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
+| projectflow-workspace-manager | 96 | `b28d8e73c7` | D | 9d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. head contained in open PR(s) [99, 102, 107] |
+| projectflow-workspace-manager | 98 | `06dfd385ab` | D | 8d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 99 | `707d96d20c` | D | 8d | NONE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. head contained in open PR(s) [102, 107] |
 | projectflow-workspace-manager | 101 | `0fc5005ae8` | D | 6d | NONE | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | projectflow-workspace-manager | 102 | `00d4b812a0` | D | 6d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #99. head contained in open PR(s) [107] |
-| projectflow-workspace-manager | 105 | `3a363bc7ce` |  | 6d | SUCCESS | UNKNOWN | SUPERSEDED ✔ | keep until #108 merges; then close as integrated via #108 |
+| projectflow-workspace-manager | 105 | `3a363bc7ce` |  | 6d | SUCCESS | BEHIND | SUPERSEDED ✔ | keep until #108 merges; then close as integrated via #108 |
 | projectflow-workspace-manager | 106 | `b2961d16d2` |  | 5d | SUCCESS | CLEAN | SUPERSEDED ✔ | keep until #108 merges; then close |
 | projectflow-workspace-manager | 107 | `534ad5d005` | D | 5d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #102. |
-| projectflow-workspace-manager | 108 | `b2961d16d2` |  | 5d | SUCCESS | UNKNOWN | NEEDS_FIX ✔ | rebase #108 (and TMCP #144) on current main, rerun local-ci/verify on exact head |
+| projectflow-workspace-manager | 108 | `b2961d16d2` |  | 5d | SUCCESS | DIRTY | NEEDS_FIX ✔ | rebase #108 (and TMCP #144) on current main, rerun local-ci/verify on exact head |
 | projectflow-workspace-manager | 113 | `6dd449e0b0` |  | 4d | NONE | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #47. |
-| projectflow-workspace-manager | 116 | `1b9136e8c1` | D | 3d | FAILURE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 119 | `cdb57bc6d1` | D | 2d | FAILURE | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 116 | `1b9136e8c1` | D | 3d | FAILURE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 119 | `cdb57bc6d1` | D | 2d | FAILURE | DIRTY | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | projectflow-workspace-manager | 120 | `8625404168` | D | 2d | FAILURE | UNSTABLE | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| projectflow-workspace-manager | 123 | `151c07221d` |  | 2d | SUCCESS | UNKNOWN | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
-| projectflow-workspace-manager | 130 | `984f22e885` |  | 1d | SUCCESS | UNKNOWN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
-| projectflow-workspace-manager | 132 | `2402a00542` | D | 0d | SUCCESS | UNKNOWN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 123 | `151c07221d` |  | 2d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
+| projectflow-workspace-manager | 130 | `984f22e885` |  | 1d | SUCCESS | BEHIND | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
+| projectflow-workspace-manager | 132 | `2402a00542` | D | 0d | SUCCESS | BEHIND | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | projectflow-workspace-manager | 134 | `84f3e24bc8` |  | 0d | PENDING | BEHIND | ACTIVE_OWNER ✔ | leave to owner |
 | projectflow-workspace-manager | 135 | `3c64dd23e2` | D | 0d | PENDING | BEHIND | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
+| projectflow-workspace-manager | 136 | `a4ac7f21e7` | D | 0d | PENDING | BEHIND | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | property-intelligence-vn | 8 | `684c73fad1` |  | 56d | NONE | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
 | property-intelligence-vn | 22 | `ebcc39e11d` |  | 54d | NONE | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
 | property-intelligence-vn | 24 | `763f5265bc` |  | 46d | NONE | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
@@ -403,7 +404,7 @@ Private repos are redacted: number, head SHA and status only, no title or branch
 | terminal-mcp | 127 | `41ed981b0c` | D | 9d | NONE | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
 | terminal-mcp | 132 | `173778cadf` |  | 9d | NONE | CLEAN | TRIAGE:REVIEW_CANDIDATE | non-draft, merges cleanly; needs exact-head gates + review |
 | terminal-mcp | 134 | `aedc1bc2d4` |  | 8d | SUCCESS | CLEAN | ACTIVE_OWNER ✔ | release owner |
-| terminal-mcp | 135 | `3f8595dddd` |  | 7d | SUCCESS | CLEAN | ACTIVE_OWNER ✔ | release owner |
+| terminal-mcp | 135 | `3f8595dddd` |  | 8d | SUCCESS | CLEAN | ACTIVE_OWNER ✔ | release owner |
 | terminal-mcp | 136 | `a76dad35a8` |  | 7d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
 | terminal-mcp | 137 | `9dbfe54d36` | D | 7d | SUCCESS | CLEAN | TRIAGE:BLOCKED_DEPENDENCY | stacked on open PR #136. head contained in open PR(s) [140] |
 | terminal-mcp | 139 | `71cff6f460` |  | 6d | SUCCESS | DIRTY | TRIAGE:NEEDS_FIX | conflicts with current default branch; rebase needed |
@@ -424,49 +425,13 @@ Private repos are redacted: number, head SHA and status only, no title or branch
 | terminal-mcp | 166 | `583436e3db` |  | 1d | NONE | CLEAN | ACTIVE_OWNER ✔ | leave to P0 integration owner |
 | terminal-mcp | 167 | `785bcc6051` |  | 0d | NONE | CLEAN | NEEDS_FIX ✔ | obtain checks bound to exact head 785bcc6 (or confirm docs-only delta), independent review, then merge |
 | terminal-mcp | 168 | `4d7604ebf4` | D | 0d | SUCCESS | CLEAN | TRIAGE:DESIGN_DRAFT | draft; owner intent needed. |
-| zalo-group-hub | 74 | `e4af02d340` | D | 21d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 85 | `9aa37afa09` | D | 18d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 86 | `4280ded794` | D | 18d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 87 | `acf7fe3a3f` | D | 18d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 88 | `a2b98630da` | D | 18d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 89 | `c57ceaaf0f` | D | 18d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 90 | `d94f166e29` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 91 | `5c86d7b709` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 92 | `bae5989d9c` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 93 | `71a5c9c3ad` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 94 | `9e9e66ae94` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 95 | `6a7167b90e` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 96 | `84354f86de` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 97 | `1ed09abc3f` | D | 17d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 98 | `0189a032c6` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 99 | `be943eba4b` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 100 | `6c82b28280` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 101 | `6242e3b82d` | D | 16d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 102 | `93cc498cfe` | D | 16d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 103 | `8c370b5d67` | D | 16d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 104 | `ff5af12062` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 105 | `8a6af7a65b` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 106 | `01ade7e521` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 107 | `504ce8b99d` | D | 16d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 108 | `5c76cb3466` | D | 15d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 109 | `37f4c7a037` | D | 15d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 110 | `df0179c146` | D | 15d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 113 | `576dcbaedb` |  | 13d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 114 | `a2fd9e197d` |  | 13d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 115 | `21178d1c37` | D | 10d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 116 | `349a3b65bc` | D | 9d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 122 | `938deba729` | D | 7d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 123 | `bc02db373c` |  | 7d | FAILURE | UNSTABLE | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 124 | `266f303d26` |  | 7d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 125 | `5508b1dc0e` |  | 7d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 129 | `9be0330014` | D | 6d | NONE | DIRTY | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 132 | `c96f062360` | D | 6d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 135 | `45473e1885` | D | 6d | NONE | DIRTY | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 137 | `cad72e32ed` | D | 6d | NONE | DIRTY | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 145 | `0298116fb8` |  | 3d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 149 | `ee0a3c4f8f` |  | 3d | NONE | DIRTY | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 153 | `5974d9b0ee` |  | 2d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 155 | `8114d9d1ac` |  | 2d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 156 | `996c526eb8` |  | 2d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 163 | `98b73e9faf` | D | 1d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
-| zalo-group-hub | 179 | `1bcedb09f0` |  | 0d | NONE | CLEAN | ACTIVE_OWNER | EXCLUSIVE owner TMCP dt_7d3135eedbd54499 (Dell); admin-approved closure of 82 PRs in progress by that owner; this audit makes NO ZGH mutatio |
+| zalo-group-hub | 74 | `e4af02d340` | D | 21d | NONE | CLEAN | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 129 | `9be0330014` | D | 6d | NONE | DIRTY | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 132 | `c96f062360` | D | 6d | NONE | CLEAN | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 135 | `45473e1885` | D | 6d | NONE | DIRTY | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 137 | `cad72e32ed` | D | 6d | NONE | DIRTY | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 145 | `0298116fb8` |  | 3d | NONE | CLEAN | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 149 | `ee0a3c4f8f` |  | 3d | NONE | DIRTY | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 155 | `8114d9d1ac` |  | 2d | NONE | CLEAN | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 156 | `996c526eb8` |  | 2d | NONE | CLEAN | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
+| zalo-group-hub | 179 | `1bcedb09f0` |  | 0d | NONE | CLEAN | ACTIVE_OWNER | COMPLETE by TMCP dt_7d3135eedbd54499 (admin-approved): 82 closed unmerged, branches kept, golden tag zgh-golden-v290-qa-20261204 -> ad0584a5 |
