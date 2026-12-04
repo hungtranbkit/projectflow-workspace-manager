@@ -1,3 +1,15 @@
+## 2026-12-04: orchestration upgrade audit, 12-criterion matrix (branch `agent/claude/orchestration-audit-dt130-20261204`, task dt_130bfb6885624c56)
+
+- **Docs only. No ProjectFlow code changed.** See `docs/audits/ORCHESTRATION_UPGRADE_AUDIT_20261204.md`. It covers main `b1436f9`, the 12-criterion matrix, the P0 table, the target architecture, the bridge spec and the follow-up DAG.
+- **Key PF finding.** `AutonomousExecutionService._launch` starts a **local PTY** (`_start_builder_session`). `TerminalMCPAdapter` (`app/services/agent_harness_terminal.py`) and `node_router.select_node` have **no caller in `app/`**. PF is therefore not yet the control plane over Terminal MCP execution:
+  - there is no PF↔`dt_*` ID mapping;
+  - no `request_key` derivation;
+  - no TMCP evidence pinned to an exact commit.
+  - Proposed bridge: `tmcp_dispatches` table plus `request_key = pf:{task}:{workspace}:{attempt}`, persisted before the call. It is spec only; implement it behind a flag that defaults to OFF.
+- Keep: PF stays the single task owner. TMCP queue/work_loop/harness auto-dispatch must stay OFF for PF-owned work. Do not add a third scheduler.
+- **Tests run (Dell, PF venv, `-m 'not native_acceptance'`).** 13 orchestration suites (spec gate, review-fix, autonomous, B17 lease, B06 routing, harness terminal, waves, restart, exited recovery, lease takeover, merge reconciliation, V2 dispatch, recovery policy): 201 passed, **1 failed on unmodified main**: `tests/test_merge_reconciliation.py::test_done_ui_shows_verification_sandbox_action_when_supported` (`health_status` assert; deterministic on rerun). Not fixed here; it is DAG item G.
+- Companion: the terminal-mcp draft PR on the same branch name, which adds the follower-TTL evidence canary (flag OFF).
+
 ## 2026-12-03: `/ws/sessions/{sid}` admission (branch `fix/ws-sessions-authz-origin-20261203`, separate from shell PR #130)
 
 - **Bug (on main 541370f):** the agent-session WebSocket accepted every handshake and forwarded stdin and resize to an INTERACTIVE agent PTY. It had no Origin check, no login and no org membership check, so a cross-site page or another org's user could type into an agent.
