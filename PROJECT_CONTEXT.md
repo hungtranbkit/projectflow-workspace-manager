@@ -1,3 +1,15 @@
+## 2026-12-03: `/ws/sessions/{sid}` admission (branch `fix/ws-sessions-authz-origin-20261203`, separate from shell PR #130)
+
+- **Bug (on main 541370f):** the agent-session WebSocket accepted every handshake and forwarded stdin and resize to an INTERACTIVE agent PTY. It had no Origin check, no login and no org membership check, so a cross-site page or another org's user could type into an agent.
+- **Fix:** `app/services/ws_guard.py` plus `session_ws` in `app/main.py`. Admission runs before anything is subscribed:
+  - An Origin, when sent, must equal Host.
+  - AUTH_MODE=none with an Origin: the Host must be an IP literal, `localhost`, a single-label name, `*.ts.net`, or listed in **`PROJECTFLOW_WS_ALLOWED_HOSTS`** (comma separated). This blocks DNS rebinding. A tunnel hostname used in none mode must be listed.
+  - AUTH_MODE=required: a session cookie or Bearer user who is a member of every org owning the workspace. VIEWER may watch only; MEMBER+ may type or resize. This matches `create_session`'s MEMBER policy, so ownership is not starter-only, unlike shell #130.
+  - A refusal sends `{"type":"refused","reason":…}` (shown on the session page), then closes with 1008. It is audited as `workspace_events` `SESSION_WS_REFUSED`, at most once per session and reason per minute.
+  - Node scope: only a PTY live in this process is attachable (unchanged).
+- **Known limit:** a reverse proxy that rewrites Host while the browser sends the public Origin is refused. Keep the Host intact (Cloudflare tunnels do by default).
+- **Tests:** `tests/test_ws_sessions_guard.py`. The six attack cases are RED on main. 46/46 with test_control_plane. Auth suites b01–b07, read isolation, tenant completeness and live terminal routing: 221 passed, 0 failed. Independent review found no bypass; its hostname regression and nits are fixed.
+
 # Project Context
 
 ## Current remediation snapshot
