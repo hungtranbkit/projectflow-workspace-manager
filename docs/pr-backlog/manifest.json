@@ -35,7 +35,7 @@
    "outcome": "MERGED",
    "result_sha": "b1436f93980eacb13e7dbfdcf585f588649d08ae",
    "evidence": "P0 security /ws/sessions authn+origin; local-ci/verify SUCCESS on exact head; CLEAN; independent run on merge tree 2d6ca58: ws_guard+control_plane 46 passed, test_b* auth suites (23 files) all passed; merged --match-head-commit 2026-12-04T13:25:05Z",
-   "next_action": "post-merge: confirm local-ci/verify on main b1436f9; NOT deployed; rollout must set PROJECTFLOW_WS_ALLOWED_HOSTS for none-mode tunnel hosts"
+   "next_action": "done: post-merge main b1436f9 verify=success (run 47343566647); NOT deployed; rollout must set PROJECTFLOW_WS_ALLOWED_HOSTS for none-mode tunnel hosts"
   },
   {
    "repo": "screen-remote",
