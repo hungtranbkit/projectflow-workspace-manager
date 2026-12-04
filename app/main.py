@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +38,7 @@ from app.services.agent_session_manager import AgentSessionManager, SessionError
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
 from app.services import wayfinder_adapter
+from app.services import memory_dashboard
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -2926,6 +2927,79 @@ def create_app(settings=None):
         if plan is None:
             return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})
         return JSONResponse({"ok":True,"plan":plan},headers={"Cache-Control":"no-store"})
+
+    # ---- Memory Dashboard (memanto-pilot, dev). Flag OFF = 404 = rollback.
+    # Service-wide (bound to no ProjectFlow repository), so like Wayfinder it
+    # is single-user only: never served when visibility is restricted.
+    def _memory_guard(request:Request, api:bool=False):
+        """Secure by default. AUTH_MODE=none: single-user self-hosted view (like Wayfinder).
+        AUTH_MODE=required: logged-in AND listed in PROJECTFLOW_MEMORY_DASHBOARD_USERS (memory is
+        cross-org, so org/repo visibility is not enough); everyone else gets 404."""
+        if memory_dashboard.mode()!=memory_dashboard.MODE_ON: raise HTTPException(404)
+        if settings.auth_mode == "required":
+            user=current_user(request)
+            if not user:
+                if api: raise HTTPException(401,"AUTHENTICATION_REQUIRED")
+                return RedirectResponse("/auth/login",303)
+            if not memory_dashboard.user_allowed(user.get("email")): raise HTTPException(404)
+            return None
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        return None
+
+    def _memory_admin_eligible(request:Request) -> bool:
+        auth_required=settings.auth_mode=="required"
+        if not memory_dashboard.admin_enabled(auth_required): return False
+        return auth_required or (request.client is not None and request.client.host in ("127.0.0.1","::1"))
+
+    def _memory_admin_ok(request:Request) -> bool:
+        if not _memory_admin_eligible(request): return False
+        # same-origin: a cross-site form post cannot make Origin/Referer name our host
+        src=request.headers.get("origin") or request.headers.get("referer") or ""
+        return bool(src) and urlparse(src).netloc==request.headers.get("host","")
+
+    @app.get("/memory",response_class=HTMLResponse)
+    def memory_dashboard_page(request:Request, project:str|None=None, notice:str|None=None):
+        redirect=_memory_guard(request)
+        if redirect: return redirect
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, admin=_memory_admin_eligible(request))
+        response=render(request,"memory.html",view=view,flag=memory_dashboard.FLAG,
+                        notice=notice if notice in ("resolved","released","rejected","error") else None)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/memory/overview")
+    def memory_dashboard_api(request:Request, project:str|None=None):
+        _memory_guard(request, api=True)
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, admin=_memory_admin_eligible(request))
+        return JSONResponse(view,status_code=200,headers={"Cache-Control":"no-store"})
+
+    @app.post("/memory/conflicts/{conflict_id}/resolve")
+    def memory_resolve_conflict(request:Request, conflict_id:str, winner:str=Form(...), confirm:str=Form(...),
+                                project:str=Form(""), note:str=Form(""), csrf:None=Depends(_mutating_csrf)):
+        redirect=_memory_guard(request)
+        if redirect: return redirect
+        if not _memory_admin_ok(request): raise HTTPException(404)
+        if confirm.strip()!=conflict_id: raise HTTPException(400,"CONFIRMATION_MISMATCH")
+        try:
+            memory_dashboard.resolve_conflict(conflict_id,winner,note); state="resolved"
+        except memory_dashboard.GatewayError:
+            state="error"
+        q=urlencode({"project":project,"notice":state}) if memory_dashboard.valid_project(project) else urlencode({"notice":state})
+        return RedirectResponse(f"/memory?{q}",303)
+
+    @app.post("/memory/quarantine/{memory_id}/{action}")
+    def memory_review_quarantine(request:Request, memory_id:str, action:str, confirm:str=Form(...),
+                                 project:str=Form(""), note:str=Form(""), csrf:None=Depends(_mutating_csrf)):
+        redirect=_memory_guard(request)
+        if redirect: return redirect
+        if not _memory_admin_ok(request) or action not in ("release","reject"): raise HTTPException(404)
+        if confirm.strip()!=memory_id: raise HTTPException(400,"CONFIRMATION_MISMATCH")
+        try:
+            memory_dashboard.review_quarantine(memory_id,action,note); state="released" if action=="release" else "rejected"
+        except memory_dashboard.GatewayError:
+            state="error"
+        q=urlencode({"project":project,"notice":state}) if memory_dashboard.valid_project(project) else urlencode({"notice":state})
+        return RedirectResponse(f"/memory?{q}",303)
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
