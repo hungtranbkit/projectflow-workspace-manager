@@ -1,3 +1,24 @@
+## 2026-12-04: PF→Terminal MCP dispatch ledger, slice 1 (branch `agent/claude/tmcp-bridge-slice-dt3c-20261204`, task dt_3cb62875007949b8)
+
+- **What.** New module `app/services/tmcp_dispatch_bridge.py` (`DispatchLedger`, `TmcpDispatchBridge`), tested by `tests/test_tmcp_dispatch_bridge.py` (18 tests).
+  - It implements the bridge spec from PR #137 §5.
+  - It is **not wired**: nothing in `app/` calls it.
+- **Flag.** It stays OFF unless constructed with `enabled=True` (`bridge_enabled()` reads `PROJECTFLOW_TMCP_BRIDGE=1` exactly).
+  - The ledger lives in its own SQLite file, so there is no PF schema migration.
+  - Every dispatch also requires `receiver_pinning=True`, otherwise it returns `FENCING_UNAVAILABLE`. This waits on TMCP #154.
+- **Preserve these invariants:**
+  - The ledger row is PREPARED before the call.
+  - The key is `pf:{task}:{ws}:{attempt}`.
+  - Reconcile works by key.
+  - A resend happens only after `UNKNOWN_IDEMPOTENCY_KEY`, and only with the same key.
+  - A lookup error stays UNCERTAIN.
+  - DISPATCH_UNCERTAIN is never resent.
+  - The lease is re-checked right before any input is sent.
+  - DONE is pinned to the exact HEAD, and STALE is computed live.
+  - TMCP BLOCKED/WAITING_INPUT surfaces as BLOCKED.
+- **Tests run (Dell, PF venv).** The bridge tests, `test_agent_harness_terminal` and `test_b06_node_routing`: 38 passed.
+- **Next.** After #154 lands, do slice 2: wire the bridge into `AutonomousExecutionService._launch` behind the flag, and run an e2e test on a disposable session through a real controller. Retire `TerminalMCPAdapter.dispatch`, which still uses `start`, or port it to supervise.
+
 ## 2026-12-03: `/ws/sessions/{sid}` admission (branch `fix/ws-sessions-authz-origin-20261203`, separate from shell PR #130)
 
 - **Bug (on main 541370f):** the agent-session WebSocket accepted every handshake and forwarded stdin and resize to an INTERACTIVE agent PTY. It had no Origin check, no login and no org membership check, so a cross-site page or another org's user could type into an agent.
