@@ -60,8 +60,17 @@ def configured() -> bool:
     return bool(os.environ.get(URL_ENV, "").strip()) and _token(READ_TOKEN_ENV) is not None
 
 
-def admin_enabled() -> bool:
-    return configured() and _token(ADMIN_TOKEN_ENV) is not None
+ADMIN_NOAUTH_DEV_ENV = "PROJECTFLOW_MEMORY_ADMIN_NOAUTH_DEV"
+
+
+def admin_enabled(auth_required: bool = False) -> bool:
+    """Admin review acts with the gateway ADMIN token, so it needs a real login
+    (AUTH_MODE=required). Without auth it is only allowed by an explicit dev override
+    (PROJECTFLOW_MEMORY_ADMIN_NOAUTH_DEV=loopback); the route then also requires a
+    loopback client. The typed-id confirmation is NOT access control."""
+    if not (configured() and _token(ADMIN_TOKEN_ENV) is not None):
+        return False
+    return auth_required or os.getenv(ADMIN_NOAUTH_DEV_ENV, "").strip() == "loopback"
 
 
 def valid_project(p: str | None) -> bool:
@@ -91,9 +100,9 @@ def safe_link(ref: str | None) -> str | None:
     return ref if ref and GH_LINK_RE.match(ref) else None
 
 
-def overview(project: str | None) -> dict:
+def overview(project: str | None, auth_required: bool = False) -> dict:
     """Everything the page needs in one bounded pass. Never raises."""
-    out: dict = {"status": "ok", "health": None, "projects": [], "project": None, "admin": admin_enabled()}
+    out: dict = {"status": "ok", "health": None, "projects": [], "project": None, "admin": admin_enabled(auth_required)}
     try:
         out["health"] = _call("GET", "/v1/health")
         out["projects"] = _call("GET", "/v1/projects").get("projects", [])

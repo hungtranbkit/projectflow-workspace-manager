@@ -93,6 +93,7 @@ def stub(tmp_path, monkeypatch):
     monkeypatch.setenv(md.URL_ENV, s.url)
     monkeypatch.setenv(md.READ_TOKEN_ENV, str(tmp_path / "read.token"))
     monkeypatch.delenv(md.ADMIN_TOKEN_ENV, raising=False)
+    monkeypatch.delenv(md.ADMIN_NOAUTH_DEV_ENV, raising=False)
     yield s
     s.srv.shutdown()
 
@@ -143,7 +144,30 @@ def test_degraded_when_gateway_down(client, stub):
     assert page.status_code == 200 and 'id="memory-degraded"' in page.text
 
 
+def _loopback(client, origin="http://testserver"):
+    from starlette.testclient import TestClient
+    return TestClient(client.app, client=("127.0.0.1", 50000), headers={"origin": origin} if origin else {})
+
+
+def test_admin_review_denied_without_login_or_dev_override(client, stub, tmp_path, monkeypatch):
+    """QA G6: under AUTH_MODE=none the admin token must not be usable by whoever reaches ProjectFlow."""
+    monkeypatch.setenv(md.ADMIN_TOKEN_ENV, str(tmp_path / "admin.token"))
+    form = {"winner": "candidate", "confirm": "c_0123456789ab", "project": "pA"}
+    lb = _loopback(client)
+    assert "/memory/conflicts/c_0123456789ab/resolve" not in lb.get("/memory?project=pA").text
+    assert lb.post("/memory/conflicts/c_0123456789ab/resolve", data=form).status_code == 404
+    monkeypatch.setenv(md.ADMIN_NOAUTH_DEV_ENV, "loopback")
+    assert client.post("/memory/conflicts/c_0123456789ab/resolve", data=form,
+                       headers={"origin": "http://testserver"}).status_code == 404       # non-loopback client
+    assert _loopback(client, origin=None).post("/memory/conflicts/c_0123456789ab/resolve", data=form).status_code == 404
+    assert _loopback(client, origin="https://evil.example").post("/memory/conflicts/c_0123456789ab/resolve",
+                                                                 data=form).status_code == 404
+    assert not [c for c in stub.calls if c[0] == "POST"]
+
+
 def test_admin_review_requires_admin_token_and_typed_confirmation(client, stub, tmp_path, monkeypatch):
+    monkeypatch.setenv(md.ADMIN_NOAUTH_DEV_ENV, "loopback")
+    client = _loopback(client)
     assert client.post("/memory/conflicts/c_0123456789ab/resolve",
                        data={"winner": "candidate", "confirm": "c_0123456789ab"}).status_code == 404
     monkeypatch.setenv(md.ADMIN_TOKEN_ENV, str(tmp_path / "admin.token"))

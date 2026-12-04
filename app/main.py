@@ -13,7 +13,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from fastapi import Depends, FastAPI, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, RedirectResponse, PlainTextResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -2938,11 +2938,19 @@ def create_app(settings=None):
         if _visible_repo_ids(request) is not None: raise HTTPException(404)
         return None
 
+    def _memory_admin_ok(request:Request) -> bool:
+        auth_required=settings.auth_mode=="required"
+        if not memory_dashboard.admin_enabled(auth_required): return False
+        if not auth_required and (request.client is None or request.client.host not in ("127.0.0.1","::1")): return False
+        # same-origin: a cross-site form post cannot make Origin/Referer name our host
+        src=request.headers.get("origin") or request.headers.get("referer") or ""
+        return bool(src) and urlparse(src).netloc==request.headers.get("host","")
+
     @app.get("/memory",response_class=HTMLResponse)
     def memory_dashboard_page(request:Request, project:str|None=None, notice:str|None=None):
         redirect=_memory_guard(request)
         if redirect: return redirect
-        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None)
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, auth_required=settings.auth_mode=="required")
         response=render(request,"memory.html",view=view,flag=memory_dashboard.FLAG,
                         notice=notice if notice in ("resolved","released","rejected","error") else None)
         response.headers["Cache-Control"]="no-store"
@@ -2951,7 +2959,7 @@ def create_app(settings=None):
     @app.get("/api/memory/overview")
     def memory_dashboard_api(request:Request, project:str|None=None):
         _memory_guard(request, api=True)
-        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None)
+        view=memory_dashboard.overview(project if memory_dashboard.valid_project(project) else None, auth_required=settings.auth_mode=="required")
         return JSONResponse(view,status_code=200,headers={"Cache-Control":"no-store"})
 
     @app.post("/memory/conflicts/{conflict_id}/resolve")
@@ -2959,7 +2967,7 @@ def create_app(settings=None):
                                 project:str=Form(""), note:str=Form(""), csrf:None=Depends(_mutating_csrf)):
         redirect=_memory_guard(request)
         if redirect: return redirect
-        if not memory_dashboard.admin_enabled(): raise HTTPException(404)
+        if not _memory_admin_ok(request): raise HTTPException(404)
         if confirm.strip()!=conflict_id: raise HTTPException(400,"CONFIRMATION_MISMATCH")
         try:
             memory_dashboard.resolve_conflict(conflict_id,winner,note); state="resolved"
@@ -2973,7 +2981,7 @@ def create_app(settings=None):
                                  project:str=Form(""), note:str=Form(""), csrf:None=Depends(_mutating_csrf)):
         redirect=_memory_guard(request)
         if redirect: return redirect
-        if not memory_dashboard.admin_enabled() or action not in ("release","reject"): raise HTTPException(404)
+        if not _memory_admin_ok(request) or action not in ("release","reject"): raise HTTPException(404)
         if confirm.strip()!=memory_id: raise HTTPException(400,"CONFIRMATION_MISMATCH")
         try:
             memory_dashboard.review_quarantine(memory_id,action,note); state="released" if action=="release" else "rejected"
