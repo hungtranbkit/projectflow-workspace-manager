@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% block title %}Hàng đợi PR cần xử lý{% endblock %}
+{% block header_action %}<a class="ghost button" href="/governance{{ '?show=all' if show == 'all' else '' }}">Làm mới</a> {% if show == 'all' %}<a href="/governance">Chỉ việc cần làm</a>{% else %}<a href="/governance?show=all">Hiện cả việc đang chờ</a>{% endif %}{% endblock %}
+{% block content %}
+<section class="panel">
+  <h3>Vòng đời PR toàn fleet ({{policy}})</h3>
+  <p class="info">Mỗi PR mở có đúng một việc tiếp theo, một người chịu trách nhiệm và tuổi thực. Tạo PR chưa phải DONE: task code chỉ DONE khi PR đã review, merge đúng head SHA và có kiểm tra sau merge. Trang này chỉ đọc; dữ liệu do <code>scripts/pr_governance.py reconcile</code> ghi.</p>
+  {% if not summary %}
+  <div class="empty-state" id="governance-empty"><h4>Chưa có ledger</h4>
+  <p>Chạy <code>python scripts/pr_governance.py reconcile</code> (chỉ đọc GitHub). Không có dữ liệu thì không suy đoán.</p></div>
+  {% else %}
+  <div class="facts" id="governance-facts">
+    <div><small>Việc mở</small><b>{{summary.open_items}}</b></div>
+    <div><small>Cần làm ngay</small><b id="governance-actionable">{{summary.actionable}}</b></div>
+    <div><small>Chưa có người nhận</small><b id="governance-unowned">{{summary.unowned_actionable}}</b></div>
+    <div><small>Quá 24 giờ</small><b>{{summary.aged}}</b></div>
+    <div><small>Cần owner/admin</small><b>{{summary.escalated}}</b></div>
+    <div><small>Lần đồng bộ cuối</small><b>{% if summary.last_run %}#{{summary.last_run.id}}{% else %}-{% endif %}</b></div>
+  </div>
+  {% endif %}
+</section>
+{% if summary %}
+<section class="panel">
+  <h3>{{ 'Tất cả việc đang mở' if show == 'all' else 'Việc cần làm' }} ({{rows|length}})</h3>
+  {% if not rows %}<p class="empty-state">Không có việc nào trong nhóm này.</p>{% else %}
+  <div class="table-scroll"><table id="governance-queue"><thead><tr><th>PR</th><th>Việc tiếp theo</th><th>Người nhận</th><th>Tuổi</th><th>CI / merge / review</th><th>Lý do chặn merge</th></tr></thead><tbody>
+  {% for r in rows %}
+  <tr data-item="{{r.item}}" data-kind="{{r.kind}}" data-state="{{r.state}}">
+    <td>{% if r.url and r.url.startswith('https://github.com/') %}<a href="{{r.url}}" rel="noopener noreferrer"><b>{{r.repository}}#{{r.number}}</b></a>{% else %}<b>{{r.repository}}#{{r.number}}</b>{% endif %}<br><small>{{r.title}}</small><br><small>head {{(r.head_sha or '')[:12]}}{% if r.depends_on %} · chờ #{{r.depends_on}}{% endif %}{% if r.superseded_by %} · thay bởi #{{r.superseded_by}}{% endif %}</small></td>
+    <td><b>{{r.kind}}</b><br><small>{{r.next_action}}</small>{% if r.escalation %}<br><small class="warning">{{r.escalation.code}}{% if r.escalation.link and r.escalation.link.startswith('https://github.com/') %} · <a href="{{r.escalation.link}}" rel="noopener noreferrer">mở</a>{% endif %}</small>{% endif %}</td>
+    <td>{% if r.owner %}{{r.owner}}<br><small>lease đến {{r.lease_until}}</small>{% elif r.owner_hint %}{{r.owner_hint}}{% else %}<b>CHƯA CÓ</b>{% endif %}<br><small>lần thử {{r.attempts}}/{{r.max_attempts}}</small></td>
+    <td>{{r.age_hours if r.age_hours is not none else '-'}} giờ<br><small>{{r.flags|join(' ')}}</small></td>
+    <td>{{r.ci}} / {{r.mergeable}} / {{r.review}}</td>
+    <td><small>{{r.merge_blockers|join(', ') or '-'}}</small></td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

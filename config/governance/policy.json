@@ -1,0 +1,28 @@
+{
+  "$comment": "PR lifecycle governance (#133). merge_scope = repositories where reconcile --apply-merge may merge a reviewed, protected, green, exact-head PR. read_only repositories are inventoried only; load_policy refuses a read-only repository in merge_scope. MESFlow is read-only here: its backlog is cleared by its own lane.",
+  "repositories": [
+    "hungtranbkit/projectflow-workspace-manager",
+    "hungtranbkit/mesflow",
+    "hungtranbkit/mesflow-esp32-kiosk",
+    "hungtranbkit/mesflow-qa-center",
+    "hungtranbkit/mesflow-agent",
+    "hungtranbkit/mesflow-workspace"
+  ],
+  "read_only": [
+    "hungtranbkit/mesflow",
+    "hungtranbkit/mesflow-esp32-kiosk",
+    "hungtranbkit/mesflow-qa-center",
+    "hungtranbkit/mesflow-agent",
+    "hungtranbkit/mesflow-workspace"
+  ],
+  "merge_scope": ["hungtranbkit/projectflow-workspace-manager"],
+  "default_owner": {
+    "hungtranbkit/mesflow": "lane:mesflow-pr-backlog",
+    "hungtranbkit/mesflow-esp32-kiosk": "lane:mesflow-pr-backlog",
+    "hungtranbkit/mesflow-qa-center": "lane:mesflow-pr-backlog",
+    "hungtranbkit/mesflow-agent": "lane:mesflow-pr-backlog",
+    "hungtranbkit/mesflow-workspace": "lane:mesflow-pr-backlog"
+  },
+  "age_limit_hours": 24,
+  "max_attempts": 3
+}

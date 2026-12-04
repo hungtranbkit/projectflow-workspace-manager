@@ -1,5 +1,14 @@
 # Project Context
 
+## #133 PR lifecycle governance (2026-12-04) — read this first for PR/merge/release rules
+
+- Branch `agent/claude/pr-lifecycle-governance-133`, worktree `~/workspace/.worktrees/projectflow-governance-133`, base main `541370f`. Policy context #104 (AUTONOMY_FIRST) and #97 (no second task store / no duplicate dispatch) were read; this adds no dispatcher and does not touch `TaskDecisionService`, `TaskDispatchGate` or Terminal MCP.
+- Added `app/services/pr_governance.py` (PR assessment, SQLite ledger with one-open-item-per-PR unique index, leases/attempts/handoffs, review/supersede receipts, task registry, completion gate, release manifest validator), `scripts/pr_governance.py` (only GitHub executor; merge only in policy `merge_scope` with `--match-head-commit`, never `--admin/--auto/force`), `config/governance/policy.json` (ProjectFlow = merge scope; 5 MESFlow repos read-only), `/governance` + `/api/governance/queue` (read-only, single-user only), templates `agent-task-contract.md` / `agent-handoff.md` (+ completion-report rule), `docs/PR_LIFECYCLE_GOVERNANCE.md`, AGENTS.md rule block. Tests `tests/test_pr_governance.py` are in the required fast tier; hosted-mode 404 test in `tests/test_b1_read_isolation.py`.
+- MESFlow acceptance fixture `tests/fixtures/governance/mesflow-20261204/` = real read-only `gh pr list` capture 2026-12-04T12:41:38Z (21 open PRs over 5 repos, all branches unprotected), titles/branches/SHAs pseudonymized. Result: 17 actionable, 4 WAIT_DEPENDENCY, 14 aged, 0 auto-mergeable. No MESFlow repo was written.
+- Verified locally (Python 3.14.4, canonical venv, worktree imports confirmed): governance 54→55 tests + b1 isolation + wayfinder + sidebar = 102 passed; `scripts/ci-test.sh fast` 151 passed; `scripts/preflight.sh` PASS; `git diff --check` clean. Full `scripts/test.sh` not run.
+- Not done here / next: periodic reconcile timer is NOT installed (deployment needs owner approval); live `workspace-manager.service` (runs `projectflow-qualitygate-release-20261122-strict`) does not serve `/governance` until a separately approved deploy (#128 lane). Admin-inbox escalation delivery waits for terminal-mcp #162. Terminal MCP completion contracts are not modified; they can call `pr_governance.py task complete`.
+
+
 ## Current remediation snapshot
 
 - Repository: ProjectFlow Workspace Manager. `AGENTS.md`, `PROJECT.yaml`, and `specs/SPEC.yaml` are the contracts. Work follows one agent, one assigned branch/worktree, and PR + CI; no main changes, self-approval, merge, or deployment.
