@@ -35,6 +35,9 @@ from app.services.sandbox_manager import SandboxError, SandboxManager, SourceSpe
 from app.services.sandbox_runtime import SandboxRuntimeService
 from app.services.sandboxed_exec import SandboxedCommandRunner
 from app.services.agent_session_manager import AgentSessionManager, SessionError
+from app.services.shell_sessions import ShellSessionService
+from app.services.privileged_ops import PrivilegedOpsService
+from app.shell_routes import register_shell_routes
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
 from app.services import wayfinder_adapter
@@ -188,6 +191,10 @@ def create_app(settings=None):
     sandboxes = SandboxManager(db, sandbox_runtime, ports, settings.state_dir, settings.max_running_sandboxes, settings.sandbox_retention_hours)
     cleanup_worker = CleanupWorker(db, sandboxes, settings.cleanup_poll_seconds)
     agent_sessions = AgentSessionManager(db, final_output_root=settings.state_dir / "agent-final-messages")
+    # Native Shell: third session mode, separate from Builder sessions
+    # (app/services/shell_sessions.py). Off unless PROJECTFLOW_SHELL_SESSIONS=1.
+    shell_sessions = ShellSessionService(db)
+    privileged_ops = PrivilegedOpsService(db, auth_mode=settings.auth_mode)
     decision = TaskDecisionService(db, git)
     decision.session_liveness=agent_sessions.is_process_live
     gate_waivers = GateWaiverService(db, git, sandboxed_exec)
@@ -399,6 +406,7 @@ def create_app(settings=None):
     app.state.secrets_service = secrets_service
     app.state.sandboxes, app.state.ports, app.state.sandbox_runtime, app.state.cleanup_worker = sandboxes, ports, sandbox_runtime, cleanup_worker
     app.state.agent_sessions = agent_sessions
+    app.state.shell_sessions, app.state.privileged_ops = shell_sessions, privileged_ops
     app.state.decision = decision
     app.state.gate_waivers = gate_waivers
     app.state.github_merge = github_merge
@@ -554,7 +562,7 @@ def create_app(settings=None):
         elif migration_result["action"] == "SKIPPED_AMBIGUOUS":
             auth_logger.warning("B0.2_MIGRATION: %s -- no repository was auto-assigned.", migration_result["reason"])
 
-    cleanup_worker.start(); agent_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
+    cleanup_worker.start(); agent_sessions.reconcile_on_startup(); shell_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
     def render(request, name, **ctx):
         resp = templates.TemplateResponse(request=request, name=name, context={"settings": settings, "mode": _ui_mode(request), **ctx})
         _apply_mode_cookie(request, resp)
@@ -1918,6 +1926,11 @@ def create_app(settings=None):
             parts+=["## Builder report","(no completion report submitted yet)",""]
         parts.append("Evaluate correctness, completeness, scope, regressions, missing tests, and unsafe/unexpected changes. Report REVIEW_PASS, FIX_REQUIRED, or BLOCKED. Do not modify source unless explicitly switched to repair mode.")
         return "\n".join(parts)
+
+    register_shell_routes(app, settings=settings, db=db, render=render, templates=templates, current_user=current_user,
+                          authz_service=authz_service, org_service=org_service, agent_row=agent_row,
+                          require_role=require_role, require_read_role=require_read_role,
+                          shells=shell_sessions, privileged=privileged_ops)
 
     @app.exception_handler(GitSafetyError)
     @app.exception_handler(GitCommandError)

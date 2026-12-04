@@ -15,4 +15,16 @@
 </tbody></table></div>
 {% else %}<div class="empty-state"><h4>Không có agent nào đang chạy trong Web Terminal</h4><p>Mở một Agent Workspace và bấm Open in Web để bắt đầu một session.</p><a href="/tasks">Đi tới Tasks</a></div>{% endif %}
 </section>
+{% set live_shells = shell_live() if shell_live is defined and shell_ui is defined and shell_ui().enabled else [] %}
+{% if live_shells %}<section class="panel"><h3>Shell Sessions <small class="badge shell-mode">Native Shell</small></h3>
+<div class="table-scroll"><table><thead><tr><th>Mode</th><th>Workspace</th><th>Node</th><th>State</th><th>Commands</th><th>Last exit</th><th>Started by</th><th>Actions</th></tr></thead><tbody>
+{% for x in live_shells %}<tr>
+<td><span class="badge shell-mode">Shell</span></td>
+<td>#{{x.workspace_id}}</td><td><code>{{x.node_id}}</code></td>
+<td><span class="badge {{x.status|lower}}">{{x.status}}</span></td>
+<td>{{x.command_count}}</td><td>{{x.last_command_exit if x.last_command_exit is not none else '—'}}</td>
+<td><small>{{x.started_by}}</small></td>
+<td><a class="ghost button" href="/workspaces/{{x.workspace_id}}/shell/{{x.id}}">Open Shell</a></td>
+</tr>{% endfor %}
+</tbody></table></div></section>{% endif %}
 {% endblock %}
