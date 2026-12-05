@@ -88,7 +88,8 @@ class Tmcp172:
             return {"status": "OK", "deduplicated": True, "task": self.view(tid), **echo}
         tid = f"dt_{len(self.tasks):016x}"
         self.tasks[tid] = {"task_id": tid, "target": args["target"], "state": self.state_after_create,
-                           "receipt": "EXECUTION_ACCEPTED", "input_sent_at": 1.0, "execution_accepted_at": 2.0,
+                           "receipt": "EXECUTION_ACCEPTED",
+                           "receipts": {"input_sent_at": 1.0, "execution_accepted_at": 2.0},
                            "_gen": fence["generation"], "_digest": digest}
         self.by_key[key] = tid
         self.sends.append(args["text"])
