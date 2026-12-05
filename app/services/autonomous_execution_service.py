@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -273,6 +274,10 @@ class AutonomousExecutionService:
         # takeover grace >= 2*skew + send_budget of the TMCP receivers.
         self.supervisor_fence_v2 = False
         self.supervisor_takeover_grace_seconds = 0.0
+        # The receivers' skew and send budget (TMCP #173 defaults). A timed
+        # fence needs takeover grace >= 2*skew + send_budget, else none is issued.
+        self.supervisor_receiver_skew_seconds = 5.0
+        self.supervisor_receiver_send_budget_seconds = 25.0
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -364,7 +369,17 @@ class AutonomousExecutionService:
         # which the lease row then records for every process (fail closed).
         return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get(),
                                    with_not_after=getattr(self, "supervisor_fence_v2", False),
-                                   takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
+                                   takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0),
+                                   min_takeover_grace_seconds=self._min_takeover_grace())
+
+    def _min_takeover_grace(self) -> float:
+        """2*skew + send_budget of the receivers; NaN (refused) for a corrupt config."""
+        skew = getattr(self, "supervisor_receiver_skew_seconds", 5.0)
+        budget = getattr(self, "supervisor_receiver_send_budget_seconds", 25.0)
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0
+               for v in (skew, budget)):
+            return float("nan")
+        return 2.0 * skew + budget
 
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id

@@ -220,3 +220,22 @@ def test_p1_supervisor_v2_without_grace_fails_closed(db):
         assert svc.supervisor_fence()["not_after"] == pytest.approx(row(db)["expires_at"])
     finally:
         _SUPERVISOR_LEASE_OWNER.reset(token)
+
+
+def test_p1_minimum_grace_follows_the_receiver_skew_and_budget(db):
+    svc = object.__new__(AutonomousExecutionService)
+    svc.db = db
+    svc._supervisor_lease_seconds = 60
+    assert svc._acquire_supervisor_lease("owner-1")
+    token = _SUPERVISOR_LEASE_OWNER.set("owner-1")
+    try:
+        svc.supervisor_fence_v2 = True
+        svc.supervisor_receiver_skew_seconds, svc.supervisor_receiver_send_budget_seconds = 10.0, 30.0
+        svc.supervisor_takeover_grace_seconds = 35.0
+        assert svc.supervisor_fence() is None  # 35 < 2*10 + 30
+        svc.supervisor_takeover_grace_seconds = 50.0
+        assert svc.supervisor_fence() is not None
+        svc.supervisor_receiver_skew_seconds = float("nan")
+        assert svc.supervisor_fence() is None  # corrupt config fails closed
+    finally:
+        _SUPERVISOR_LEASE_OWNER.reset(token)
