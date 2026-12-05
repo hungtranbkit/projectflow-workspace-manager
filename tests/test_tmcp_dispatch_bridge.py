@@ -103,7 +103,7 @@ class FakeReceiver:
             else:
                 tid = f"dt_{len(self.tasks):016x}"
                 task = {"task_id": tid, "target": self.answer_target or args["target"], "state": self.start_state,
-                        "input_sent_at": 1.0, "execution_accepted_at": 2.0}
+                        "receipts": {"input_sent_at": 1.0, "execution_accepted_at": 2.0}}
                 self.tasks[tid] = task
                 self.by_key[key] = tid
                 self.sends.append((args["target"], fence["generation"] if fence else None))
@@ -436,5 +436,17 @@ def test_missing_execution_evidence_is_not_done(env):
     work = env["repo"].commit("task work", trailer=KEY)
     report(env, work)
     task = env["rx"].tasks[env["ledger"].get(KEY)["tmcp_task_id"]]
-    task.pop("execution_accepted_at")
+    task["receipts"].pop("execution_accepted_at")
+    assert finish(env)["code"] == "EXECUTION_EVIDENCE_MISSING"
+
+
+def test_top_level_receipt_fields_are_not_execution_evidence(env):
+    """Regression (combined-tree E2E): the real TMCP view nests receipt times
+    under `receipts`; the old top-level reads never saw them. Fields outside
+    the contract must not count either."""
+    dispatch(env["bridge"], env["repo"])
+    work = env["repo"].commit("task work", trailer=KEY)
+    report(env, work)
+    task = env["rx"].tasks[env["ledger"].get(KEY)["tmcp_task_id"]]
+    task.update(task.pop("receipts"))  # input_sent_at/execution_accepted_at at top level only
     assert finish(env)["code"] == "EXECUTION_EVIDENCE_MISSING"

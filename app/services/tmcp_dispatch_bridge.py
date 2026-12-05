@@ -529,7 +529,11 @@ class TmcpDispatchBridge:
     # -- completion: independent evidence, never HEAD inference ---------------
     def _verify_completion(self, row: dict[str, Any], task: dict[str, Any]) -> tuple[str | None, str | None]:
         """Return (commit, None) when the completion is proven, else (None, code)."""
-        if not task.get("input_sent_at") or not (task.get("execution_accepted_at") or task.get("running_confirmed")):
+        # TMCP's task view carries the receipt timestamps under `receipts`
+        # (direct_task.task_view); the top-level keys are not part of it.
+        receipts = task.get("receipts") if isinstance(task.get("receipts"), dict) else {}
+        if not receipts.get("input_sent_at") or not (receipts.get("execution_accepted_at")
+                                                     or task.get("running_confirmed") is True):
             return None, "EXECUTION_EVIDENCE_MISSING"
         report = self.report_of(row)
         if not isinstance(report, dict):
