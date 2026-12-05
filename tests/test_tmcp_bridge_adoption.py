@@ -84,7 +84,8 @@ class Tmcp172:
             task = self.tasks[tid]
             if task["_digest"] != digest:
                 return {"status": "FAILED", "error": "IDEMPOTENCY_CONFLICT"}
-            task["_gen"] = fence["generation"]  # adopt
+            if task["state"] != "DONE":  # like #172: a settled task is never re-fenced
+                task["_gen"] = fence["generation"]  # adopt
             return {"status": "OK", "deduplicated": True, "task": self.view(tid), **echo}
         tid = f"dt_{len(self.tasks):016x}"
         self.tasks[tid] = {"task_id": tid, "target": args["target"], "state": self.state_after_create,
@@ -289,3 +290,22 @@ def test_pre_persist_refusals_are_typed_blocked_and_row_stays_prepared(env, erro
     reply = dispatch(b, env)
     assert (reply["outcome"], reply["code"]) == (BLOCKED, error)
     assert b.ledger.get(KEY)["state"] == "PREPARED" and env["rx"].sends == []
+
+
+def test_task_done_under_the_old_generation_is_not_typed_superseded_on_takeover(env):
+    """Found by the real-HTTP OAuth E2E: the in-flight task completes under
+    generation 1 before owner-2 reconciles it. The receiver answers the
+    adoption from its idempotency record with the DONE task still fenced at
+    generation 1 (superseded=true). That is a completed dispatch, not a
+    frozen one: it must not be typed BLOCKED/FENCE_SUPERSEDED (observe()
+    already applies `state != DONE`), and nothing is resent."""
+    old = bridge(env, 1, "owner-1")
+    assert dispatch(old, env)["outcome"] == DISPATCHED
+    (tid,) = env["rx"].tasks
+    env["rx"].tasks[tid]["state"] = "DONE"
+    env["rx"].depose(2)
+    new = bridge(env, 2, "owner-2")
+    out = dispatch(new, env)
+    assert out["outcome"] == DISPATCHED and out["code"] == "DONE", out
+    assert new.ledger.get(KEY)["reason"] != "FENCE_SUPERSEDED"
+    assert env["rx"].sends == [PROMPT]
