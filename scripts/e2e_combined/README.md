@@ -50,3 +50,16 @@ The test is mutation-checked: with the receiver's time floor disabled, the two F
 cp scripts/e2e_combined/test_pf_fence_v2_contract.py <tmcp-with-#173>/tests/
 cd <tmcp-with-#173> && PYTHONPATH=$PWD:<this PF tree> python -m pytest -q tests/test_pf_fence_v2_contract.py
 ```
+
+## Real HTTP + OAuth (`test_e2e_http_oauth_fence.py`)
+
+Every call goes over a real loopback socket, through uvicorn and the SDK's bearer middleware.
+- **OAuth.** The OAuth flow is real: DCR, then PKCE S256, then the login page against a temporary WebAuth user with a random password, then a single-use code, then `/token`.
+- **Principal.** The principal is derived from the validated token in the real `terminal_turn`.
+- **Test-only wiring.** Production `/mcp` has no OAuth today, because it is loopback behind a tunnel. The test therefore injects `auth` and `auth_server_provider` (the observer's provider) into `build_mcp()`'s `MCPServer`.
+
+It covers:
+- bound, unbound and no-token clients;
+- lost ACK, then TMCP restart (tokens persist), then takeover and adoption with no resend;
+- a gen-1 replay gets `FENCE_STALE`;
+- a task DONE before takeover is verified, not superseded. This regression was found by this test and fixed in #141 `6da1aab`.
