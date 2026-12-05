@@ -39,6 +39,7 @@ from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
 from app.services import wayfinder_adapter
 from app.services import pr_governance
+from app.services import active_supervisor
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -2958,6 +2959,60 @@ def create_app(settings=None):
             return JSONResponse({"ok":False,"code":"NO_LEDGER"},status_code=404,headers={"Cache-Control":"no-store"})
         return JSONResponse({"ok":True,"policy":pr_governance.POLICY_VERSION,"summary":ledger.summary(),
                              "queue":ledger.queue(include_waiting=show=="all")},headers={"Cache-Control":"no-store"})
+
+    def _supervisor_ledger():
+        """Active Supervisor ledger (opt-in) written only by
+        scripts/active_supervisor.py. Read-only here; missing = honest empty."""
+        path=Path(os.getenv("PROJECTFLOW_SUPERVISOR_DB") or settings.state_dir/"supervisor"/"ledger.sqlite3")
+        return active_supervisor.Ledger(path) if path.is_file() else None
+
+    def _supervisor_mode():
+        try: return active_supervisor.mode_from_env()
+        except active_supervisor.SupervisorError: return "INVALID"
+
+    @app.get("/supervisor",response_class=HTMLResponse)
+    def supervisor_inbox(request:Request, task:str="", show:str="open"):
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_supervisor_ledger()
+        task=task if active_supervisor.ID_RE.match(task or "") else ""
+        alerts=ledger.alerts(task_id=task or None,include_closed=show=="all") if ledger else []
+        response=render(request,"supervisor.html",alerts=alerts,summary=ledger.summary() if ledger else None,
+                        task=task,show="all" if show=="all" else "open",mode=_supervisor_mode(),
+                        timeline=ledger.timeline(task) if ledger and task else [],
+                        audit=ledger.audit(task_id=task or None,limit=50) if ledger else [],alert=None)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/supervisor/alerts/{alert_id}",response_class=HTMLResponse)
+    def supervisor_alert(request:Request, alert_id:int):
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_supervisor_ledger()
+        found=[a for a in (ledger.alerts(include_closed=True,limit=10000) if ledger else []) if a["id"]==alert_id]
+        if not found: raise HTTPException(404)
+        a=found[0]
+        response=render(request,"supervisor.html",alerts=[a],summary=ledger.summary(),task=a["task_id"],show="all",
+                        mode=_supervisor_mode(),timeline=ledger.timeline(a["task_id"]),
+                        audit=[r for r in ledger.audit(task_id=a["task_id"],limit=200) if r["alert_id"]==alert_id],alert=a)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/supervisor/review")
+    def supervisor_review_api(request:Request, task:str=""):
+        """Structured manual-review packet (also what ChatGPT reads via a
+        pull; there is no push/callback path)."""
+        if settings.auth_mode == "required" and not current_user(request):
+            return JSONResponse({"ok":False,"code":"AUTH_REQUIRED"},status_code=401)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_supervisor_ledger()
+        if ledger is None:
+            return JSONResponse({"ok":False,"code":"NO_LEDGER","mode":_supervisor_mode()},status_code=404,headers={"Cache-Control":"no-store"})
+        task=task if active_supervisor.ID_RE.match(task or "") else ""
+        return JSONResponse({"ok":True,"mode":_supervisor_mode(),**ledger.review_packet(task_id=task or None)},
+                            headers={"Cache-Control":"no-store"})
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
