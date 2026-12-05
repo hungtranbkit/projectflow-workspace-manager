@@ -276,7 +276,8 @@ def test_superseded_task_is_never_done(env):
 
 
 @pytest.mark.parametrize("error", ["FENCE_PRINCIPAL_REQUIRED", "FENCE_PRINCIPAL_NOT_AUTHORIZED",
-                                   "FENCE_UNSUPPORTED", "INVALID_FENCE"])
+                                   "FENCE_UNSUPPORTED", "INVALID_FENCE",
+                                   "FENCE_HOLDER_MISMATCH", "FENCE_ADOPT_UNVERIFIABLE"])
 def test_pre_persist_refusals_are_typed_blocked_and_row_stays_prepared(env, error):
     async def refuse(args):
         if args["action"] == "supervise":

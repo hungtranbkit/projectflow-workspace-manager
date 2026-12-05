@@ -450,3 +450,49 @@ def test_top_level_receipt_fields_are_not_execution_evidence(env):
     task = env["rx"].tasks[env["ledger"].get(KEY)["tmcp_task_id"]]
     task.update(task.pop("receipts"))  # input_sent_at/execution_accepted_at at top level only
     assert finish(env)["code"] == "EXECUTION_EVIDENCE_MISSING"
+
+
+# -- TMCP #172 response shapes (contract run dt_8d19120bbb354dd2) -------------------
+
+def _canned(env, response):
+    async def turn(args):
+        env["rx"].calls.append(args["action"])
+        if args["action"] == "supervise":
+            return dict(response)
+        raise AssertionError(args)
+    env["bridge"].turn = turn
+
+
+def test_target_conflict_never_adopts_the_other_tasks_id(env):
+    # Real TMCP shape: FAILED + the OTHER active task's view (+ fence echo under #172).
+    _canned(env, {"status": "FAILED", "error": "TARGET_HAS_ACTIVE_SUPERVISED_TASK",
+                  "task": {"task_id": "dt_someone_else", "target": TARGET, "state": "RUNNING"},
+                  "fence": {"authority": AUTH, "accepted": 1}})
+    out = dispatch(env["bridge"], env["repo"])
+    assert out == {"outcome": BLOCKED, "code": "TARGET_HAS_ACTIVE_SUPERVISED_TASK", "request_key": KEY}
+    assert env["ledger"].get(KEY)["tmcp_task_id"] is None
+
+
+def test_idempotency_conflict_is_blocked_not_dispatched(env):
+    _canned(env, {"status": "FAILED", "error": "IDEMPOTENCY_CONFLICT",
+                  "fence": {"authority": AUTH, "accepted": 1}})
+    out = dispatch(env["bridge"], env["repo"])
+    assert out["outcome"] == BLOCKED and out["code"] == "IDEMPOTENCY_CONFLICT"
+    assert env["ledger"].get(KEY)["tmcp_task_id"] is None
+
+
+@pytest.mark.parametrize("error", ["FENCE_UNSUPPORTED", "INVALID_FENCE"])
+def test_pre_persist_fence_rejection_is_definitive_and_keeps_row_prepared(env, error):
+    _canned(env, {"status": "FAILED", "error": error})
+    out = dispatch(env["bridge"], env["repo"])
+    assert out == {"outcome": BLOCKED, "code": error, "request_key": KEY}
+    assert env["ledger"].get(KEY)["state"] == PREPARED
+
+
+def test_any_other_error_with_a_task_is_never_dispatched(env):
+    _canned(env, {"status": "FAILED", "error": "SOMETHING_NEW",
+                  "task": {"task_id": "dt_x", "target": TARGET, "state": "RUNNING"},
+                  "fence": {"authority": AUTH, "accepted": 1}})
+    out = dispatch(env["bridge"], env["repo"])
+    assert out["outcome"] == UNCERTAIN
+    assert env["ledger"].get(KEY)["tmcp_task_id"] is None
