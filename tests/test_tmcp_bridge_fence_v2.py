@@ -238,3 +238,31 @@ def test_apply_maps_an_expired_task_view_to_fence_expired(v2env):
     assert view["fence"]["expired"] is True
     out = b._apply(KEY, {"status": "OK", "task": view}, expect=(DISPATCHED, BLOCKED))
     assert (out["outcome"], out["code"]) == (BLOCKED, "FENCE_EXPIRED"), out
+
+
+# -- Codex re-review of #144 at 756c57e (P2 x2) ---------------------------------------
+
+@pytest.mark.parametrize("terminal", ["FAILED", "CANCELLED"])
+def test_terminal_failure_after_the_bound_is_recorded_not_hidden_as_expired(v2env, terminal):
+    from app.services.tmcp_dispatch_bridge import FAILED
+    b = bridge(v2env, ttl=100.0)
+    assert dispatch(b, v2env)["outcome"] == DISPATCHED
+    (tid,) = v2env["rx"].bound
+    v2env["rx"].tasks[tid]["state"] = terminal
+    v2env["clock"].t += 80  # the bound has expired as well
+    seen = run(b.observe(KEY))
+    assert seen.get("code") != "FENCE_EXPIRED", seen
+    applied = b._apply(KEY, {"status": "OK", "task": v2env["rx"].view(tid)}, expect=(DISPATCHED, BLOCKED, FAILED))
+    assert (applied["outcome"], applied["code"]) == (FAILED, terminal), applied
+
+
+def test_done_task_near_its_bound_is_never_renewed(v2env):
+    b = bridge(v2env, ttl=100.0)
+    assert dispatch(b, v2env)["outcome"] == DISPATCHED
+    (tid,) = v2env["rx"].bound
+    v2env["rx"].tasks[tid]["state"] = "DONE"
+    v2env["clock"].t += 40  # inside the renew margin
+    calls = len(v2env["rx"].supervise_calls())
+    out = run(b.renew(KEY, prompt=PROMPT))
+    assert not out.get("renewed"), out
+    assert len(v2env["rx"].supervise_calls()) == calls, "no renewal call for a completed task"

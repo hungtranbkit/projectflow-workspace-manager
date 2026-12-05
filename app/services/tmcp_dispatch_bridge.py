@@ -84,6 +84,9 @@ FENCE_V2_CAPABILITY = "pf-fence-v2"
 # Terminal MCP direct_task.py vocabulary.
 _TMCP_NEEDS_HUMAN = frozenset({"BLOCKED", "WAITING_INPUT", "DISPATCH_UNCERTAIN"})
 _TMCP_FAILED = frozenset({"FAILED", "CANCELLED"})
+# Receiver states that are settled: never mapped to FENCE_EXPIRED, never renewed
+# (Codex re-review of #144: a terminal failure must not hide behind expiry).
+_TMCP_SETTLED = frozenset({"DONE"}) | _TMCP_FAILED
 # #138's name for the subset it knew; PRE_PERSIST_REFUSALS above is the full set.
 _PRE_PERSIST_FENCE_REJECTIONS = frozenset({"FENCE_UNSUPPORTED", "INVALID_FENCE"})
 
@@ -401,7 +404,7 @@ class TmcpDispatchBridge:
             # completed dispatch (TMCP never re-fences it): it goes to
             # completion verification like observe() does, not to BLOCKED.
             new, code = BLOCKED, "FENCE_SUPERSEDED"
-        elif state != "DONE" and _time_expired(task):
+        elif state not in _TMCP_SETTLED and _time_expired(task):
             # pf-fence-v2: the receiver still holds the task frozen at its bound
             # (no renewal happened or could happen). Same mapping as observe():
             # typed, never DISPATCHED (Codex review of #144).
@@ -514,7 +517,7 @@ class TmcpDispatchBridge:
             return {"outcome": UNCERTAIN, "code": "ADOPT_REFUSED_DISPATCH_UNCERTAIN", "request_key": key}
         fence, code = await self._fence()
         if code:
-            if str(task.get("state") or "") != "DONE" and _time_expired(task):
+            if str(task.get("state") or "") not in _TMCP_SETTLED and _time_expired(task):
                 # The receiver froze the task and the current lease cannot renew
                 # it: keep the actionable expiry, never report it as dispatched.
                 self.ledger.transition(key, BLOCKED, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
@@ -529,7 +532,9 @@ class TmcpDispatchBridge:
         renew = False
         if (current.get("authority") == fence["authority"] and current.get("generation") == fence["generation"]
                 and not current.get("superseded")):
-            renew = self.fence_v2 and self._needs_renew(current, fence)
+            # A settled task (DONE, FAILED, CANCELLED) is never re-fenced: no renew call.
+            renew = (self.fence_v2 and str(task.get("state") or "") not in _TMCP_SETTLED
+                     and self._needs_renew(current, fence))
             if not renew:
                 return None  # already ours, and (v2) its bound has room
         if not self.lease_is_current():
@@ -635,7 +640,7 @@ class TmcpDispatchBridge:
                                    reason="FENCE_SUPERSEDED")
             return {"outcome": BLOCKED, "code": "FENCE_SUPERSEDED", "request_key": key,
                     "next_action": "adopt with the current fence (same key, same request)"}
-        if state != "DONE" and _time_expired(task):
+        if state not in _TMCP_SETTLED and _time_expired(task):
             # pf-fence-v2: frozen by the receiver at the lease bound; no input
             # is sent until renewed. Typed, never DONE, never resent.
             self.ledger.transition(key, BLOCKED, expect=(DISPATCHED, BLOCKED), tmcp_state=state,
