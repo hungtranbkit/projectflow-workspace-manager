@@ -477,14 +477,18 @@ def test_harness_ledger_replay_is_idempotent(tmp_path, led, clock):
 def test_cli_shadow_roundtrip(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv(sv.FLAG, "shadow")
     db = tmp_path / "sv.sqlite3"
+    from scripts.active_supervisor_canary import make_repo
+    base, head = make_repo(tmp_path / "repo")
     statuses = []
-    for i, (src, body) in enumerate([("pf", json.dumps(charter())),
-                                     ("git", json.dumps(ev("COMMIT", "git", sha=A, files=["app/db.py"])) + "\nnot json")]):
-        f = tmp_path / f"e{i}.jsonl"
-        f.write_text(body + "\n")
-        assert cli.main(["--db", str(db), "ingest", "--source", src, "--file", str(f)]) == 0
-        statuses += [r["status"] for r in json.loads(capsys.readouterr().out)["results"]]
-    assert statuses == ["STORED", "STORED", "REFUSED"]
+    f = tmp_path / "c.jsonl"
+    f.write_text(json.dumps(charter()) + "\nnot json\n")
+    assert cli.main(["--db", str(db), "ingest", "--source", "pf", "--file", str(f)]) == 0
+    statuses += [r["status"] for r in json.loads(capsys.readouterr().out)["results"]]
+    assert cli.main(["--db", str(db), "git", "--repo", str(tmp_path / "repo"), "--range", f"{base}..{head}", "--task", "t1"]) == 0
+    g = json.loads(capsys.readouterr().out)
+    assert g["stored"] == 2 and {a["check"] for a in g["alerts"]} == {"SENSITIVE_EDIT", "SCOPE_DRIFT"}
+    statuses.append("STORED")
+    assert statuses == ["STORED", "REFUSED", "STORED"]
     assert cli.main(["--db", str(db), "dispatch"]) == 0
     capsys.readouterr()
     assert cli.main(["--db", str(db), "packet"]) == 0
@@ -602,3 +606,25 @@ def test_r1_crash_while_sending_recovers_by_lookup_never_resends(led):
                                    lookup=lambda k: {"receipt_id": "r-9", "idempotency_key": k})
     assert out[0]["status"] == "DISPATCHED" and out[0]["recovered"] is True and len(sent) == 1
     assert json.loads(led.rows("SELECT receipt FROM sv_corrections")[0]["receipt"])["receipt_id"] == "r-9"
+
+
+# ------------------------------------------------------------------ Codex review round 2 (PR #147 @cfc0f87)
+def test_r2_commits_only_derived_from_the_repository(tmp_path, monkeypatch, capsys, led):
+    from scripts.active_supervisor_canary import make_repo
+    base, head = make_repo(tmp_path / "repo")
+    evs = sv.git_commit_events(tmp_path / "repo", f"{base}..{head}", "t1")
+    assert [sorted(e["data"]["files"]) for e in evs] == [["app/db.py", "app/services/foo.py"],
+                                                          ["README.md", "app/services/foo.py"]]
+    assert evs[-1]["data"]["sha"] == head
+    put(led, charter())
+    stored = [led.ingest(e, mode="SHADOW", channel="git") for e in evs]
+    assert all(r["status"] == "STORED" for r in stored)
+    assert {e["data"]["provenance"] for e in led.timeline("t1") if e["kind"] == "COMMIT"} == {"derived"}
+    assert [e["data"]["provenance"] for e in led.timeline("t1") if e["kind"] == "CHARTER"] == ["attested"]
+    with pytest.raises(sv.SupervisorError):
+        sv.git_commit_events(tmp_path / "repo", "--output=/tmp/x", "t1")  # option injection refused
+    monkeypatch.setenv(sv.FLAG, "shadow")
+    f = tmp_path / "c.jsonl"
+    f.write_text(json.dumps(ev("COMMIT", "git", sha=A, files=["a.py"])) + "\n")
+    with pytest.raises(SystemExit):  # no manual git feed at all
+        cli.main(["--db", str(tmp_path / "x.sqlite3"), "ingest", "--source", "git", "--file", str(f)])

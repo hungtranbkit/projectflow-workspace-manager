@@ -2,7 +2,8 @@
 """Active Supervisor CLI: the only writer of the supervisor ledger.
 
   ingest  --file events.jsonl | -          store events + event-triggered checks
-  harness --db harness-mvp.db              replay the existing Harness ledger (read-only)
+  harness --harness-db harness-mvp.db      replay the existing Harness ledger (read-only)
+  git --repo PATH --range A..B --task T    derive COMMIT events from the repository itself
   tick                                     time-based checks (stall/input/approval)
   decide  --alert N --decision D --confirm <key prefix> --by <owner>
   dispatch                                 ACTIVE only; no guarded dispatcher is wired
@@ -53,8 +54,11 @@ def main(argv=None, *, dispatcher=None, lookup=None) -> int:
     p = sub.add_parser("ingest"); p.add_argument("--file", required=True)
     # The channel this feed is bound to; every event's `source` must equal it.
     # "harness" is reserved for the read-only `harness` adapter command.
-    p.add_argument("--source", required=True, choices=sorted(set(sv.SOURCE_KINDS) - {"harness"}))
+    p.add_argument("--source", required=True, choices=sorted(set(sv.SOURCE_KINDS) - sv.DERIVED_CHANNELS))
     p = sub.add_parser("harness"); p.add_argument("--harness-db", required=True)
+    # Commits are only ever derived from the repository itself.
+    p = sub.add_parser("git"); p.add_argument("--repo", required=True); p.add_argument("--range", required=True)
+    p.add_argument("--task", required=True)
     sub.add_parser("tick")
     p = sub.add_parser("decide")
     p.add_argument("--alert", type=int, required=True); p.add_argument("--decision", required=True)
@@ -69,7 +73,7 @@ def main(argv=None, *, dispatcher=None, lookup=None) -> int:
         mode = sv.mode_from_env()
     except sv.SupervisorError as exc:
         _print({"ok": False, "code": exc.code}); return 2
-    writes = a.cmd in ("ingest", "harness", "tick", "decide", "dispatch")
+    writes = a.cmd in ("ingest", "harness", "git", "tick", "decide", "dispatch")
     if writes and mode == "OFF":
         _print({"ok": True, "status": "DISABLED", "flag": sv.FLAG}); return 0
     db = Path(a.db)
@@ -85,6 +89,11 @@ def main(argv=None, *, dispatcher=None, lookup=None) -> int:
             _print({"ok": True, "mode": mode, "stored": sum(r["status"] == "STORED" for r in results),
                     "duplicates": sum(r["status"] == "DUPLICATE" for r in results),
                     "alerts": [x for r in results for x in r["alerts"]]})
+        elif a.cmd == "git":
+            results = [ledger.ingest(e, mode=mode, channel="git") for e in sv.git_commit_events(a.repo, a.range, a.task)]
+            _print({"ok": True, "mode": mode, "stored": sum(r["status"] == "STORED" for r in results),
+                     "duplicates": sum(r["status"] == "DUPLICATE" for r in results),
+                     "alerts": [x for r in results for x in r["alerts"]]})
         elif a.cmd == "tick":
             _print({"ok": True, "mode": mode, "alerts": ledger.tick(mode=mode)})
         elif a.cmd == "decide":

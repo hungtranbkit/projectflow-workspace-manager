@@ -11,7 +11,7 @@ this build.
 | Piece | Path |
 |---|---|
 | Engine + ledger | `app/services/active_supervisor.py` |
-| Only writer (CLI) | `scripts/active_supervisor.py` (`ingest`, `harness`, `tick`, `decide`, `dispatch`, `alerts`, `packet`, `audit`) |
+| Only writer (CLI) | `scripts/active_supervisor.py` (`ingest`, `harness`, `git`, `tick`, `decide`, `dispatch`, `alerts`, `packet`, `audit`) |
 | Read-only inbox | `GET /supervisor`, `GET /supervisor/alerts/{id}`, `GET /api/supervisor/review` (`app/templates/supervisor.html`) |
 | Isolated canary | `scripts/active_supervisor_canary.py` |
 | Tests | `tests/test_active_supervisor.py` (required fast tier), `tests/test_b1_read_isolation.py` |
@@ -68,7 +68,7 @@ flowchart LR
 ### Data flow
 
 1. A source emits an event `{event_id, source, kind, task_id, at, actor?, data}` as a JSONL line to `ingest`, or through the Harness replay (`harness`).
-2. The ingest channel is fixed by the caller, not by the event. That is `ingest --source <git|ci|pf|owner|tmcp|agent>`, and `harness` is reserved for the read-only Harness adapter. An event whose `source` differs from its channel is refused with `SOURCE_CHANNEL_MISMATCH`, so an agent feed cannot self-label a git, CI, Harness or owner fact. The trust boundary is the local OS account that owns the 0600 ledger, the same as `scripts/pr_governance.py`. `normalize_event` then refuses unknown sources or kinds, a source asserting a kind it does not own (an agent cannot assert `COMMIT`, `TEST_RESULT` or `CHARTER`), naive timestamps, and evidence without a commit SHA or file list. Each refusal is written to `sv_audit` as `EVENT_REFUSED`.
+2. The ingest channel is fixed by the caller, not by the event. Commits come only from `git --repo --range --task`, which derives SHA, files and time from the repository's object store with read-only git plumbing (argv, `shell=False`). Harness facts come only from `harness`, which reads the DB with `mode=ro`. Both are labelled `provenance: derived`. Every other feed (`ingest --source <ci|pf|owner|tmcp|agent>`) is labelled `provenance: attested`. An event whose `source` differs from its channel is refused with `SOURCE_CHANNEL_MISMATCH`, so an agent feed cannot self-label a git, CI, Harness or owner fact. The trust boundary is the local OS account that owns the 0600 ledger, the same as `scripts/pr_governance.py`. `normalize_event` then refuses unknown sources or kinds, a source asserting a kind it does not own (an agent cannot assert `COMMIT`, `TEST_RESULT` or `CHARTER`), naive timestamps, and evidence without a commit SHA or file list. Each refusal is written to `sv_audit` as `EVENT_REFUSED`.
 3. In one `BEGIN IMMEDIATE` transaction:
    - Insert the event. The same `event_id` with the same payload returns `DUPLICATE`. The same id with a different payload returns `REFUSED EVENT_ID_REUSED`.
    - Fold the task's whole durable log.
@@ -142,6 +142,21 @@ Rate limit: at most 5 new non-P0 alerts per task per hour. The rest are stored a
 - The routes only read an existing ledger; with none, they show an empty state.
 - To remove all data, delete `<state_dir>/supervisor/ledger.sqlite3`. No ProjectFlow DB migration was added and no existing table was changed.
 - A code rollback is a plain revert of this PR's commit.
+
+## Trust boundary and accepted risk (Codex review round 2)
+
+- **Commit evidence and Harness state** are derived from ground truth, so a feed cannot fabricate a commit or its file list.
+- **`ci`, `pf`, `owner` and `tmcp` feeds and the `--by` identity** are *attested* by whoever runs the CLI as the local OS account that owns the 0600 ledger. On Dell, agents run as that same account. Any process with that account can also write the SQLite file directly, so an in-process check cannot authenticate the operator.
+- This is the same accepted limit as #134's shared-login risk (#127). What exists today:
+  - provenance labels on every event
+  - the owner must match the charter
+  - a typed `--confirm` dedupe-key prefix
+  - the OS user is recorded in the audit
+  - nothing is ever dispatched without a guarded receiver that enforces the task-scoped grant
+- **Real fix (not in this slice):**
+  - run agents under a separate OS identity or sandbox (the #127/#171 direction), so the ledger is not writable by them
+  - read CI from GitHub statuses with a read-only adapter
+  - authenticate owner decisions through the TMCP scoped confirm token (#167) or the PF auth session
 
 ## Blockers and next actions
 

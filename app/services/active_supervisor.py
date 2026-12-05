@@ -41,6 +41,9 @@ FLAG = "PROJECTFLOW_ACTIVE_SUPERVISOR"
 MODES = ("OFF", "SHADOW", "ACTIVE")
 
 TRUSTED_SOURCES = frozenset({"pf", "owner", "harness", "tmcp", "git", "ci"})
+# Channels whose facts this module derives itself from ground truth (read-only
+# Harness DB, the git object store). Every other channel is operator-attested.
+DERIVED_CHANNELS = frozenset({"harness", "git"})
 # What each source may assert. An agent can only claim, log or ask.
 SOURCE_KINDS = {
     "pf": {"CHARTER", "LEASE", "APPROVAL_REQUEST", "APPROVAL_DECIDED", "VERIFIED_DONE", "FAILED"},
@@ -731,6 +734,7 @@ class Ledger:
             if not isinstance(raw, dict) or str(raw.get("source") or "").strip().lower() != channel:
                 raise SupervisorError("SOURCE_CHANNEL_MISMATCH", f"event source must equal the ingest channel {channel!r}")
             ev = normalize_event(raw)
+            ev["data"]["provenance"] = "derived" if channel in DERIVED_CHANNELS else "attested"
         except SupervisorError as exc:
             def refuse(db):
                 self._audit(db, now, "EVENT_REFUSED", str(raw.get("task_id") or "")[:160] if isinstance(raw, dict) else None,
@@ -1018,6 +1022,32 @@ class Ledger:
 
 
 # --------------------------------------------------------------------------- adapters
+def git_commit_events(repo: str | Path, rev_range: str, task_id: str, *,
+                      run: Callable[..., Any] | None = None) -> list[dict]:
+    """Derive COMMIT events from the git object store itself: SHA, changed
+    files and commit time are read from the repository, never accepted from
+    a feed. argv lists, shell=False, read-only git plumbing."""
+    import subprocess
+    run = run or subprocess.run
+    if not re.match(r"^[A-Za-z0-9_./@^~-]{1,200}(\.\.[A-Za-z0-9_./@^~-]{1,200})?$", rev_range) or rev_range.startswith("-"):
+        raise SupervisorError("RANGE_INVALID", "rev range must be <rev> or <rev>..<rev>")
+    if not ID_RE.match(task_id):
+        raise SupervisorError("EVENT_INVALID", "task id charset")
+
+    def git(*args):
+        p = run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60, shell=False)
+        if p.returncode != 0:
+            raise SupervisorError("GIT_FAILED", (p.stderr or "").strip()[:200])
+        return p.stdout
+    out = []
+    for sha in git("rev-list", "--reverse", "--no-merges", rev_range, "--").split():
+        files = [f for f in git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).splitlines() if f]
+        at = git("show", "-s", "--format=%cI", sha).strip()
+        out.append({"event_id": f"git:{sha}:{task_id}"[:160], "source": "git", "kind": "COMMIT", "task_id": task_id,
+                    "at": at, "data": {"sha": sha, "files": files}})
+    return out
+
+
 HARNESS_MAP = {"DISPATCHED": "DISPATCH", "OBSERVED": "RECEIPT", "DONE_VERIFIED": "VERIFIED_DONE",
                "FAILED": "FAILED", "EXPIRED": "EXPIRED"}
 
