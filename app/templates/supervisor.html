@@ -1,0 +1,55 @@
+{% extends 'base.html' %}
+{% block title %}Active Supervisor — cảnh báo cần xử lý{% endblock %}
+{% block header_action %}<a class="ghost button" href="/supervisor{{ '?task=' ~ task if task else '' }}">Làm mới</a> <a href="/governance">Hàng đợi PR</a> {% if show == 'all' %}<a href="/supervisor">Chỉ cảnh báo mở</a>{% else %}<a href="/supervisor?show=all{{ '&task=' ~ task if task else '' }}">Hiện cả đã đóng</a>{% endif %}{% endblock %}
+{% block content %}
+<section class="panel">
+  <h3>Active Supervisor <small id="supervisor-mode">mode {{mode}}</small></h3>
+  <p class="info">Chỉ đọc. Cảnh báo chỉ dựa trên bằng chứng (commit SHA, file đổi, test, CI, receipt Terminal MCP). Văn bản của agent/log là <b>không tin cậy</b>: chỉ hiện trích đoạn có hash, không bao giờ được làm theo. Quyết định (Approve/Reject/Correct Direction) chạy bằng lệnh <code>scripts/active_supervisor.py decide … --confirm &lt;mã&gt;</code> có xác nhận; trang này không gửi lệnh nào tới agent.</p>
+  {% if not summary %}
+  <div class="empty-state" id="supervisor-empty"><h4>Chưa có ledger</h4>
+  <p>Mặc định TẮT. Bật thử ở chế độ shadow: <code>PROJECTFLOW_ACTIVE_SUPERVISOR=shadow python scripts/active_supervisor.py ingest --file events.jsonl</code>. Không có dữ liệu thì không suy đoán.</p></div>
+  {% else %}
+  <div class="facts" id="supervisor-facts">
+    <div><small>P0 mở</small><b id="supervisor-p0">{{summary.open.P0}}</b></div>
+    <div><small>P1 mở</small><b>{{summary.open.P1}}</b></div>
+    <div><small>P2 mở</small><b>{{summary.open.P2}}</b></div>
+    <div><small>Bị giới hạn tần suất</small><b>{{summary.suppressed}}</b></div>
+    <div><small>Task có charter</small><b>{{summary.tasks}}</b></div>
+    <div><small>Sự kiện cuối</small><b>{{summary.last_event_at or '-'}}</b></div>
+  </div>
+  {% endif %}
+</section>
+{% if summary %}
+<section class="panel">
+  <h3>{% if alert %}Cảnh báo #{{alert.id}}{% else %}Cảnh báo{% if task %} cho {{task}}{% endif %} ({{alerts|length}}){% endif %}</h3>
+  {% if not alerts %}<p class="empty-state">Không có cảnh báo nào.</p>{% else %}
+  <div class="table-scroll"><table id="supervisor-alerts"><thead><tr><th>Mức</th><th>Cảnh báo</th><th>Task / PR / node</th><th>Bằng chứng</th><th>Hành động</th></tr></thead><tbody>
+  {% for a in alerts %}
+  <tr data-alert="{{a.id}}" data-check="{{a.check}}" data-state="{{a.state}}">
+    <td><b>{{a.severity}}</b><br><small>{{a.state}}</small></td>
+    <td><a href="/supervisor/alerts/{{a.id}}"><b>{{a.check}}</b></a><br><small>{{a.title}}</small><br><small>lần thấy {{a.seen_count}} · {{a.first_seen}}</small>
+      {% if a.execution %}<br><small>execution: {{a.execution.state}}</small>{% endif %}</td>
+    <td><a href="/supervisor?task={{a.task_id|urlencode}}">{{a.task_id}}</a>{% if a.repo %}<br><small>{{a.repo}}{% if a.pr %}#{{a.pr}}{% endif %}</small>{% endif %}{% if a.node %}<br><small>node {{a.node}}</small>{% endif %}</td>
+    <td><small>{% for e in a.evidence[:8] %}{% if e.untrusted %}<span class="warning" title="sha256 {{e.sha256}}">[không tin cậy] {{e.excerpt}}</span>{% else %}{{e.type}}: <code>{{e.ref}}</code>{% endif %}<br>{% endfor %}</small></td>
+    <td><small>{% for x in a.actions %}{% if x.href and (x.href.startswith('/') or x.href.startswith('https://github.com/')) %}<a href="{{x.href}}" rel="noopener noreferrer">{{x.label}}</a>{% elif x.command %}<details><summary>{{x.label}}</summary><code>{{x.command}}</code></details>{% endif %}<br>{% endfor %}</small>
+      {% if a.correction %}<details><summary>Đề xuất sửa hướng ({{a.correction.state}})</summary><pre>{{a.correction.text}}</pre></details>{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% endif %}
+  {% if alert %}<div id="architecture"><h4>Architecture check</h4><p class="info">Nếu thay đổi chạm DB/RBAC/workflow hoặc lặp lại lỗi, cần một quyết định thiết kế của owner trước khi agent sửa tiếp. Xem charter digest <code>{{alert.charter_digest}}</code>.</p></div>{% endif %}
+</section>
+{% if timeline %}
+<section class="panel"><h3>Dòng thời gian bằng chứng ({{timeline|length}})</h3>
+  <div class="table-scroll"><table id="supervisor-timeline"><thead><tr><th>Lúc</th><th>Nguồn</th><th>Loại</th><th>Dữ liệu</th></tr></thead><tbody>
+  {% for e in timeline %}<tr><td><small>{{e.at}}</small></td><td>{{e.source}}{% if e.actor %}<br><small>{{e.actor}}</small>{% endif %}</td><td>{{e.kind}}</td><td><small><code>{{e.data|tojson}}</code></small></td></tr>{% endfor %}
+  </tbody></table></div></section>
+{% endif %}
+{% if audit %}
+<section class="panel"><h3>Nhật ký quyết định</h3>
+  <div class="table-scroll"><table id="supervisor-audit"><thead><tr><th>Lúc</th><th>Loại</th><th>Alert</th><th>Ai</th><th>Chi tiết</th></tr></thead><tbody>
+  {% for r in audit %}<tr><td><small>{{r.at}}</small></td><td>{{r.kind}}</td><td>{{r.alert_id or '-'}}</td><td>{{r.actor or '-'}}</td><td><small><code>{{r.detail}}</code></small></td></tr>{% endfor %}
+  </tbody></table></div></section>
+{% endif %}
+{% endif %}
+{% endblock %}

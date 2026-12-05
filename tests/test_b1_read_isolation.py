@@ -40,6 +40,7 @@ KNOWN_LIST_ROUTES = {
     ("GET", "/workspaces"), ("GET", "/api/workspaces"), ("GET", "/agents/live"),
     ("GET", "/skills"), ("GET", "/skills/wayfinder"), ("GET", "/api/wayfinder/dry-run"),
     ("GET", "/governance"), ("GET", "/api/governance/queue"),
+    ("GET", "/supervisor"), ("GET", "/supervisor/alerts/{alert_id}"), ("GET", "/api/supervisor/review"),
     ("GET", "/integrations"), ("GET", "/api/integrations"), ("GET", "/test-runs"),
     ("GET", "/tasks"), ("GET", "/kanban"), ("GET", "/api/tasks"),
     ("GET", "/changes"), ("GET", "/api/changes"),
@@ -180,6 +181,27 @@ def test_governance_queue_is_not_served_in_hosted_mode(two_org_fixture, monkeypa
             r = f[who].get(path)
             assert r.status_code == 404, (who, path, r.status_code)
             assert "secret-ish" not in r.text and "RESOLVE_CONFLICT" not in r.text
+
+
+def test_supervisor_inbox_is_not_served_in_hosted_mode(two_org_fixture, monkeypatch, tmp_path):
+    """Active Supervisor alerts are fleet-wide (task ids, file paths, node
+    names): like /governance, nobody gets them in AUTH_MODE=required."""
+    from app.services import active_supervisor as sv
+
+    f = two_org_fixture
+    db = tmp_path / "sv.sqlite3"
+    monkeypatch.setenv("PROJECTFLOW_SUPERVISOR_DB", str(db))
+    led = sv.Ledger(db).init()
+    led.ingest({"event_id": "c1", "source": "pf", "kind": "CHARTER", "task_id": "secret-task",
+                "at": "2026-12-05T00:00:00Z", "data": {"objective": "o", "owner": "x", "allowed_paths": ["a/*"],
+                                                       "acceptance": ["t"]}}, mode="SHADOW", channel="pf")
+    led.ingest({"event_id": "g1", "source": "git", "kind": "COMMIT", "task_id": "secret-task",
+                "at": "2026-12-05T00:01:00Z", "data": {"sha": "a" * 40, "files": ["app/db.py"]}}, mode="SHADOW", channel="git")
+    for who in ("owner", "member", "viewer", "outsider"):
+        for path in ("/supervisor", "/supervisor/alerts/1", "/api/supervisor/review"):
+            r = f[who].get(path)
+            assert r.status_code == 404, (who, path, r.status_code)
+            assert "secret-task" not in r.text and "SENSITIVE_EDIT" not in r.text
 
 
 # ================================================================ B1.1(a): per-id GET routes
