@@ -625,7 +625,7 @@ def validate_handoff(data: Any) -> dict:
 
 
 class MemantoMirror:
-    """Mirror a checkpoint to the memanto-pilot gateway (same /v1/checkpoints
+    """Mirror a checkpoint to the Memanto pilot gateway (same /v1/checkpoints
     contract as terminal-mcp's memanto adapter). Fail-open with a 0600 outbox."""
 
     def __init__(self, url: str, token: str, outbox: Path, timeout: float = 2.0):

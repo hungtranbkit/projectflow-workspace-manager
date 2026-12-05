@@ -73,7 +73,7 @@ and `reason` (end|interrupt|handoff|progress). It refuses missing branch/head_sh
 (`CHECKPOINT_INCOMPLETE`), redacts secrets (`secret_redaction.redact`), and writes 0600 files under
 `checkpoints/<repo>/` plus `latest.json`. With `PROJECTFLOW_HOME_MEMANTO=1`, `PROJECTFLOW_HOME_MEMANTO_URL`
 (loopback http or https) and `PROJECTFLOW_HOME_MEMANTO_TOKEN_FILE` set, the checkpoint is mirrored to the
-memanto-pilot gateway `/v1/checkpoints` (same body as terminal-mcp's adapter, `source=projectflow-home`,
+Memanto pilot gateway `/v1/checkpoints` (same body as terminal-mcp's adapter, `source=projectflow-home`,
 content idempotency key). Fail-open: 5xx/unreachable → 0600 outbox; 401/403 → `denied`. Half-configured = OFF.
 Memory is never live truth and never a permission. The governance ledger release (`pr_governance release`) is unchanged and remains the PR-lifecycle path.
 
