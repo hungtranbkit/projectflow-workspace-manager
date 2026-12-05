@@ -1,0 +1,44 @@
+[
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-11-11T13:12:50Z",
+  "headRefName": "b-cafe4b44ae",
+  "headRefOid": "639f04bf069b17a9c37ca468e225cd98f1f47152",
+  "isDraft": false,
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "number": 1,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "ESP OTA gate (scope/force/profile resolver/FD @ soft 1024)",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "ESP OTA gate (scope/force/profile resolver/FD @ soft 1024)",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "Full suite (workspace layout with sibling repos)",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "Full suite (workspace layout with sibling repos)",
+    "status": "COMPLETED"
+   }
+  ],
+  "title": "mesflow-agent PR #1",
+  "updatedAt": "2026-11-18T01:13:21Z",
+  "url": "https://github.com/hungtranbkit/mesflow-agent/pull/1"
+ }
+]
