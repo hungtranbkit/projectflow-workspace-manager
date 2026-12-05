@@ -12,6 +12,7 @@ class GitCommandError(RuntimeError):
     def __init__(self, message, result=None): super().__init__(message); self.result = result
 
 SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 BRANCH = re.compile(r"^(?:agent/[a-z0-9-]+/[a-z0-9-]+|integration/[a-z0-9-]+|main|master|develop)$")
 
 
@@ -90,6 +91,22 @@ class GitWorkspaceService:
         self.validate_branch(branch)
         return self.git(repo, "rev-parse", "--verify", "--quiet", f"{branch}^{{commit}}", check=False).returncode == 0
     def head(self, repo, branch="HEAD"): return self.git(repo, "rev-parse", f"{branch}^{{commit}}").stdout.strip()
+    # -- read-only commit evidence (PF->TMCP bridge, tmcp_dispatch_bridge.py) --
+    def commit_exists(self, repo, sha: str) -> bool:
+        if not FULL_SHA.fullmatch(sha or ""): return False
+        return self.git(self.validate_repo(repo), "cat-file", "-e", f"{sha}^{{commit}}", check=False).returncode == 0
+    def commit_is_ancestor(self, repo, ancestor: str, descendant: str) -> bool:
+        if not (FULL_SHA.fullmatch(ancestor or "") and FULL_SHA.fullmatch(descendant or "")): return False
+        return self.git(self.validate_repo(repo), "merge-base", "--is-ancestor", ancestor, descendant, check=False).returncode == 0
+    def branch_head(self, repo, branch: str) -> str | None:
+        result = self.git(self.validate_repo(repo), "rev-parse", "--verify", "--quiet",
+                          f"refs/heads/{self.validate_branch(branch)}^{{commit}}", check=False)
+        value = result.stdout.strip()
+        return value if result.returncode == 0 and FULL_SHA.fullmatch(value) else None
+    def commit_trailer_values(self, repo, sha: str, key: str) -> list[str]:
+        if not FULL_SHA.fullmatch(sha or "") or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,60}", key or ""): return []
+        result = self.git(self.validate_repo(repo), "log", "-1", f"--format=%(trailers:key={key},valueonly)", sha, check=False)
+        return [line.strip() for line in result.stdout.splitlines() if line.strip()] if result.returncode == 0 else []
     def status(self, repo): return self.git(repo, "status", "--porcelain=v1").stdout
     def create_agent(self, repo, agent, task, base="main"):
         repo = self.validate_repo(repo); agent, task = slugify(agent), slugify(task)
