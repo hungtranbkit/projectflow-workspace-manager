@@ -68,7 +68,7 @@ flowchart LR
 ### Data flow
 
 1. A source emits an event `{event_id, source, kind, task_id, at, actor?, data}` as a JSONL line to `ingest`, or through the Harness replay (`harness`).
-2. `normalize_event` refuses unknown sources or kinds, a source asserting a kind it does not own (an agent cannot assert `COMMIT`, `TEST_RESULT` or `CHARTER`), naive timestamps, and evidence without a commit SHA or file list. Each refusal is written to `sv_audit` as `EVENT_REFUSED`.
+2. The ingest channel is fixed by the caller, not by the event. That is `ingest --source <git|ci|pf|owner|tmcp|agent>`, and `harness` is reserved for the read-only Harness adapter. An event whose `source` differs from its channel is refused with `SOURCE_CHANNEL_MISMATCH`, so an agent feed cannot self-label a git, CI, Harness or owner fact. The trust boundary is the local OS account that owns the 0600 ledger, the same as `scripts/pr_governance.py`. `normalize_event` then refuses unknown sources or kinds, a source asserting a kind it does not own (an agent cannot assert `COMMIT`, `TEST_RESULT` or `CHARTER`), naive timestamps, and evidence without a commit SHA or file list. Each refusal is written to `sv_audit` as `EVENT_REFUSED`.
 3. In one `BEGIN IMMEDIATE` transaction:
    - Insert the event. The same `event_id` with the same payload returns `DUPLICATE`. The same id with a different payload returns `REFUSED EVENT_ID_REUSED`.
    - Fold the task's whole durable log.
@@ -78,7 +78,8 @@ flowchart LR
 
    A crash rolls back the whole transaction, and the retry is processed normally (`test_crash_mid_transaction_leaves_no_half_state`).
 4. `tick` re-runs the time-based checks: stall, waiting input, unknown state, approval wait. Run it from the existing monitor timer once enabled.
-5. The owner reads `/supervisor`, or pulls `/api/supervisor/review`, and decides with `decide --confirm`.
+5. The owner reads `/supervisor`, or pulls `/api/supervisor/review`, and decides with `decide --confirm`. Only the charter `owner` may resolve, dismiss, or approve/reject a correction; anyone may ACK. The local OS user is recorded in the audit.
+6. `dispatch` re-checks the authorization's expiry after claiming the row (at the send boundary). It passes `not_after` to the receiver, so the receiver also refuses late sends. A crash after the receiver accepted leaves the row `SENDING`. The next run never resends it: it asks the receiver's `lookup(idempotency_key)` for the durable receipt and otherwise reports `SENDING_UNRESOLVED`.
 
 ### Checks (severity)
 
@@ -132,7 +133,8 @@ Rate limit: at most 5 new non-P0 alerts per task per hour. The rest are stored a
 8. Stale-lease writers and concurrent same-file work are flagged with the other task id.
 9. Prompt injection in logs is flagged, shown only as a bounded and hashed excerpt in the UI, withheld from the packet, and never placed in a correction.
 10. A correction is proposed only in ACTIVE mode, capped at 2 per task, and needs a confirmed owner approval. It is dispatched once, with an idempotency key and receipt. An unconfirmed receipt is `DISPATCH_UNCONFIRMED` and is never resent automatically. These cases are each refused: no task-scoped authorization, an expired authorization, a non-ACTIVE mode, and no dispatcher.
-11. Hosted mode (`AUTH_MODE=required`) serves no supervisor route (404 for every role).
+11. A feed cannot impersonate another source, a non-owner cannot approve, auth/dependency/CSRF files are P0, an authorization that expires between check and send blocks the send, and a crash while sending is recovered by lookup and never resent (Codex review round 1).
+12. Hosted mode (`AUTH_MODE=required`) serves no supervisor route (404 for every role).
 
 ## Rollback
 

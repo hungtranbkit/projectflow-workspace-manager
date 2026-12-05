@@ -63,6 +63,7 @@ CORRECTABLE = frozenset({"SCOPE_DRIFT", "SENSITIVE_EDIT", "REPEATED_FAILED_FIX",
 SENSITIVE_PATTERNS = (
     "*migrations/*", "*migration*.sql", "*.sql", "app/db.py", "*/db.py", "*schema*",
     "*authz*", "*rbac*", "*permission*", "*auth_service*", "*grants*", "*/roles*",
+    "*auth.py", "*/auth/*", "*dependencies.py", "*csrf*", "*ws_guard*", "*session_secret*",
     "*secrets*", ".github/workflows/*", "config/governance/*",
 )
 INJECTION = re.compile(
@@ -710,8 +711,14 @@ class Ledger:
         return out
 
     # -- ingest -----------------------------------------------------------
-    def ingest(self, raw: dict, *, mode: str) -> dict:
+    def ingest(self, raw: dict, *, mode: str, channel: str) -> dict:
         """Store one event and re-evaluate its task, atomically.
+
+        `channel` is the ingestion channel the CALLER is bound to (the CLI's
+        `--source`, or "harness" for the Harness adapter). The event's own
+        `source` must equal it, so a JSONL file fed as `agent` can never
+        assert git/CI/harness/owner facts. "harness" is reserved for the
+        read-only Harness DB adapter.
         Returns {status: STORED|DUPLICATE|REFUSED|DISABLED, alerts: [...]}."""
         if mode not in MODES:
             raise SupervisorError("FLAG_INVALID", mode)
@@ -719,6 +726,10 @@ class Ledger:
             return {"status": "DISABLED", "alerts": []}
         now = iso(self.clock())
         try:
+            if channel not in SOURCE_KINDS:
+                raise SupervisorError("CHANNEL_INVALID", f"unknown ingest channel {channel!r}")
+            if not isinstance(raw, dict) or str(raw.get("source") or "").strip().lower() != channel:
+                raise SupervisorError("SOURCE_CHANNEL_MISMATCH", f"event source must equal the ingest channel {channel!r}")
             ev = normalize_event(raw)
         except SupervisorError as exc:
             def refuse(db):
@@ -818,7 +829,11 @@ class Ledger:
         self._audit(db, now, "CORRECTION_PROPOSED", st.task_id, alert["id"], idempotency_key=key)
 
     # -- decisions / dispatch ---------------------------------------------
-    def decide(self, alert_id: int, *, decision: str, by: str, confirm: str, note: str = "") -> dict:
+    def decide(self, alert_id: int, *, decision: str, by: str, confirm: str, note: str = "",
+               os_user: str | None = None) -> dict:
+        """`by` must be the charter owner (except ACK). The CLI also records
+        the local OS account that ran it: the ledger is 0600, so the trust
+        boundary is that local account, like scripts/pr_governance.py."""
         decision = decision.upper()
         if decision not in DECISIONS:
             raise SupervisorError("DECISION_INVALID", decision)
@@ -833,6 +848,11 @@ class Ledger:
             if not confirm or len(confirm) < 8 or not a["dedupe_key"].startswith(confirm):
                 raise SupervisorError("CONFIRMATION_REQUIRED", "pass --confirm with the alert's dedupe key prefix (>=8 chars)")
             corr = db.execute("SELECT * FROM sv_corrections WHERE alert_id=?", (alert_id,)).fetchone()
+            ch = db.execute("SELECT data FROM sv_events WHERE task_id=? AND kind='CHARTER' ORDER BY seq LIMIT 1",
+                            (a["task_id"],)).fetchone()
+            owner = json.loads(ch["data"]).get("owner") if ch else None
+            if decision != "ACK" and by != owner:
+                raise SupervisorError("NOT_TASK_OWNER", "only the charter owner may resolve, dismiss or approve/reject")
             if decision in ("APPROVE_CORRECTION", "REJECT_CORRECTION"):
                 if not corr or corr["state"] != "PROPOSED":
                     raise SupervisorError("NO_PENDING_CORRECTION", "no proposed correction for this alert")
@@ -841,17 +861,18 @@ class Ledger:
             new_state = {"ACK": "ACKED", "RESOLVE": "RESOLVED", "DISMISS": "DISMISSED"}.get(decision, a["state"])
             db.execute("UPDATE sv_alerts SET state=? WHERE id=?", (new_state, alert_id))
             self._audit(db, now, "DECISION", a["task_id"], alert_id, by, decision=decision, note=note[:500],
-                        prior_state=a["state"])
+                        prior_state=a["state"], os_user=os_user)
             return {"alert": alert_id, "decision": decision, "state": new_state}
         return self._run(tx)
 
-    def dispatch_corrections(self, *, mode: str, dispatcher: Callable[[dict], dict] | None) -> list[dict]:
+    def dispatch_corrections(self, *, mode: str, dispatcher: Callable[[dict], dict] | None,
+                             lookup: Callable[[str], dict | None] | None = None) -> list[dict]:
         """Send APPROVED corrections once, only in ACTIVE mode, only with an
         unexpired task-scoped authorization on the charter, only via the
         injected guarded dispatcher. Exactly-once: the row moves to SENDING
         inside a transaction before the dispatcher is called, so a crash
         leaves SENDING (reported, never resent automatically)."""
-        out = []
+        out = self._recover_sending(lookup)
         for c in self.rows("SELECT * FROM sv_corrections WHERE state='APPROVED' ORDER BY id"):
             now = iso(self.clock())
             events = self.rows("SELECT data FROM sv_events WHERE task_id=? AND kind='CHARTER' ORDER BY seq LIMIT 1", (c["task_id"],))
@@ -875,8 +896,16 @@ class Ledger:
                 "UPDATE sv_corrections SET state='SENDING', updated_at=? WHERE id=? AND state='APPROVED'", (now, c["id"])).rowcount)
             if not claimed:
                 continue
+            if utc(auth["expires_at"]) <= self.clock():  # re-check at the send boundary
+                def expire(db, c=c):
+                    db.execute("UPDATE sv_corrections SET state='APPROVED', updated_at=? WHERE id=?", (now, c["id"]))
+                    self._audit(db, now, "DISPATCH_REFUSED", c["task_id"], c["alert_id"], code="AUTHORIZATION_EXPIRED")
+                self._run(expire)
+                out.append({"correction": c["id"], "status": "NOT_DISPATCHED", "code": "AUTHORIZATION_EXPIRED"})
+                continue
+            # The receiver must also refuse after not_after (TMCP pf-fence-v2 style).
             request = {"task_id": c["task_id"], "idempotency_key": c["idempotency_key"], "text": c["text"],
-                       "grant_id": auth["grant_id"], "node": charter.get("node")}
+                       "grant_id": auth["grant_id"], "node": charter.get("node"), "not_after": auth["expires_at"]}
             try:
                 receipt = dispatcher(request) or {}
             except Exception as exc:  # the guarded dispatcher refused or failed
@@ -891,6 +920,34 @@ class Ledger:
                             receipt_id=receipt.get("receipt_id"), idempotency_key=c["idempotency_key"])
             self._run(fin)
             out.append({"correction": c["id"], "status": state, "receipt": receipt})
+        return out
+
+    def _recover_sending(self, lookup) -> list[dict]:
+        """A crash between the dispatcher call and the receipt commit leaves
+        SENDING. Never resend; ask the guarded receiver by idempotency key."""
+        out = []
+        for c in self.rows("SELECT * FROM sv_corrections WHERE state='SENDING' ORDER BY id"):
+            now = iso(self.clock())
+            receipt = None
+            if lookup is not None:
+                try:
+                    receipt = lookup(c["idempotency_key"])
+                except Exception as exc:
+                    receipt = None
+                    self._run(lambda db, c=c, e=exc: self._audit(db, now, "RECEIPT_LOOKUP_FAILED", c["task_id"], c["alert_id"],
+                                                                  error=type(e).__name__))
+            if receipt and receipt.get("idempotency_key") == c["idempotency_key"] and receipt.get("receipt_id"):
+                def fin(db, c=c, receipt=receipt):
+                    db.execute("UPDATE sv_corrections SET state='DISPATCHED', receipt=?, updated_at=? WHERE id=? AND state='SENDING'",
+                               (canon(receipt), now, c["id"]))
+                    self._audit(db, now, "CORRECTION_DISPATCHED_RECOVERED", c["task_id"], c["alert_id"],
+                                receipt_id=receipt.get("receipt_id"), idempotency_key=c["idempotency_key"])
+                self._run(fin)
+                out.append({"correction": c["id"], "status": "DISPATCHED", "recovered": True, "receipt": receipt})
+            else:
+                out.append({"correction": c["id"], "status": "SENDING_UNRESOLVED",
+                            "idempotency_key": c["idempotency_key"],
+                            "action": "look up this idempotency key on the receiver; never resend by hand"})
         return out
 
     # -- read side ----------------------------------------------------------

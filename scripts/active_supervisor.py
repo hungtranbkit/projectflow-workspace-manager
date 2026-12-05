@@ -16,6 +16,7 @@ touches nothing.
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
 from pathlib import Path
@@ -45,11 +46,14 @@ def _events(path: str):
                 yield {"_invalid_line": n}
 
 
-def main(argv=None, *, dispatcher=None) -> int:
+def main(argv=None, *, dispatcher=None, lookup=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--db", default=str(DEFAULT_DB))
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("ingest"); p.add_argument("--file", required=True)
+    # The channel this feed is bound to; every event's `source` must equal it.
+    # "harness" is reserved for the read-only `harness` adapter command.
+    p.add_argument("--source", required=True, choices=sorted(set(sv.SOURCE_KINDS) - {"harness"}))
     p = sub.add_parser("harness"); p.add_argument("--harness-db", required=True)
     sub.add_parser("tick")
     p = sub.add_parser("decide")
@@ -74,19 +78,20 @@ def main(argv=None, *, dispatcher=None) -> int:
     ledger = sv.Ledger(db).init() if writes else sv.Ledger(db)
     try:
         if a.cmd == "ingest":
-            results = [ledger.ingest(e, mode=mode) for e in _events(a.file)]
+            results = [ledger.ingest(e, mode=mode, channel=a.source) for e in _events(a.file)]
             _print({"ok": True, "mode": mode, "results": results})
         elif a.cmd == "harness":
-            results = [ledger.ingest(e, mode=mode) for e in sv.harness_events(a.harness_db)]
+            results = [ledger.ingest(e, mode=mode, channel="harness") for e in sv.harness_events(a.harness_db)]
             _print({"ok": True, "mode": mode, "stored": sum(r["status"] == "STORED" for r in results),
                     "duplicates": sum(r["status"] == "DUPLICATE" for r in results),
                     "alerts": [x for r in results for x in r["alerts"]]})
         elif a.cmd == "tick":
             _print({"ok": True, "mode": mode, "alerts": ledger.tick(mode=mode)})
         elif a.cmd == "decide":
-            _print({"ok": True, **ledger.decide(a.alert, decision=a.decision, by=a.by, confirm=a.confirm, note=a.note)})
+            _print({"ok": True, **ledger.decide(a.alert, decision=a.decision, by=a.by, confirm=a.confirm, note=a.note,
+                                                os_user=getpass.getuser())})
         elif a.cmd == "dispatch":
-            _print({"ok": True, "mode": mode, "results": ledger.dispatch_corrections(mode=mode, dispatcher=dispatcher)})
+            _print({"ok": True, "mode": mode, "results": ledger.dispatch_corrections(mode=mode, dispatcher=dispatcher, lookup=lookup)})
         elif a.cmd == "alerts":
             _print({"ok": True, "alerts": ledger.alerts(task_id=a.task, include_closed=a.all)})
         elif a.cmd == "packet":

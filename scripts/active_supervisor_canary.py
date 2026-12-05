@@ -69,13 +69,19 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     os.environ[sv.FLAG] = "shadow"
     db = out / "supervisor.sqlite3"
-    events = out / "events.jsonl"
-    events.write_text("".join(json.dumps(e) + "\n" for e in simulated(datetime.now(timezone.utc))))
-    receipt: dict = {"schema": "pf-active-supervisor-canary-v1", "dir": str(out), "mode": "SHADOW"}
-    first = run(["--db", str(db), "ingest", "--file", str(events)])
-    replay = run(["--db", str(db), "ingest", "--file", str(events)])
-    receipt["first"] = [r["status"] for r in first["out"]["results"]]
-    receipt["replay"] = [r["status"] for r in replay["out"]["results"]]
+    receipt: dict = {"schema": "pf-active-supervisor-canary-v1", "dir": str(out), "mode": "SHADOW",
+                     "first": [], "replay": []}
+    sim = simulated(datetime.now(timezone.utc))
+    for i, e in enumerate(sim):  # one feed per event, each bound to its declared channel, in order
+        f = out / f"event-{i}.jsonl"
+        f.write_text(json.dumps(e) + "\n")
+        receipt["first"] += [r["status"] for r in run(["--db", str(db), "ingest", "--source", e["source"], "--file", str(f)])["out"]["results"]]
+    # The forged agent COMMIT replayed on the git channel is refused too (source != channel).
+    forged = out / "forged.jsonl"
+    forged.write_text(json.dumps(sim[-1]) + "\n")
+    receipt["forged_on_git_channel"] = [r.get("code") for r in run(["--db", str(db), "ingest", "--source", "git", "--file", str(forged)])["out"]["results"]]
+    for i, e in enumerate(sim):
+        receipt["replay"] += [r["status"] for r in run(["--db", str(db), "ingest", "--source", e["source"], "--file", str(out / f"event-{i}.jsonl")])["out"]["results"]]
     receipt["tick"] = [x["check"] for x in run(["--db", str(db), "tick"])["out"]["alerts"]]
     receipt["dispatch"] = run(["--db", str(db), "dispatch"])["out"]["results"]
     if a.harness_db:

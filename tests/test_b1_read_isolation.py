@@ -194,9 +194,9 @@ def test_supervisor_inbox_is_not_served_in_hosted_mode(two_org_fixture, monkeypa
     led = sv.Ledger(db).init()
     led.ingest({"event_id": "c1", "source": "pf", "kind": "CHARTER", "task_id": "secret-task",
                 "at": "2026-12-05T00:00:00Z", "data": {"objective": "o", "owner": "x", "allowed_paths": ["a/*"],
-                                                       "acceptance": ["t"]}}, mode="SHADOW")
+                                                       "acceptance": ["t"]}}, mode="SHADOW", channel="pf")
     led.ingest({"event_id": "g1", "source": "git", "kind": "COMMIT", "task_id": "secret-task",
-                "at": "2026-12-05T00:01:00Z", "data": {"sha": "a" * 40, "files": ["app/db.py"]}}, mode="SHADOW")
+                "at": "2026-12-05T00:01:00Z", "data": {"sha": "a" * 40, "files": ["app/db.py"]}}, mode="SHADOW", channel="git")
     for who in ("owner", "member", "viewer", "outsider"):
         for path in ("/supervisor", "/supervisor/alerts/1", "/api/supervisor/review"):
             r = f[who].get(path)
