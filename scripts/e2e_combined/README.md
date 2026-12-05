@@ -32,3 +32,21 @@ PYTHONPATH=<tmcp>:<pf> python -m pytest -q tests/test_e2e_pf_bridge_combined.py
   in production, the auth middleware does this after validating a bearer token. No HTTP or OAuth server runs.
 - Response loss and timeouts are injected in the client `turn`.
 - `_launch`'s repository and workspace lookups and its PTY starter are stubbed.
+
+## pf-fence-v2 contract (`test_pf_fence_v2_contract.py`)
+
+This contract exercises the following, in process and against the real wall clock: real D1 (#143) → real bridge (`fence_v2`, #144) → real TMCP `DirectTaskSupervisor` (#173). It does not use tmux; the pane is in-process.
+
+It covers:
+- the timed fence;
+- v1/v2 mismatch refusals;
+- expiry freezes the task, then renew resumes it without resend;
+- a deposed holder cannot write after its bound before the successor calls (F3), then the successor adopts and the step is sent exactly once;
+- release followed by successor waits for the issued bound.
+
+The test is mutation-checked: with the receiver's time floor disabled, the two F3 cases fail.
+
+```
+cp scripts/e2e_combined/test_pf_fence_v2_contract.py <tmcp-with-#173>/tests/
+cd <tmcp-with-#173> && PYTHONPATH=$PWD:<this PF tree> python -m pytest -q tests/test_pf_fence_v2_contract.py
+```
