@@ -170,7 +170,7 @@ Both protections are required.
 - The holder passes `{authority:"projectflow-supervisor", generation, holder}` with every
   input-bearing call.
 
-**D2 (Terminal MCP, not in any PR): receiver contract `pf-fence-v1`.**
+**D2 (Terminal MCP): receiver contract `pf-fence-v1`.** Implemented 2026-12-05 as draft terminal-mcp #172 (flag OFF, stacked on #154); see §8.
 - The receiver advertises `pf-fence-v1` and `session-pin-v1` (#154) on a read-only capability
   surface. Today no such surface exists.
 - `supervise` (and every continuation send for that task) accepts `args.fence`. Inside the same
@@ -238,3 +238,42 @@ G  fix pre-existing PF test_merge_reconciliation failure ──► H land PF #13
 - No branch or PR deleted.
 - No secrets read or printed.
 - HP access was read-only SQLite only.
+
+## 8. Status update 2026-12-05 (P0 Enterprise Harness lane, Claude on NEC1)
+
+This is a re-audit against exact SHAs. All tests were scoped and run sequentially on NEC1, because its
+RAM, swap and disk were under pressure; the full suite was not run. Logs are in
+`~/workspace/p0h-20261205/logs/` on NEC1. Nothing was merged, deployed, restarted or enabled.
+
+| Baseline | SHA |
+|---|---|
+| PF `main` | `fe93ffac22947c5ba033897a2b16f1fec7101c48` (#134 and #139 merged since §1) |
+| TMCP `main` | `5af5c0ab978c69a69cd8cb5776330d545eab7238` (unchanged) |
+
+### 8.1 P0 items, re-verified
+
+| Item | PR / exact head | Evidence | Verdict |
+|---|---|---|---|
+| Receiver instance fencing (`session-pin-v1`) | TMCP #154 `a2830c7` (Codex, draft) | The PR's own scoped suites: 146 passed. Independent real-tmux tests (TMCP #172, `tests/test_pinned_fence_independent.py`): RED 12/12 on `8bb8bbd`, GREEN 12/12 on `a2830c7`. They cover server restart, a cross-session token, concurrent same-key requests (1 write), lost ACK then restart (no resend), malformed bodies and auth | PASS (code+test). **Not mergeable yet**: 9 commits behind main and no CI at the exact head |
+| Stale generation (`pf-fence-v1`, D2) | TMCP #172 `a754545` (Claude, draft, base = #154) | `tests/test_pf_fence_v1.py`: RED 25/25 on `9434b74`. Scoped exact head: 425 passed. Covers all five D2 acceptance items. A cross-repo contract run of PF #138 `b62c0a6` against #172 `a754545` passed 8/8 | PASS (code+test), flag OFF. Not reviewed or merged |
+| Fence authority (D1) | none | `orchestration_leases` has no `fence_generation` | **FAIL / open**. Owner: PF |
+| Bridge slice 1 | PF #138 `b62c0a6` | 36 passed | PASS (unit). **New gap:** `reconcile` of an existing key never re-presents the fence. After a lease takeover, the receiver would freeze the task at `FENCE_SUPERSEDED`. Fix in slice 2 (re-`supervise` with the same key and the current fence) |
+| Bridge wiring into `_launch` | none | — | **BLOCKED** on #154 merge, D1 and the slice 2 adopt fix |
+| Follower TTL evidence + bounded recovery | TMCP #169 `461847d` (Claude) | `tests/test_follower_recovery.py` 31 passed. Scoped exact head: 343 passed. Typed causes: STATUS_PROBE_TIMEOUT / CONNECTION_LOST / SESSION_LOST / AUTH_EXPIRED (including Claude IDLE + /login) / DISPATCH_UNCERTAIN / …; checkpoint with no pane text; at most N durable re-follows, only after a confirmed dispatch; never an auto-retry when the outcome is uncertain | PASS (code+test), flag OFF. **Approval action surface:** a follow-up (owner decision) |
+| STATUS_PROBE_TIMEOUT root fix | TMCP #164 `5453468` | Not re-run here | Unchanged: open and mergeable, not deployed |
+| Criterion 10 (PR lifecycle) | PF #134 merged | `tests/test_merge_reconciliation.py` on `fe93ffa`: 13 passed, including the previously failing `test_done_ui_shows_verification_sandbox_action_when_supported` | PASS on NEC1. Not re-checked on Dell, and why it passes now is not established |
+
+### 8.2 DAG (updated): owner and state
+
+```
+C  TMCP #154 rebase on main + exact-head CI + independent approve     [Codex]   OPEN   ─┐
+C2 TMCP #172 review (D2 + independent #154 tests), restack after C    [Claude]  DRAFT  ─┤
+D1 PF orchestration_leases.fence_generation (+ holder fence API)      [PF lane] TODO   ─┤
+D2 PF #138 slice 2: adopt on reconcile, map fence.superseded → BLOCKED [Claude] TODO   ─┼─► E wire into _launch (flag OFF)
+                                                                                         └─► F disposable-repo e2e via real controller
+A  TMCP #164 review/merge ─► B HP packet + 10 cold-start canary        [owner]   OPEN
+G  TMCP #169 review; approval surface decision                          [owner]   DRAFT
+```
+
+Enabling any live flag (`TERMINAL_MCP_PF_FENCE`, `queue.follower_expiry_evidence`, the PF bridge flag) needs
+the admin's explicit approval and an isolated staging canary first.
