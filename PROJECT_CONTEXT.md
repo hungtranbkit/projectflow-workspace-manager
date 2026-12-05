@@ -46,6 +46,13 @@
 
 # Project Context
 
+## D1 lease fence generation (2026-12-05, branch `agent/claude/lease-fence-generation-d1-20261205`, task dt_5c6206adf6c24d5d)
+
+- **What:** migration **V44** adds `orchestration_leases.fence_generation INTEGER NOT NULL DEFAULT 0` (additive; legacy rows read 0 = never a fence). In `app/db.py`, `acquire_lease_generation()` bumps it in one `BEGIN IMMEDIATE` transaction on every acquisition (first insert, takeover after expiry, reacquire after release). `renew_lease()` is a CAS on (owner, generation, live) and never changes the generation. `release_lease()` now **expires the row (expires_at=0) instead of deleting it**, so the generation is never reset. `lease_fence()` returns `{authority, generation, holder}` or None. `acquire_lease()` keeps its bool API. In `AutonomousExecutionService`, `supervisor_fence()` is the provider the #138 bridge's `fence_authority` expects; it is **not wired**.
+- **Preserve:** all lease readers check `expires_at` (do not reintroduce DELETE). A same-owner acquire while live stays the old no-op (no extension, no new generation). NULL/text/inf/NaN expiries are neither live nor taken over (operator repair), and a corrupt counter is refused. Deleting a row by hand restarts at 1; a D2 receiver then rejects it as FENCE_STALE (fail closed).
+- **Not done / blockers:** D2 (TMCP receiver `pf-fence-v1` + capability surface) has no PR or owner. TMCP #154 (`session-pin-v1`) is still a draft. The bridge (#138) stays flag OFF and blocks every dispatch until both exist. This PR implements no TMCP change.
+- **Tests:** `tests/test_lease_fence_generation.py`. The bridge-integration case is skipped on main (it needs #138) and was run on a combined local tree. See the PR for exact counts.
+
 ## #133 PR lifecycle governance (2026-12-04) — read this first for PR/merge/release rules
 
 - Branch `agent/claude/pr-lifecycle-governance-133` (merged; handoff follow-up `agent/claude/governance-133-handoff`), worktree `~/workspace/.worktrees/projectflow-governance-133`, base main `541370f`. Policy context #104 (AUTONOMY_FIRST) and #97 (no second task store / no duplicate dispatch) were read; this adds no dispatcher and does not touch `TaskDecisionService`, `TaskDispatchGate` or Terminal MCP.

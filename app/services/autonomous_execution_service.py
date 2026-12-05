@@ -346,6 +346,17 @@ class AutonomousExecutionService:
     def _release_supervisor_lease(self, owner_id: str) -> bool:
         return self.db.release_lease("projectflow-supervisor", owner_id)
 
+    def supervisor_fence(self) -> dict | None:
+        """D1 fence authority for the PF->TMCP bridge (PR #137 §5.1).
+
+        Returns `{"authority": "projectflow-supervisor", "generation", "holder"}`
+        only inside a leased supervisor tick whose lease is still live and
+        fenced (generation >= 1). Manual/legacy callers (no lease owner in
+        context) get None, so they can never authorize a fenced dispatch. Not
+        wired: nothing dispatches through the bridge yet (flag OFF).
+        """
+        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get())
+
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id
         if owner_id is None:

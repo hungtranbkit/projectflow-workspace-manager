@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -1645,6 +1646,14 @@ CREATE TABLE IF NOT EXISTS orchestration_leases(
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 """),
+    # V44 (D1, PR #137 §5.1): monotonic fence generation per lease key.
+    # Additive only: existing rows read 0 ("unfenced legacy"), which is never
+    # a valid fence; the next acquisition after expiry/release makes it 1.
+    # The generation is bumped inside the acquiring transaction and is never
+    # reset: release_lease() now expires the row instead of deleting it.
+    (44, """
+ALTER TABLE orchestration_leases ADD COLUMN fence_generation INTEGER NOT NULL DEFAULT 0;
+"""),
 ]
 
 
@@ -1733,22 +1742,111 @@ class Database:
         with self.connect() as db:
             cur = db.execute(sql, args)
             return cur.lastrowid
+    # --- orchestration leases + D1 fence generation (PR #137 §5.1) ---------
+    # A lease row is live only while expires_at is a finite number in the
+    # future. Every successful *acquisition* (first insert, takeover after
+    # expiry, reacquire after release) increments fence_generation inside one
+    # BEGIN IMMEDIATE transaction, so two processes can never observe the same
+    # generation for different holders. A same-owner acquire while still live
+    # is the pre-existing no-op (no extension, no new generation); extending
+    # is renew_lease(), a compare-and-set on (owner, generation). Reads use a
+    # fresh connection, never the request memo: the memo is not authoritative
+    # across processes.
+    @staticmethod
+    def _lease_live(expires_at, now: float) -> bool:
+        return (isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool)
+                and math.isfinite(expires_at) and now < expires_at)
+    @staticmethod
+    def _lease_expired(expires_at, now: float) -> bool:
+        # Mirrors the original UPSERT predicate `expires_at < now`: NULL, text,
+        # +inf and NaN rows are neither live nor taken over (operator repair).
+        return (isinstance(expires_at, (int, float)) and not isinstance(expires_at, bool)
+                and not math.isnan(expires_at) and expires_at < now)
+    @staticmethod
+    def _valid_ttl(ttl_seconds) -> bool:
+        return (isinstance(ttl_seconds, (int, float)) and not isinstance(ttl_seconds, bool)
+                and math.isfinite(ttl_seconds) and ttl_seconds > 0)
+    def acquire_lease_generation(self, lease_key: str, owner_id: str, ttl_seconds) -> int | None:
+        """Acquire `lease_key` for `owner_id`; return its fence generation or None.
+
+        0 is returned only for a pre-V44 lease the same owner still holds; it
+        is never a valid fence (see lease_fence)."""
+        if not isinstance(owner_id, str) or not owner_id or not self._valid_ttl(ttl_seconds):
+            return None
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
+                               "WHERE lease_key=?", (lease_key,)).fetchone()
+            if row is None:
+                conn.execute("INSERT INTO orchestration_leases(lease_key,owner_id,expires_at,updated_at,"
+                             "fence_generation) VALUES(?,?,?,CURRENT_TIMESTAMP,1)",
+                             (lease_key, owner_id, now + ttl_seconds))
+                return 1
+            generation = row["fence_generation"]
+            if not isinstance(generation, int) or isinstance(generation, bool) or generation < 0:
+                return None  # corrupt counter: refuse rather than guess a generation
+            if self._lease_live(row["expires_at"], now):
+                return generation if row["owner_id"] == owner_id else None
+            if not self._lease_expired(row["expires_at"], now):
+                return None
+            generation += 1
+            conn.execute("UPDATE orchestration_leases SET owner_id=?,expires_at=?,fence_generation=?,"
+                         "updated_at=CURRENT_TIMESTAMP WHERE lease_key=?",
+                         (owner_id, now + ttl_seconds, generation, lease_key))
+            return generation
     def acquire_lease(self, lease_key: str, owner_id: str, ttl_seconds: int) -> bool:
-        now = time.time()
-        self.execute(
-            "INSERT INTO orchestration_leases(lease_key,owner_id,expires_at,updated_at) "
-            "VALUES(?,?,?,CURRENT_TIMESTAMP) ON CONFLICT(lease_key) DO UPDATE SET "
-            "owner_id=excluded.owner_id,expires_at=excluded.expires_at,updated_at=CURRENT_TIMESTAMP "
-            "WHERE orchestration_leases.expires_at < ?",
-            (lease_key, owner_id, now + ttl_seconds, now),
-        )
-        row = self.one("SELECT owner_id,expires_at FROM orchestration_leases WHERE lease_key=?", (lease_key,))
-        return bool(row and row["owner_id"] == owner_id and row["expires_at"] > now)
-    def release_lease(self, lease_key: str, owner_id: str) -> bool:
-        row = self.one("SELECT owner_id FROM orchestration_leases WHERE lease_key=?", (lease_key,))
-        if not row or row["owner_id"] != owner_id:
+        return self.acquire_lease_generation(lease_key, owner_id, ttl_seconds) is not None
+    def renew_lease(self, lease_key: str, owner_id: str, generation: int, ttl_seconds) -> bool:
+        """Extend a live lease only if (owner, generation) still match. Never
+        changes the generation; an expired lease must be re-acquired."""
+        if (not isinstance(owner_id, str) or not owner_id or not self._valid_ttl(ttl_seconds)
+                or not isinstance(generation, int) or isinstance(generation, bool) or generation < 1):
             return False
-        self.execute("DELETE FROM orchestration_leases WHERE lease_key=? AND owner_id=?", (lease_key, owner_id))
-        return True
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
+                               "WHERE lease_key=?", (lease_key,)).fetchone()
+            if not (row and row["owner_id"] == owner_id and row["fence_generation"] == generation
+                    and self._lease_live(row["expires_at"], now)):
+                return False
+            conn.execute("UPDATE orchestration_leases SET expires_at=?,updated_at=CURRENT_TIMESTAMP "
+                         "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                         (now + ttl_seconds, lease_key, owner_id, generation))
+            return True
+    def release_lease(self, lease_key: str, owner_id: str, generation: int | None = None) -> bool:
+        """Expire (not delete) the lease if `owner_id` (and `generation`, when
+        given) still hold it, so the generation survives for the next holder."""
+        if generation is not None and (not isinstance(generation, int) or isinstance(generation, bool)):
+            return False
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
+                               "WHERE lease_key=?", (lease_key,)).fetchone()
+            if (not row or row["owner_id"] != owner_id or row["expires_at"] == 0
+                    or (generation is not None and row["fence_generation"] != generation)):
+                return False
+            conn.execute("UPDATE orchestration_leases SET expires_at=0,updated_at=CURRENT_TIMESTAMP "
+                         "WHERE lease_key=? AND owner_id=?", (lease_key, owner_id))
+            return True
+    def lease_fence(self, lease_key: str, owner_id: str | None) -> dict | None:
+        """`{"authority","generation","holder"}` for a live, fenced lease held
+        by `owner_id`; None otherwise (fail closed: not held, expired, legacy
+        generation 0, corrupt row or unreadable table)."""
+        if not isinstance(owner_id, str) or not owner_id:
+            return None
+        try:
+            with self.connect() as conn:
+                row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
+                                   "WHERE lease_key=?", (lease_key,)).fetchone()
+        except sqlite3.Error:
+            return None
+        if not (row and row["owner_id"] == owner_id and self._lease_live(row["expires_at"], time.time())):
+            return None
+        generation = row["fence_generation"]
+        if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+            return None
+        return {"authority": lease_key, "generation": generation, "holder": owner_id}
     def event(self, kind, entity_id, action, details=""):
         self.execute("INSERT INTO workspace_events(entity_type,entity_id,action,details) VALUES(?,?,?,?)", (kind, entity_id, action, details))
