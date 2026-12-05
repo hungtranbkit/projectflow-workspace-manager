@@ -74,6 +74,8 @@ FINAL_STATES = frozenset({DONE, FAILED})
 # Terminal MCP direct_task.py vocabulary.
 _TMCP_NEEDS_HUMAN = frozenset({"BLOCKED", "WAITING_INPUT", "DISPATCH_UNCERTAIN"})
 _TMCP_FAILED = frozenset({"FAILED", "CANCELLED"})
+# Top-level supervise errors that TMCP #172 returns before persisting or sending.
+_PRE_PERSIST_FENCE_REJECTIONS = frozenset({"FENCE_UNSUPPORTED", "INVALID_FENCE"})
 
 
 def bridge_enabled(environ: dict[str, str] | None = None) -> bool:
@@ -299,6 +301,13 @@ class TmcpDispatchBridge:
             self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason="FENCE_STALE",
                                    fence_generation=fence["generation"])
             return {"outcome": BLOCKED, "code": "FENCE_STALE", "request_key": key}
+        if isinstance(response, dict) and response.get("error") in _PRE_PERSIST_FENCE_REJECTIONS:
+            # TMCP #172: the fence was refused before anything was persisted or
+            # sent (flag OFF / malformed). Definitive, so BLOCKED rather than
+            # UNCERTAIN; the row stays PREPARED for reconcile.
+            self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason=response["error"],
+                                   fence_generation=fence["generation"])
+            return {"outcome": BLOCKED, "code": response["error"], "request_key": key}
         ack = (response.get("fence") or {}) if isinstance(response, dict) else {}
         if not (ack.get("accepted") == fence["generation"] and ack.get("authority") == fence["authority"]):
             self.ledger.transition(key, UNCERTAIN, expect=(PREPARED,), reason="FENCE_NOT_ACKNOWLEDGED",
@@ -310,11 +319,16 @@ class TmcpDispatchBridge:
                **extra: Any) -> dict[str, Any]:
         row = self.ledger.get(key) or {}
         task = response.get("task") if isinstance(response, dict) else None
-        if not isinstance(task, dict) or not task.get("task_id"):
-            error = (response or {}).get("error") if isinstance(response, dict) else None
-            if error == "TARGET_HAS_ACTIVE_SUPERVISED_TASK":
-                self.ledger.transition(key, BLOCKED, expect=expect, reason=error, **extra)
-                return {"outcome": BLOCKED, "code": error, "request_key": key}
+        error = response.get("error") if isinstance(response, dict) else None
+        if error == "TARGET_HAS_ACTIVE_SUPERVISED_TASK":
+            # TMCP attaches the OTHER active task's view here. Never adopt its
+            # task_id as ours: nothing was persisted for this key.
+            self.ledger.transition(key, BLOCKED, expect=expect, reason=error, **extra)
+            return {"outcome": BLOCKED, "code": error, "request_key": key}
+        if error == "IDEMPOTENCY_CONFLICT":
+            self.ledger.transition(key, BLOCKED, expect=expect, reason=error, **extra)
+            return {"outcome": BLOCKED, "code": error, "request_key": key}
+        if error or not isinstance(task, dict) or not task.get("task_id"):
             self.ledger.transition(key, UNCERTAIN, expect=expect, reason=f"NO_TASK:{error or 'UNKNOWN'}", **extra)
             return {"outcome": UNCERTAIN, "request_key": key}
         if task.get("target") not in (None, row.get("target")):
