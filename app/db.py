@@ -1659,8 +1659,12 @@ ALTER TABLE orchestration_leases ADD COLUMN fence_generation INTEGER NOT NULL DE
     # it). A successor generation may be minted only after it + a takeover
     # grace, so a deposed holder's time-bounded fence never overlaps the next.
     # Additive and nullable: NULL = no time-bounded fence was ever issued.
+    # fence_grace_seconds: the takeover grace in force once a time-bounded
+    # fence was issued (MAX, never lowered). Every process sharing the database
+    # honours it, whatever grace it was configured with (Codex review of #143).
     (45, """
 ALTER TABLE orchestration_leases ADD COLUMN fence_not_after REAL;
+ALTER TABLE orchestration_leases ADD COLUMN fence_grace_seconds REAL;
 """),
 ]
 
@@ -1797,8 +1801,7 @@ class Database:
             row = conn.execute("SELECT * FROM orchestration_leases WHERE lease_key=?", (lease_key,)).fetchone()
             # A pre-V45 table (no fence_not_after) keeps V44 behaviour without a
             # grace and refuses with one (it cannot prove the issued bound).
-            has_bound = any(c[1] == "fence_not_after"
-                            for c in conn.execute("PRAGMA table_info(orchestration_leases)").fetchall())
+            has_bound = self._lease_has_bound(conn)
             if row is None:
                 if has_bound:
                     conn.execute("INSERT INTO orchestration_leases(lease_key,owner_id,expires_at,updated_at,"
@@ -1816,6 +1819,15 @@ class Database:
                 return generation if row["owner_id"] == owner_id else None
             if not self._lease_expired(row["expires_at"], now):
                 return None
+            if has_bound:
+                recorded = row["fence_grace_seconds"]
+                if recorded is not None:
+                    if (isinstance(recorded, bool) or not isinstance(recorded, (int, float))
+                            or not math.isfinite(recorded) or recorded < 0):
+                        return None  # corrupt recorded grace: refuse rather than guess
+                    # A timed fence was issued under this grace: it binds every
+                    # process, including one configured with a smaller grace.
+                    takeover_grace_seconds = max(takeover_grace_seconds, recorded)
             if takeover_grace_seconds > 0:
                 if not has_bound:
                     return None
@@ -1854,11 +1866,21 @@ class Database:
             if not (row and row["owner_id"] == owner_id and row["fence_generation"] == generation
                     and self._lease_live(row["expires_at"], now)):
                 return False
-            conn.execute("UPDATE orchestration_leases SET expires_at=?,"
-                         "fence_not_after=MAX(COALESCE(fence_not_after,0),?),updated_at=CURRENT_TIMESTAMP "
-                         "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
-                         (now + ttl_seconds, now + ttl_seconds, lease_key, owner_id, generation))
+            if self._lease_has_bound(conn):
+                conn.execute("UPDATE orchestration_leases SET expires_at=?,"
+                             "fence_not_after=MAX(COALESCE(fence_not_after,0),?),updated_at=CURRENT_TIMESTAMP "
+                             "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                             (now + ttl_seconds, now + ttl_seconds, lease_key, owner_id, generation))
+            else:  # pre-V45 table: the V44 renew (Codex review of #143, P2)
+                conn.execute("UPDATE orchestration_leases SET expires_at=?,updated_at=CURRENT_TIMESTAMP "
+                             "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                             (now + ttl_seconds, lease_key, owner_id, generation))
             return True
+    @staticmethod
+    def _lease_has_bound(conn) -> bool:
+        """V45 present: both the issued bound and the recorded grace columns exist."""
+        columns = {c[1] for c in conn.execute("PRAGMA table_info(orchestration_leases)").fetchall()}
+        return {"fence_not_after", "fence_grace_seconds"} <= columns
     def release_lease(self, lease_key: str, owner_id: str, generation: int | None = None) -> bool:
         """Expire (not delete) the lease if `owner_id` (and `generation`, when
         given) still hold it, so the generation survives for the next holder."""
@@ -1874,15 +1896,27 @@ class Database:
             conn.execute("UPDATE orchestration_leases SET expires_at=0,updated_at=CURRENT_TIMESTAMP "
                          "WHERE lease_key=? AND owner_id=?", (lease_key, owner_id))
             return True
-    def lease_fence(self, lease_key: str, owner_id: str | None, *, with_not_after: bool = False) -> dict | None:
+    #: 2*skew + send_budget with the TMCP #173 receiver defaults (5 s, 25 s).
+    MIN_TAKEOVER_GRACE_SECONDS = 35.0
+
+    def lease_fence(self, lease_key: str, owner_id: str | None, *, with_not_after: bool = False,
+                    takeover_grace_seconds=None, min_takeover_grace_seconds=None) -> dict | None:
         """`{"authority","generation","holder"}` for a live, fenced lease held
         by `owner_id`; None otherwise (fail closed: not held, expired, legacy
         generation 0, corrupt row or unreadable table).
 
         `with_not_after` (pf-fence-v2) adds `not_after` = the lease's current
-        expires_at. Off by default: a v1 receiver refuses a 4-key fence."""
+        expires_at. Off by default: a v1 receiver refuses a 4-key fence. A
+        timed fence is issued only with a takeover grace of at least
+        `min_takeover_grace_seconds` (default 2*skew + send_budget = 35 s), and
+        only on a V45 table; issuing it records that grace on the lease row
+        (MAX), so every process sharing the database honours it on takeover."""
         if not isinstance(owner_id, str) or not owner_id:
             return None
+        if with_not_after:
+            return self._timed_lease_fence(lease_key, owner_id, takeover_grace_seconds,
+                                           self.MIN_TAKEOVER_GRACE_SECONDS if min_takeover_grace_seconds is None
+                                           else min_takeover_grace_seconds)
         try:
             with self.connect() as conn:
                 row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
@@ -1894,9 +1928,34 @@ class Database:
         generation = row["fence_generation"]
         if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
             return None
-        fence = {"authority": lease_key, "generation": generation, "holder": owner_id}
-        if with_not_after:
-            fence["not_after"] = float(row["expires_at"])
-        return fence
+        return {"authority": lease_key, "generation": generation, "holder": owner_id}
+
+    def _timed_lease_fence(self, lease_key: str, owner_id: str, grace, minimum) -> dict | None:
+        def finite(value):
+            return (not isinstance(value, bool) and isinstance(value, (int, float))
+                    and math.isfinite(value) and value >= 0)
+        if not (finite(grace) and finite(minimum) and grace >= minimum and grace > 0):
+            return None  # no timed fence without an adequate takeover grace (fail closed)
+        try:
+            with self.connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                if not self._lease_has_bound(conn):
+                    return None  # pre-V45: the bound and the grace cannot be recorded
+                row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
+                                   "WHERE lease_key=?", (lease_key,)).fetchone()
+                if not (row and row["owner_id"] == owner_id and self._lease_live(row["expires_at"], time.time())):
+                    return None
+                generation = row["fence_generation"]
+                if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+                    return None
+                conn.execute("UPDATE orchestration_leases SET "
+                             "fence_grace_seconds=MAX(COALESCE(fence_grace_seconds,0),?),"
+                             "fence_not_after=MAX(COALESCE(fence_not_after,0),expires_at) "
+                             "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                             (float(grace), lease_key, owner_id, generation))
+                return {"authority": lease_key, "generation": generation, "holder": owner_id,
+                        "not_after": float(row["expires_at"])}
+        except sqlite3.Error:
+            return None
     def event(self, kind, entity_id, action, details=""):
         self.execute("INSERT INTO workspace_events(entity_type,entity_id,action,details) VALUES(?,?,?,?)", (kind, entity_id, action, details))
