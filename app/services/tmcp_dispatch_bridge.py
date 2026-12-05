@@ -415,9 +415,12 @@ class TmcpDispatchBridge:
         state = str(task.get("state") or "")
         if state == "DISPATCH_UNCERTAIN" or response.get("status") == "BLOCKED":
             new, code = UNCERTAIN, "DISPATCH_UNCERTAIN"
-        elif _superseded(task):
+        elif state != "DONE" and _superseded(task):
             # Our holder's fence was passed by a newer generation: the receiver
             # refuses its input. Typed, never DONE; resolved only by adoption.
+            # A task that already settled DONE under the older generation is a
+            # completed dispatch (TMCP never re-fences it): it goes to
+            # completion verification like observe() does, not to BLOCKED.
             new, code = BLOCKED, "FENCE_SUPERSEDED"
         elif state == "WAITING_INPUT" and task.get("wait_reason") == "FENCE_SUPERSEDED":
             # Frozen under an older generation and just adopted by the current
