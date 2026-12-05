@@ -1,5 +1,5 @@
 {
- "bundle_sha256": "d85d12b2d7edf50d8e7da9e1e87672270458564d52e14a1b27abdaed8b33096a",
+ "bundle_sha256": "b3fa44655f5b90ad8a2d11eb334ae8cc70dfa1a4c2041391959a8f0b15c10f5c",
  "files": {
   ".agents/skills/esp32-acceptance/SKILL.md": "00fedbebe192282453c0e909e3a39502f385dc554ce86a4db2388fcd7f97d5ee",
   ".agents/skills/fix-blocker/SKILL.md": "a2b84c6bce242d9332c860e73cd6b997ce5d0ae5e1d358d2ed84c55389023def",
@@ -10,7 +10,7 @@
   ".agents/skills/wayfinder/SKILL.md": "8fee84b48c4e911a867b72582505119823056c89fa3e30c05dd9b9ff8dc7d514",
   ".agents/skills/wayfinder/UPSTREAM.json": "196ca7725091dcc97c8bab4073c7e534935b4f9fe21adc70bb0b8915eda0dae7",
   ".agents/skills/wayfinder/agents/openai.yaml": "88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073",
-  "app/services/home_repo.py": "d5b6e071d033ef783d08b6f9b3179ff753a9078569da192863b7a3da88113cb1",
+  "app/services/home_repo.py": "bc06cfbcba0f6779f98e50b6850fa8ba62f5ba5d0261fb95f22211e5ac1a2e26",
   "home/AGENTS.base.md": "31f0cb56b2cf9fb783d7f1b0b1125b07eb66b870653211fc37cc2b64b22fe995",
   "home/HOME.json": "b26b5690f6e5dfd7df15db030fb58381ba6f0e26168b0cbc00b3b9944dbca9d0",
   "home/policies/agent-baseline.json": "4f1659967b547f968334766dad2673af68479548e2e000c92f2b3e4eaadd7b7a",

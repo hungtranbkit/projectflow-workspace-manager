@@ -179,6 +179,12 @@ def test_context_unregistered_repo_and_bad_provider(tmp_path):
     repo.mkdir()
     ctx = hr.compose_context(repo, "codex", root=ROOT)
     assert ctx["repo"] == {"id": "unknown-repo", "registered": False}
+    monkeypatch_cwd = os.getcwd()
+    try:
+        os.chdir(repo)
+        assert hr.compose_context(Path("."), "codex", root=ROOT)["repo"]["id"] == "unknown-repo"
+    finally:
+        os.chdir(monkeypatch_cwd)
     with pytest.raises(hr.HomeRepoError):
         hr.compose_context(repo, "gemini", root=ROOT)
 

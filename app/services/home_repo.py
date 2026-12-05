@@ -341,7 +341,7 @@ def compose_context(repo_path: Path, provider: str, *, root: Path = ROOT, repo_i
         raise HomeRepoError("provider must be claude or codex")
     manifest = load_manifest(root)
     registry = load_registry(root) if registry is None else registry
-    repo_path = Path(repo_path)
+    repo_path = Path(repo_path).resolve()
     entry = find_repo(registry, repo_id, repo_path)
     prov = manifest["providers"][provider]
     instructions = [f for name in prov["instructions"] if (f := _file_fact(repo_path / name))]
@@ -355,7 +355,7 @@ def compose_context(repo_path: Path, provider: str, *, root: Path = ROOT, repo_i
                  "bundle_sha256": lock.get("bundle_sha256"), "lock_fresh": lock["fresh"]},
         "provider": provider,
         "repo": ({k: entry[k] for k in ("id", "github", "automation", "channel")} if entry
-                 else {"id": repo_path.name, "registered": False}),
+                 else {"id": repo_id or repo_path.name, "registered": False}),
         "instructions": instructions,
         "project_context": _file_fact(repo_path / "PROJECT_CONTEXT.md"),
         "skills": {"repository": repo_skills, "home": home_skills},

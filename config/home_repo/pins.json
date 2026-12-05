@@ -3,7 +3,7 @@
   "schema_version": 1,
   "default_channel": "stable",
   "channels": {
-    "stable": {"version": "1.0.0", "bundle_sha256": "d85d12b2d7edf50d8e7da9e1e87672270458564d52e14a1b27abdaed8b33096a"}
+    "stable": {"version": "1.0.0", "bundle_sha256": "b3fa44655f5b90ad8a2d11eb334ae8cc70dfa1a4c2041391959a8f0b15c10f5c"}
   },
   "nodes": {"dell-linux": "stable", "hp-linux": "stable", "m910": "stable"}
 }
