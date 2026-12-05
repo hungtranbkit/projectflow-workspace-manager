@@ -145,14 +145,24 @@ def untrusted_excerpt(text: Any, limit: int = 160) -> dict:
             "truncated": len(s) > limit}
 
 
+UNSAFE_PATH_PREFIX = "!unsafe-path-"
+
+
 def _paths(value: Any) -> list[str]:
+    """Never drop a path: a name outside the safe charset (newline, control
+    chars, `..`) is kept as an opaque, hashed placeholder that is always
+    out of scope and sensitive, so it cannot evade the checks."""
     out = []
-    for p in value or []:
-        p = str(p).strip()
+    for raw in value or []:
+        p = str(raw)
         if p.startswith("./"):
             p = p[2:]
-        if p and SAFE_PATH.match(p) and ".." not in p.split("/"):
+        if not p:
+            continue
+        if SAFE_PATH.match(p) and ".." not in p.split("/"):
             out.append(p)
+        else:
+            out.append(UNSAFE_PATH_PREFIX + hashlib.sha256(p.encode("utf-8", "surrogateescape")).hexdigest()[:16])
     return sorted(set(out))
 
 
@@ -164,7 +174,7 @@ def _matches(path: str, globs: Iterable[str]) -> bool:
 
 
 def is_sensitive(path: str) -> bool:
-    return _matches(path, SENSITIVE_PATTERNS)
+    return path.startswith(UNSAFE_PATH_PREFIX) or _matches(path, SENSITIVE_PATTERNS)
 
 
 # --------------------------------------------------------------------------- events
@@ -324,7 +334,7 @@ def check_scope(st: TaskState) -> list[dict]:
     out = []
     for c in st.commits:
         files = c["data"]["files"]
-        outside = [f for f in files if not _matches(f, allowed)]
+        outside = [f for f in files if f.startswith(UNSAFE_PATH_PREFIX) or not _matches(f, allowed)]
         sensitive = [f for f in outside if is_sensitive(f)]
         plain = [f for f in outside if f not in sensitive]
         ev = [{"type": "commit", "ref": c["data"]["sha"]}]
@@ -1040,8 +1050,15 @@ def git_commit_events(repo: str | Path, rev_range: str, task_id: str, *,
             raise SupervisorError("GIT_FAILED", (p.stderr or "").strip()[:200])
         return p.stdout
     out = []
-    for sha in git("rev-list", "--reverse", "--no-merges", rev_range, "--").split():
-        files = [f for f in git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).splitlines() if f]
+    for sha in git("rev-list", "--reverse", rev_range, "--").split():
+        parents = git("rev-list", "--parents", "-n", "1", sha).split()[1:]
+        if len(parents) > 1:
+            # Merge: only paths the merge itself changed relative to EVERY
+            # parent (conflict resolutions / evil merges), NUL-delimited.
+            raw = git("diff-tree", "-z", "--no-commit-id", "--name-only", "-r", "--cc", sha)
+        else:
+            raw = git("diff-tree", "-z", "--no-commit-id", "--name-only", "-r", "--root", sha)
+        files = [f for f in raw.split("\0") if f]
         at = git("show", "-s", "--format=%cI", sha).strip()
         out.append({"event_id": f"git:{sha}:{task_id}"[:160], "source": "git", "kind": "COMMIT", "task_id": task_id,
                     "at": at, "data": {"sha": sha, "files": files}})

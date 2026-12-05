@@ -628,3 +628,35 @@ def test_r2_commits_only_derived_from_the_repository(tmp_path, monkeypatch, caps
     f.write_text(json.dumps(ev("COMMIT", "git", sha=A, files=["a.py"])) + "\n")
     with pytest.raises(SystemExit):  # no manual git feed at all
         cli.main(["--db", str(tmp_path / "x.sqlite3"), "ingest", "--source", "git", "--file", str(f)])
+
+
+# ------------------------------------------------------------------ Codex review round 3 (PR #147 @d7d642c)
+def _git(root, *a):
+    import subprocess
+    return subprocess.run(["git", "-C", str(root), *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_r3_merge_resolution_and_odd_filenames_cannot_evade(tmp_path, led):
+    from scripts.active_supervisor_canary import make_repo
+    root = tmp_path / "repo"
+    base, head = make_repo(root)
+    # A side branch and an "evil merge" that edits app/db.py only in the merge commit.
+    _git(root, "checkout", "-q", "-b", "side", base)
+    (root / "side.txt").write_text("s\n"); _git(root, "add", "-A"); _git(root, "commit", "-q", "-m", "side")
+    _git(root, "checkout", "-q", "main")
+    _git(root, "merge", "-q", "--no-ff", "--no-commit", "side")
+    (root / "app/db.py").write_text("evil\n"); _git(root, "add", "-A"); _git(root, "commit", "-q", "-m", "merge")
+    # A filename with a newline in it.
+    (root / "app/services/foo.py\nREADME.md").write_text("x\n"); _git(root, "add", "-A"); _git(root, "commit", "-q", "-m", "odd")
+    tip = _git(root, "rev-parse", "HEAD")
+    evs = sv.git_commit_events(root, f"{head}..{tip}", "t1")
+    merge = [e for e in evs if e["data"]["files"] and "app/db.py" in e["data"]["files"] and e["data"]["sha"] != head]
+    assert merge, [e["data"] for e in evs]
+    put(led, charter(allowed=("app/services/foo.py", "README.md", "side.txt")))
+    alerts = []
+    for e in evs:
+        alerts += led.ingest(e, mode="SHADOW", channel="git")["alerts"]
+    files = {x["ref"] for a in alerts if a["check"] == "SENSITIVE_EDIT" for x in a["evidence"] if x["type"] == "file"}
+    assert "app/db.py" in files  # the merge-only DB edit is caught
+    assert any(f.startswith(sv.UNSAFE_PATH_PREFIX) for f in files)  # the newline filename is not split or dropped
+    assert "README.md" not in files and "app/services/foo.py" not in files
