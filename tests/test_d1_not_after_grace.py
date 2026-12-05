@@ -239,3 +239,20 @@ def test_p1_minimum_grace_follows_the_receiver_skew_and_budget(db):
         assert svc.supervisor_fence() is None  # corrupt config fails closed
     finally:
         _SUPERVISOR_LEASE_OWNER.reset(token)
+
+
+def test_p2_recorded_grace_is_reset_for_the_successor_generation(db, tmp_path):
+    """Codex re-review of #143 at f7766cf: the recorded grace binds the takeover
+    of the generation that issued timed fences, then is cleared, so a later
+    generation that never issues one (or v2 off) is not throttled forever."""
+    db.acquire_lease_generation(KEY, "a", 0.2)
+    assert db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=0.3,
+                          min_takeover_grace_seconds=0.1) is not None
+    db.release_lease(KEY, "a", 1)
+    assert db.acquire_lease_generation(KEY, "b", 60) is None  # enforced for the outgoing generation
+    time.sleep(0.55)
+    assert db.acquire_lease_generation(KEY, "b", 0.2) == 2
+    with db.connect() as conn:
+        assert conn.execute("SELECT fence_grace_seconds FROM orchestration_leases").fetchone()[0] is None
+    db.release_lease(KEY, "b", 2)
+    assert db.acquire_lease_generation(KEY, "c", 60) == 3  # b never issued a timed fence: no grace

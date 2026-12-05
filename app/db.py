@@ -1840,8 +1840,12 @@ class Database:
                     return None  # the deposed generation may still be writing
             generation += 1
             if has_bound:
+                # The recorded grace was enforced for the outgoing generation
+                # above; the successor starts without one and records its own
+                # only if it issues a timed fence (Codex re-review of #143).
                 conn.execute("UPDATE orchestration_leases SET owner_id=?,expires_at=?,fence_generation=?,"
-                             "fence_not_after=?,updated_at=CURRENT_TIMESTAMP WHERE lease_key=?",
+                             "fence_not_after=?,fence_grace_seconds=NULL,updated_at=CURRENT_TIMESTAMP "
+                             "WHERE lease_key=?",
                              (owner_id, now + ttl_seconds, generation, now + ttl_seconds, lease_key))
             else:
                 conn.execute("UPDATE orchestration_leases SET owner_id=?,expires_at=?,fence_generation=?,"
