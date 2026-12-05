@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -273,6 +274,10 @@ class AutonomousExecutionService:
         # takeover grace >= 2*skew + send_budget of the TMCP receivers.
         self.supervisor_fence_v2 = False
         self.supervisor_takeover_grace_seconds = 0.0
+        # A timed fence is only safe if successors wait at least this long
+        # after the issued bound: 2*skew + send_budget of the receivers (TMCP
+        # #173 defaults 5 s + 25 s). supervisor_fence() refuses v2 below it.
+        self.supervisor_fence_v2_min_grace_seconds = 35.0
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -360,8 +365,17 @@ class AutonomousExecutionService:
         context) get None, so they can never authorize a fenced dispatch. Not
         wired: nothing dispatches through the bridge yet (flag OFF).
         """
-        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get(),
-                                   with_not_after=getattr(self, "supervisor_fence_v2", False))
+        v2 = getattr(self, "supervisor_fence_v2", False)
+        if v2:
+            grace = getattr(self, "supervisor_takeover_grace_seconds", 0.0)
+            floor = getattr(self, "supervisor_fence_v2_min_grace_seconds", 35.0)
+            if (isinstance(grace, bool) or not isinstance(grace, (int, float)) or not math.isfinite(grace)
+                    or isinstance(floor, bool) or not isinstance(floor, (int, float)) or not math.isfinite(floor)
+                    or floor <= 0 or grace < floor):
+                # A timed fence without a matching takeover grace would let D1
+                # mint g+1 while this holder's bound is still valid (F3).
+                return None
+        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get(), with_not_after=v2)
 
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id

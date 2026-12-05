@@ -138,7 +138,11 @@ def test_supervisor_fence_v2_and_grace_are_opt_in(db):
     try:
         assert "not_after" not in svc.supervisor_fence()  # default: v1 shape
         svc.supervisor_fence_v2 = True
+        # Owner guard (dt_481d24d20895487a): no timed fence without a matching grace.
+        assert svc.supervisor_fence() is None
+        svc.supervisor_takeover_grace_seconds = 35.0
         assert svc.supervisor_fence()["not_after"] == pytest.approx(row(db)["expires_at"])
+        svc.supervisor_takeover_grace_seconds = 0.0
     finally:
         _SUPERVISOR_LEASE_OWNER.reset(token)
     svc._release_supervisor_lease("owner-1")

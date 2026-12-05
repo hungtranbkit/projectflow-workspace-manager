@@ -1854,10 +1854,17 @@ class Database:
             if not (row and row["owner_id"] == owner_id and row["fence_generation"] == generation
                     and self._lease_live(row["expires_at"], now)):
                 return False
-            conn.execute("UPDATE orchestration_leases SET expires_at=?,"
-                         "fence_not_after=MAX(COALESCE(fence_not_after,0),?),updated_at=CURRENT_TIMESTAMP "
-                         "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
-                         (now + ttl_seconds, now + ttl_seconds, lease_key, owner_id, generation))
+            has_bound = any(c[1] == "fence_not_after"
+                            for c in conn.execute("PRAGMA table_info(orchestration_leases)").fetchall())
+            if has_bound:
+                conn.execute("UPDATE orchestration_leases SET expires_at=?,"
+                             "fence_not_after=MAX(COALESCE(fence_not_after,0),?),updated_at=CURRENT_TIMESTAMP "
+                             "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                             (now + ttl_seconds, now + ttl_seconds, lease_key, owner_id, generation))
+            else:  # pre-V45 table: V44 renew (no timed fence can be issued from it)
+                conn.execute("UPDATE orchestration_leases SET expires_at=?,updated_at=CURRENT_TIMESTAMP "
+                             "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                             (now + ttl_seconds, lease_key, owner_id, generation))
             return True
     def release_lease(self, lease_key: str, owner_id: str, generation: int | None = None) -> bool:
         """Expire (not delete) the lease if `owner_id` (and `generation`, when
@@ -1885,8 +1892,7 @@ class Database:
             return None
         try:
             with self.connect() as conn:
-                row = conn.execute("SELECT owner_id,expires_at,fence_generation FROM orchestration_leases "
-                                   "WHERE lease_key=?", (lease_key,)).fetchone()
+                row = conn.execute("SELECT * FROM orchestration_leases WHERE lease_key=?", (lease_key,)).fetchone()
         except sqlite3.Error:
             return None
         if not (row and row["owner_id"] == owner_id and self._lease_live(row["expires_at"], time.time())):
@@ -1896,6 +1902,15 @@ class Database:
             return None
         fence = {"authority": lease_key, "generation": generation, "holder": owner_id}
         if with_not_after:
+            # Hand out a time bound only if it is durably recorded as issued
+            # (fence_not_after >= expires_at). Otherwise a later release (which
+            # zeroes expires_at) would let the takeover grace start from 0 while
+            # this fence is still valid -- e.g. a lease that was live across the
+            # V45 migration (fence_not_after NULL) or a pre-V45 table. Fail closed.
+            issued = row["fence_not_after"] if "fence_not_after" in row.keys() else None
+            if (isinstance(issued, bool) or not isinstance(issued, (int, float)) or not math.isfinite(issued)
+                    or issued < row["expires_at"]):
+                return None
             fence["not_after"] = float(row["expires_at"])
         return fence
     def event(self, kind, entity_id, action, details=""):

@@ -12,6 +12,23 @@
 
 # Project Context
 
+## P1 fence stack: owner review (2026-12-05, task dt_481d24d20895487a, branch `agent/claude/d1-v2-owner-guards-20261205` = PR #145)
+
+- **Verdicts.** These were posted as PR comments, because GitHub does not let the same login approve:
+  - PF: #141 `6da1aab` ACCEPT; #144 `1ec7b90` ACCEPT; #143 `65711f6` FIX_REQUIRED, resolved by #145 `45b6644`; #142 `980dbc2` evidence accepted, DO NOT MERGE.
+  - TMCP: #172 `6266485` ACCEPT (F1/F2/F5/F7 verified in code); #173 `6f2e3e8` ACCEPT with 2 residuals: send_budget must bound the whole pinned send, and unsupervised send is out of scope.
+- **#145.** `supervisor_fence()` refuses v2 unless grace ≥ `supervisor_fence_v2_min_grace_seconds` (35 s). A timed fence requires `fence_not_after` ≥ `expires_at`. `renew_lease` tolerates a pre-V45 table. Tests: `tests/test_d1_v2_owner_guards.py`.
+- **Slice-2 FIX_REQUIRED, not done.** The supervisor mints a uuid owner per tick, so under D1 every tick is a new generation, which supersedes and re-adopts every task. Use a stable per-process holder plus a `renew_lease` heartbeat before wiring `_launch` (#142 `f8bb260`).
+- **Blocker `AUTHENTICATED_WRITE_SURFACE_ABSENT`.** Production TMCP `/mcp` (HP: loopback + tailnet, CIDR guard only; the tunnel is path-restricted and does not route `/mcp`) has no token, so every fenced call is `FENCE_PRINCIPAL_REQUIRED`. Proposed: a separate `/pf/mcp` with 3 tools on the same supervisor, a scoped service token store (node_credentials pattern), admin mint/rotate/revoke, and canary stages S0–S4 (terminal-mcp#172 comment 7435194952). Not implemented. Admin approval is needed.
+- **Merge order** (nothing merged):
+  1. TMCP #154, then #172, then #173 (+ node canary);
+  2. the PF service transport;
+  3. PF #140, then #143 + #145;
+  4. #138, then #141, then #144;
+  5. re-stack the #142 wiring.
+
+  V45 has no collision. The NEC1 "3 baseline FAIL" in `test_b2_release_concurrency` pass 4/4 on Dell at main, #140 and #143, so they are environment-specific.
+
 ## D1 lease fence generation (2026-12-05, branch `agent/claude/lease-fence-generation-d1-20261205`, task dt_5c6206adf6c24d5d)
 
 - **What:** migration **V44** adds `orchestration_leases.fence_generation INTEGER NOT NULL DEFAULT 0` (additive; legacy rows read 0 = never a fence). In `app/db.py`, `acquire_lease_generation()` bumps it in one `BEGIN IMMEDIATE` transaction on every acquisition (first insert, takeover after expiry, reacquire after release). `renew_lease()` is a CAS on (owner, generation, live) and never changes the generation. `release_lease()` now **expires the row (expires_at=0) instead of deleting it**, so the generation is never reset. `lease_fence()` returns `{authority, generation, holder}` or None. `acquire_lease()` keeps its bool API. In `AutonomousExecutionService`, `supervisor_fence()` is the provider the #138 bridge's `fence_authority` expects; it is **not wired**.
