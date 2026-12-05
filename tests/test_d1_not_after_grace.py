@@ -36,7 +36,7 @@ def test_v45_column_and_default_fence_shape_unchanged(db):
     r = row(db)
     assert r["fence_not_after"] == pytest.approx(r["expires_at"])
     assert db.lease_fence(KEY, "a") == {"authority": KEY, "generation": 1, "holder": "a"}  # v1 receivers
-    timed = db.lease_fence(KEY, "a", with_not_after=True)
+    timed = db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=35.0)
     assert timed["not_after"] == pytest.approx(r["expires_at"]) and set(timed) == {
         "authority", "generation", "holder", "not_after"}
 
@@ -138,9 +138,85 @@ def test_supervisor_fence_v2_and_grace_are_opt_in(db):
     try:
         assert "not_after" not in svc.supervisor_fence()  # default: v1 shape
         svc.supervisor_fence_v2 = True
+        svc.supervisor_takeover_grace_seconds = 35.0
         assert svc.supervisor_fence()["not_after"] == pytest.approx(row(db)["expires_at"])
     finally:
         _SUPERVISOR_LEASE_OWNER.reset(token)
     svc._release_supervisor_lease("owner-1")
     svc.supervisor_takeover_grace_seconds = 30.0
     assert svc._acquire_supervisor_lease("owner-2") is False  # inside the grace after release
+
+
+# -- Codex review of #143 at 65711f6 -----------------------------------------------
+
+def _v44_table(db):
+    """Recreate the pre-V45 layout (no fence_not_after / fence_grace_seconds)."""
+    with db.connect() as conn:
+        conn.execute("DROP TABLE orchestration_leases")
+        conn.execute("CREATE TABLE orchestration_leases(lease_key TEXT PRIMARY KEY, owner_id TEXT, "
+                     "expires_at REAL, updated_at TEXT, fence_generation INTEGER NOT NULL DEFAULT 0)")
+
+
+def test_p2_renew_on_a_pre_v45_table_keeps_v44_behaviour(db):
+    _v44_table(db)
+    assert db.acquire_lease_generation(KEY, "a", 60) == 1
+    assert db.renew_lease(KEY, "a", 1, 120) is True
+    assert db.renew_lease(KEY, "b", 1, 120) is False
+
+
+def test_p2_timed_fence_is_never_issued_on_a_pre_v45_table(db):
+    _v44_table(db)
+    db.acquire_lease_generation(KEY, "a", 60)
+    assert db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=60) is None
+    assert db.lease_fence(KEY, "a") == {"authority": KEY, "generation": 1, "holder": "a"}
+
+
+@pytest.mark.parametrize("grace", [None, 0, 0.0, 10.0, 34.9, float("nan"), True])
+def test_p1_timed_fence_requires_an_adequate_takeover_grace(db, grace):
+    db.acquire_lease_generation(KEY, "a", 60)
+    kwargs = {} if grace is None else {"takeover_grace_seconds": grace}
+    assert db.lease_fence(KEY, "a", with_not_after=True, **kwargs) is None
+
+
+def test_p1_issuing_a_timed_fence_records_the_grace_durably(db):
+    db.acquire_lease_generation(KEY, "a", 60)
+    fence = db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=40.0)
+    assert fence is not None and fence["not_after"] == pytest.approx(row(db)["expires_at"])
+    with db.connect() as conn:
+        stored = conn.execute("SELECT fence_grace_seconds FROM orchestration_leases").fetchone()[0]
+    assert stored == 40.0
+    db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=35.0)
+    with db.connect() as conn:
+        assert conn.execute("SELECT fence_grace_seconds FROM orchestration_leases").fetchone()[0] == 40.0
+
+
+def test_p1_recorded_grace_binds_every_process_even_one_configured_with_zero(db, tmp_path):
+    """Process A issued timed fences with G; process B (grace 0, or v2 off) shares
+    the database. B must still wait max(expires_at, not_after) + G after A releases."""
+    db.acquire_lease_generation(KEY, "a", 0.3)
+    assert db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=0.5,
+                          min_takeover_grace_seconds=0.1) is not None
+    db.release_lease(KEY, "a", 1)
+    other = Database(tmp_path / "pf.db")
+    assert other.acquire_lease_generation(KEY, "b", 60) is None
+    assert other.acquire_lease_generation(KEY, "b", 60, takeover_grace_seconds=0.0) is None
+    time.sleep(0.35)  # past the issued bound, inside the recorded grace
+    assert other.acquire_lease_generation(KEY, "b", 60) is None
+    time.sleep(0.55)
+    assert other.acquire_lease_generation(KEY, "b", 60) == 2
+
+
+def test_p1_supervisor_v2_without_grace_fails_closed(db):
+    svc = object.__new__(AutonomousExecutionService)
+    svc.db = db
+    svc._supervisor_lease_seconds = 60
+    assert svc._acquire_supervisor_lease("owner-1")
+    token = _SUPERVISOR_LEASE_OWNER.set("owner-1")
+    try:
+        svc.supervisor_fence_v2 = True
+        svc.supervisor_takeover_grace_seconds = 0.0
+        assert svc.supervisor_fence() is None  # no timed fence without a grace
+        svc.supervisor_takeover_grace_seconds = 35.0
+        assert svc.supervisor_fence()["not_after"] == pytest.approx(row(db)["expires_at"])
+    finally:
+        _SUPERVISOR_LEASE_OWNER.reset(token)

@@ -360,8 +360,11 @@ class AutonomousExecutionService:
         context) get None, so they can never authorize a fenced dispatch. Not
         wired: nothing dispatches through the bridge yet (flag OFF).
         """
+        # A timed (v2) fence is issued only with an adequate takeover grace,
+        # which the lease row then records for every process (fail closed).
         return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get(),
-                                   with_not_after=getattr(self, "supervisor_fence_v2", False))
+                                   with_not_after=getattr(self, "supervisor_fence_v2", False),
+                                   takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
 
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id
