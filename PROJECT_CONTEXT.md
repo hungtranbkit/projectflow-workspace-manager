@@ -1,3 +1,41 @@
+## 2026-12-04 (latest): spec §5.1 fencing/completion contracts, bridge fix after Codex review dt_050f969d0b064717 (task dt_d145190a215f4a4f)
+
+- **Fencing.** A local lease re-check cannot fence a distributed send, so the bridge now sends input only with all three of:
+  - a fence authority (D1: PF `orchestration_leases.fence_generation`, **not implemented**; the default returns None);
+  - receiver-advertised capabilities `pf-fence-v1` + `session-pin-v1` (D2: TMCP receiver work, which **no PR implements**; #154 only pins the session);
+  - a receiver acknowledgement of that exact generation.
+
+  Until then every dispatch is BLOCKED before any call. Contracts and acceptance criteria are in PR #137 §5.1.
+- **Base.** Lowercase 40-hex, an existing git object, and an ancestor of the task branch head. The new read-only helpers are in `app/services/git_workspace.py`: `commit_exists`, `commit_is_ancestor`, `branch_head`, `commit_trailer_values`.
+- **Completion.** Requires TMCP execution evidence plus an identity-matched report (key, task, attempt, tmcp task, branch, worktree) plus a commit that exists, is after base, is on the branch, and is attributed with `ProjectFlow-Dispatch: <key>`. It is never inferred from HEAD. A later HEAD makes the evidence STALE.
+- **Tests.** `tests/test_tmcp_dispatch_bridge.py` has 36 tests (disposable git repos). With the harness terminal, B06, git_integration and worktree_manager suites: 77 passed, 0 failed.
+- Slice 2 wiring is **not done** (optional; deferred until D1/D2 exist). Real MCP e2e: NOT_RUN.
+
+## 2026-12-04 (later): bridge spec revised after Codex review dt_bd557c62e4cb498d (task dt_3cb62875007949b8)
+
+- §5 of `docs/audits/ORCHESTRATION_UPGRADE_AUDIT_20261204.md` was rewritten.
+  - Use **`supervise` with a stable `idempotency_key`**, not `start`. With the queue OFF, `start` is a plain guarded send and creates no durable task.
+  - Look up by key with `supervise_status idempotency_key`. This is `get_by_key`, which exists on TMCP main and in HP `591b411`.
+  - The API was verified with a probe against the real `DirectTaskSupervisor` on a disposable DB: persist first, same key returns the same task, unknown key returns `UNKNOWN_IDEMPOTENCY_KEY`.
+- Gaps that fail closed:
+  - no receiver fencing until TMCP **#154**, so enabling is blocked;
+  - the existing `TerminalMCPAdapter.dispatch` still uses `start` and is unused;
+  - status reads may tick the task;
+  - TMCP reports no commit, so PF reads HEAD itself.
+- Slice 1 (flag OFF, unwired) is a separate draft PR from branch `agent/claude/tmcp-bridge-slice-dt3c-20261204`.
+
+## 2026-12-04: orchestration upgrade audit, 12-criterion matrix (branch `agent/claude/orchestration-audit-dt130-20261204`, task dt_130bfb6885624c56)
+
+- **Docs only. No ProjectFlow code changed.** See `docs/audits/ORCHESTRATION_UPGRADE_AUDIT_20261204.md`. It covers main `b1436f9`, the 12-criterion matrix, the P0 table, the target architecture, the bridge spec and the follow-up DAG.
+- **Key PF finding.** `AutonomousExecutionService._launch` starts a **local PTY** (`_start_builder_session`). `TerminalMCPAdapter` (`app/services/agent_harness_terminal.py`) and `node_router.select_node` have **no caller in `app/`**. PF is therefore not yet the control plane over Terminal MCP execution:
+  - there is no PF↔`dt_*` ID mapping;
+  - no `request_key` derivation;
+  - no TMCP evidence pinned to an exact commit.
+  - Proposed bridge: `tmcp_dispatches` table plus `request_key = pf:{task}:{workspace}:{attempt}`, persisted before the call. It is spec only; implement it behind a flag that defaults to OFF.
+- Keep: PF stays the single task owner. TMCP queue/work_loop/harness auto-dispatch must stay OFF for PF-owned work. Do not add a third scheduler.
+- **Tests run (Dell, PF venv, `-m 'not native_acceptance'`).** 13 orchestration suites (spec gate, review-fix, autonomous, B17 lease, B06 routing, harness terminal, waves, restart, exited recovery, lease takeover, merge reconciliation, V2 dispatch, recovery policy): 201 passed, **1 failed on unmodified main**: `tests/test_merge_reconciliation.py::test_done_ui_shows_verification_sandbox_action_when_supported` (`health_status` assert; deterministic on rerun). Not fixed here; it is DAG item G.
+- Companion: the terminal-mcp draft PR on the same branch name, which adds the follower-TTL evidence canary (flag OFF).
+
 ## 2026-12-03: `/ws/sessions/{sid}` admission (branch `fix/ws-sessions-authz-origin-20261203`, separate from shell PR #130)
 
 - **Bug (on main 541370f):** the agent-session WebSocket accepted every handshake and forwarded stdin and resize to an INTERACTIVE agent PTY. It had no Origin check, no login and no org membership check, so a cross-site page or another org's user could type into an agent.
