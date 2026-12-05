@@ -91,6 +91,27 @@ _TMCP_SETTLED = frozenset({"DONE"}) | _TMCP_FAILED
 _PRE_PERSIST_FENCE_REJECTIONS = frozenset({"FENCE_UNSUPPORTED", "INVALID_FENCE"})
 
 
+def mcp_client_turn(client: Any) -> "Turn":
+    """`turn` over an already-authorized MCP ClientSession (the same transport
+    TerminalMCPAdapter uses). Its OAuth client_id is the service TMCP binds
+    to the fence authority (TERMINAL_MCP_PF_FENCE_AUTHORITIES)."""
+    from app.services.agent_harness_terminal import decode_tool_response
+
+    async def turn(args: dict[str, Any]) -> dict[str, Any]:
+        return decode_tool_response(await client.call_tool("terminal_turn", dict(args)))
+    return turn
+
+
+def receiver_capabilities_via(turn: "Turn") -> Callable[[], Awaitable[frozenset[str]]]:
+    """Capabilities read from the receiver itself (read-only supervise_capabilities)."""
+
+    async def capabilities() -> frozenset[str]:
+        reply = await turn({"action": "supervise_capabilities"})
+        caps = reply.get("capabilities") if isinstance(reply, dict) and reply.get("status") == "OK" else None
+        return frozenset(c for c in caps if isinstance(c, str)) if isinstance(caps, list) else frozenset()
+    return capabilities
+
+
 def prompt_digest(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
