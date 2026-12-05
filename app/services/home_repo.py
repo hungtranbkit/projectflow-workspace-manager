@@ -1,0 +1,768 @@
+"""ProjectFlow Home Repo pattern: one versioned bundle of shared agent rules,
+policies, skills, tools and templates, consumed by every registered repo.
+
+Pieces (docs/HOME_REPO_PATTERN.md):
+- bundle: home/HOME.json lists the files; home/home.lock.json pins each file's
+  sha256 plus one bundle digest. Skills are referenced in place (.agents/skills).
+- registry: config/home_repo/repos.json (public) + an optional local overlay
+  outside git for private repositories. Must agree with governance policy.
+- context: per task, a provider-specific (claude|codex) context block. Repo
+  instructions always win; home policy is deny-only and grants nothing.
+- node sync: install a pinned bundle into releases/<version>-<digest12>, switch
+  an atomic `current` symlink, keep history for rollback. Dry-run unless apply.
+- checkpoint: handoff JSON (templates/agent-handoff.md fields), redacted, 0600,
+  optionally mirrored to the Memanto gateway (flag-gated, fail-open, outbox).
+- status: read-only view for the Skills Center dashboard; no network calls.
+
+Nothing here dispatches, merges, deploys, edits a managed repo, or touches a
+running agent session.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.services.secret_redaction import redact
+
+ROOT = Path(__file__).resolve().parents[2]
+MANIFEST = "home/HOME.json"
+LOCK = "home/home.lock.json"
+REGISTRY = "config/home_repo/repos.json"
+PINS = "config/home_repo/pins.json"
+GOVERNANCE = "config/governance/policy.json"
+PROVIDERS = ("claude", "codex")
+AUTOMATION = ("merge_scope", "pr_only", "read_only")
+REASONS = ("end", "interrupt", "handoff", "progress")
+MAX_FILE = 512 * 1024
+MAX_FILES = 400
+ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z")
+GH_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+VER_RE = re.compile(r"\d+\.\d+\.\d+\Z")
+HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+OWNED_PREFIX = "pfhome-"
+MEMANTO_FLAG = "PROJECTFLOW_HOME_MEMANTO"
+CONTEXT_FLAG = "PROJECTFLOW_HOME_CONTEXT"
+
+
+class HomeRepoError(ValueError):
+    pass
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _truthy(value: str | None) -> bool:
+    return str(value or "").strip().lower() in {"1", "true", "on", "yes"}
+
+
+def default_state_dir(env: dict | None = None) -> Path:
+    env = os.environ if env is None else env
+    if env.get("PROJECTFLOW_HOME_STATE"):
+        return Path(env["PROJECTFLOW_HOME_STATE"]).expanduser()
+    base = env.get("XDG_DATA_HOME") or str(Path.home() / ".local/share")
+    return Path(base) / "projectflow-home"
+
+
+def default_local_registry(env: dict | None = None) -> Path:
+    env = os.environ if env is None else env
+    if env.get("PROJECTFLOW_HOME_REPOS_LOCAL"):
+        return Path(env["PROJECTFLOW_HOME_REPOS_LOCAL"]).expanduser()
+    base = env.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "projectflow-home" / "repos.local.json"
+
+
+def _read_json(path: Path, limit: int = MAX_FILE) -> Any:
+    if path.is_symlink() or not path.is_file():
+        raise HomeRepoError(f"missing or non-regular file: {path.name}")
+    if path.stat().st_size > limit:
+        raise HomeRepoError(f"file too large: {path.name}")
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, ValueError) as exc:
+        raise HomeRepoError(f"invalid JSON: {path.name}") from exc
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _inside(root: Path, path: Path) -> Path:
+    resolved = path.resolve(strict=True)
+    if resolved != root and root not in resolved.parents:
+        raise HomeRepoError(f"path escapes root: {path}")
+    return resolved
+
+
+# --------------------------------------------------------------------- bundle
+def load_manifest(root: Path = ROOT) -> dict:
+    data = _read_json(root / MANIFEST)
+    if not isinstance(data, dict) or data.get("schema_version") != 1:
+        raise HomeRepoError("unsupported manifest schema")
+    if data.get("name") != "projectflow-home" or not VER_RE.fullmatch(str(data.get("version", ""))):
+        raise HomeRepoError("manifest identity/version invalid")
+    for key in ("policies", "skills", "tools", "templates"):
+        if not isinstance(data.get(key), list) or not all(isinstance(v, str) and v for v in data[key]):
+            raise HomeRepoError(f"manifest {key} must be a list of strings")
+    if not all(ID_RE.fullmatch(s) for s in data["skills"]):
+        raise HomeRepoError("invalid skill id")
+    providers = data.get("providers")
+    if not isinstance(providers, dict) or set(providers) != set(PROVIDERS):
+        raise HomeRepoError("providers must be exactly claude and codex")
+    return data
+
+
+def bundle_files(root: Path = ROOT, manifest: dict | None = None) -> list[str]:
+    """Every file in the bundle, sorted, repo-relative. Symlinks are refused
+    (a symlinked file could smuggle content from outside the checkout)."""
+    root = root.resolve(strict=True)
+    manifest = manifest or load_manifest(root)
+    rels = [MANIFEST, manifest["agents_base"], *manifest["policies"], *manifest["tools"], *manifest["templates"]]
+    for skill in manifest["skills"]:
+        sdir = root / ".agents/skills" / skill
+        if sdir.is_symlink() or not (sdir / "SKILL.md").is_file():
+            raise HomeRepoError(f"skill missing: {skill}")
+        for p in sorted(sdir.rglob("*")):
+            if p.is_symlink():
+                raise HomeRepoError(f"symlink inside skill {skill}: {p.name}")
+            if p.is_file() and "__pycache__" not in p.parts:
+                rels.append(p.relative_to(root).as_posix())
+    out = sorted(set(rels))
+    if len(out) > MAX_FILES:
+        raise HomeRepoError("bundle has too many files")
+    for rel in out:
+        p = root / rel
+        if p.is_symlink() or not p.is_file():
+            raise HomeRepoError(f"bundle file missing or symlink: {rel}")
+        _inside(root, p)
+        if p.stat().st_size > MAX_FILE:
+            raise HomeRepoError(f"bundle file too large: {rel}")
+    return out
+
+
+def bundle_digest(files: dict[str, str]) -> str:
+    h = hashlib.sha256()
+    for rel in sorted(files):
+        h.update(f"{rel}\0{files[rel]}\n".encode())
+    return h.hexdigest()
+
+
+def compute_lock(root: Path = ROOT) -> dict:
+    root = root.resolve(strict=True)
+    manifest = load_manifest(root)
+    files = {rel: _sha256_file(root / rel) for rel in bundle_files(root, manifest)}
+    return {"schema_version": 1, "name": manifest["name"], "version": manifest["version"],
+            "bundle_sha256": bundle_digest(files), "files": files}
+
+
+def read_lock(root: Path = ROOT) -> dict:
+    data = _read_json(root / LOCK)
+    if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("files"), dict):
+        raise HomeRepoError("invalid lock")
+    if not HEX64.fullmatch(str(data.get("bundle_sha256", ""))):
+        raise HomeRepoError("invalid lock digest")
+    if bundle_digest(data["files"]) != data["bundle_sha256"]:
+        raise HomeRepoError("lock digest does not match its file list")
+    return data
+
+
+def check_lock(root: Path = ROOT) -> dict:
+    """Fresh = the committed lock equals what the checkout actually contains."""
+    computed = compute_lock(root)
+    try:
+        committed = read_lock(root)
+    except HomeRepoError as exc:
+        return {"fresh": False, "reason": str(exc), "computed": computed["bundle_sha256"]}
+    drift = sorted(set(computed["files"]) ^ set(committed["files"]) |
+                   {k for k in computed["files"] if committed["files"].get(k) != computed["files"][k]})
+    fresh = not drift and committed["version"] == computed["version"]
+    return {"fresh": fresh, "version": computed["version"], "bundle_sha256": computed["bundle_sha256"],
+            "committed_sha256": committed["bundle_sha256"], "drift": drift[:50]}
+
+
+def write_lock(root: Path = ROOT) -> dict:
+    lock = compute_lock(root)
+    (root / LOCK).write_text(json.dumps(lock, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return lock
+
+
+def load_pins(root: Path = ROOT) -> dict:
+    data = _read_json(root / PINS)
+    channels = data.get("channels") if isinstance(data, dict) else None
+    if not isinstance(channels, dict) or not channels:
+        raise HomeRepoError("pins: channels missing")
+    for name, pin in channels.items():
+        if not ID_RE.fullmatch(name) or not isinstance(pin, dict):
+            raise HomeRepoError("pins: bad channel")
+        if not VER_RE.fullmatch(str(pin.get("version", ""))) or not HEX64.fullmatch(str(pin.get("bundle_sha256", ""))):
+            raise HomeRepoError(f"pins: channel {name} needs version + bundle_sha256")
+    nodes = data.get("nodes", {})
+    if not isinstance(nodes, dict) or any(c not in channels for c in nodes.values()):
+        raise HomeRepoError("pins: node points to an unknown channel")
+    return data
+
+
+def pin_for(root: Path, node: str | None = None, channel: str | None = None) -> dict:
+    pins = load_pins(root)
+    name = channel or pins.get("nodes", {}).get(node or "", "") or pins.get("default_channel", "stable")
+    if name not in pins["channels"]:
+        raise HomeRepoError(f"unknown channel {name}")
+    return {"channel": name, **pins["channels"][name]}
+
+
+# ------------------------------------------------------------------- registry
+def _validate_repo_entry(entry: Any, source: str) -> dict:
+    if not isinstance(entry, dict):
+        raise HomeRepoError(f"{source}: entry must be an object")
+    rid, gh = entry.get("id"), entry.get("github")
+    if not isinstance(rid, str) or not ID_RE.fullmatch(rid):
+        raise HomeRepoError(f"{source}: invalid id")
+    if not isinstance(gh, str) or not GH_RE.fullmatch(gh):
+        raise HomeRepoError(f"{source}: invalid github for {rid}")
+    if entry.get("automation") not in AUTOMATION:
+        raise HomeRepoError(f"{source}: invalid automation for {rid}")
+    deny = entry.get("extra_deny", [])
+    if not isinstance(deny, list) or not all(isinstance(d, str) and ID_RE.fullmatch(d) for d in deny):
+        raise HomeRepoError(f"{source}: invalid extra_deny for {rid}")
+    if "grants" in entry or "allow" in entry:
+        raise HomeRepoError(f"{source}: {rid}: the registry cannot grant permissions")
+    path = entry.get("path")
+    if path is not None and not isinstance(path, str):
+        raise HomeRepoError(f"{source}: invalid path for {rid}")
+    return {"id": rid, "github": gh, "default_branch": str(entry.get("default_branch") or "main"),
+            "channel": str(entry.get("channel") or "stable"), "automation": entry["automation"],
+            "extra_deny": list(deny), "path": path, "source": source}
+
+
+def load_registry(root: Path = ROOT, local: Path | None = None, *, include_local: bool = True) -> list[dict]:
+    data = _read_json(root / REGISTRY)
+    if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("repositories"), list):
+        raise HomeRepoError("registry schema invalid")
+    entries = [_validate_repo_entry(e, "public") for e in data["repositories"]]
+    if any(e["path"] for e in entries):
+        raise HomeRepoError("public registry must not contain machine-local paths")
+    if include_local:
+        lp = local if local is not None else default_local_registry()
+        if lp.exists():
+            ldata = _read_json(lp)
+            if not isinstance(ldata, dict) or not isinstance(ldata.get("repositories"), list):
+                raise HomeRepoError("local registry schema invalid")
+            for e in ldata["repositories"]:
+                entry = _validate_repo_entry(e, "local")
+                base = next((x for x in entries if x["id"] == entry["id"]), None)
+                if base is None:
+                    entries.append(entry)
+                    continue
+                # Local overlay may add a path or extra restrictions; it can never
+                # change identity or relax automation.
+                if entry["github"] != base["github"]:
+                    raise HomeRepoError(f"local overlay changes github of {entry['id']}")
+                rank = {a: i for i, a in enumerate(AUTOMATION)}
+                if rank[entry["automation"]] < rank[base["automation"]]:
+                    raise HomeRepoError(f"local overlay relaxes automation of {entry['id']}")
+                base.update(path=entry["path"] or base["path"], automation=entry["automation"],
+                            extra_deny=sorted(set(base["extra_deny"]) | set(entry["extra_deny"])))
+    ids = [e["id"] for e in entries]
+    if len(ids) != len(set(ids)):
+        raise HomeRepoError("duplicate repository id")
+    return entries
+
+
+def check_registry_against_governance(root: Path = ROOT) -> list[str]:
+    """Problems where the public registry disagrees with governance policy."""
+    gov = _read_json(root / GOVERNANCE)
+    problems = []
+    for e in load_registry(root, include_local=False):
+        gh = e["github"]
+        if gh in gov.get("read_only", []) and e["automation"] != "read_only":
+            problems.append(f"{e['id']}: governance read_only but registry {e['automation']}")
+        if e["automation"] == "merge_scope" and gh not in gov.get("merge_scope", []):
+            problems.append(f"{e['id']}: registry merge_scope but not in governance merge_scope")
+        if gh in gov.get("merge_scope", []) and e["automation"] != "merge_scope":
+            problems.append(f"{e['id']}: governance merge_scope but registry {e['automation']}")
+    return problems
+
+
+def find_repo(registry: list[dict], repo_id: str | None = None, path: Path | None = None) -> dict | None:
+    if repo_id:
+        return next((e for e in registry if e["id"] == repo_id), None)
+    if path is not None:
+        rp = path.resolve()
+        by_path = next((e for e in registry if e["path"] and Path(e["path"]).expanduser().resolve() == rp), None)
+        return by_path or next((e for e in registry if e["id"] == rp.name), None)
+    return None
+
+
+# ------------------------------------------------------------------- policies
+def effective_policy(root: Path, repo: dict | None) -> dict:
+    manifest = load_manifest(root)
+    deny: set[str] = set()
+    versions = []
+    for rel in manifest["policies"]:
+        pol = _read_json(root / rel)
+        if pol.get("grants"):
+            raise HomeRepoError(f"policy {rel} tries to grant permissions")
+        deny |= set(pol.get("deny", []))
+        versions.append(f"{pol.get('id')}@{pol.get('version')}")
+    extra = set(repo["extra_deny"]) if repo else set()
+    return {"deny": sorted(deny | extra), "repo_extra_deny": sorted(extra), "grants": [],
+            "policies": versions, "precedence": "repository instructions and permissions win; home only adds restrictions"}
+
+
+# -------------------------------------------------------------------- context
+def _file_fact(path: Path) -> dict | None:
+    if path.is_symlink() or not path.is_file():
+        return None
+    return {"file": path.name, "sha256": _sha256_file(path), "bytes": path.stat().st_size}
+
+
+def compose_context(repo_path: Path, provider: str, *, root: Path = ROOT, repo_id: str | None = None,
+                    registry: list[dict] | None = None, memory: dict | None = None) -> dict:
+    """What an agent should load for a task in `repo_path`. Repository files are
+    referenced by digest, never rewritten; nothing is installed or granted."""
+    if provider not in PROVIDERS:
+        raise HomeRepoError("provider must be claude or codex")
+    manifest = load_manifest(root)
+    registry = load_registry(root) if registry is None else registry
+    repo_path = Path(repo_path)
+    entry = find_repo(registry, repo_id, repo_path)
+    prov = manifest["providers"][provider]
+    instructions = [f for name in prov["instructions"] if (f := _file_fact(repo_path / name))]
+    repo_skills_dir = repo_path / prov["skills_dir"]
+    repo_skills = sorted(p.name for p in repo_skills_dir.iterdir()) if repo_skills_dir.is_dir() else []
+    home_skills = [{"id": s, "shadowed_by_repo": s in repo_skills,
+                    "source": "repository" if s in repo_skills else "home"} for s in manifest["skills"]]
+    lock = check_lock(root)
+    ctx = {
+        "home": {"name": manifest["name"], "version": manifest["version"],
+                 "bundle_sha256": lock.get("bundle_sha256"), "lock_fresh": lock["fresh"]},
+        "provider": provider,
+        "repo": ({k: entry[k] for k in ("id", "github", "automation", "channel")} if entry
+                 else {"id": repo_path.name, "registered": False}),
+        "instructions": instructions,
+        "project_context": _file_fact(repo_path / "PROJECT_CONTEXT.md"),
+        "skills": {"repository": repo_skills, "home": home_skills},
+        "policy": effective_policy(root, entry),
+        "memory": memory or {"status": "not_requested"},
+    }
+    return ctx
+
+
+def render_context(ctx: dict, *, root: Path = ROOT) -> str:
+    manifest = load_manifest(root)
+    home = ctx["home"]
+    lines = [f"## HOME REPO CONTEXT ({home['name']} v{home['version']}, bundle {str(home['bundle_sha256'])[:12]})",
+             "Repository instructions below/at the repo root WIN over this block. Home rules only add restrictions and grant nothing."]
+    if not home["lock_fresh"]:
+        lines.append("WARNING: home bundle lock is stale; treat home rules as advisory.")
+    repo = ctx["repo"]
+    lines.append(f"- Repository: {repo['id']}" + (f" (automation={repo['automation']})" if "automation" in repo else " (not registered)"))
+    if ctx["instructions"]:
+        lines.append("- Read first: " + ", ".join(f"{i['file']} sha256 {i['sha256'][:12]}" for i in ctx["instructions"]))
+    if ctx["project_context"]:
+        lines.append("- Then read PROJECT_CONTEXT.md (living handoff); live code/git/CI beat it on conflict.")
+    lines.append("- Denied (home + repo): " + ", ".join(ctx["policy"]["deny"]))
+    home_only = [s["id"] for s in ctx["skills"]["home"] if not s["shadowed_by_repo"]]
+    if home_only:
+        lines.append("- Home skills available: " + ", ".join(home_only))
+    lines.append("- At exit/handoff: python scripts/home_repo.py checkpoint (fields of templates/agent-handoff.md).")
+    mem = ctx.get("memory") or {}
+    if mem.get("status") == "ok":
+        lines.append("- MEMORY IS NOT LIVE TRUTH. Hints: " + "; ".join(
+            str(d)[:200] for d in (mem.get("decisions") or [])[:5]))
+    base = (root / manifest["agents_base"]).read_text(encoding="utf-8")[:4000].strip()
+    lines += ["", base, ""]
+    return "\n".join(lines)
+
+
+def builder_context_lines(repo_path: str | Path | None, agent: str | None, *, root: Path = ROOT) -> list[str]:
+    """Builder prompt hook. OFF unless PROJECTFLOW_HOME_CONTEXT=1. Fails closed
+    to nothing: a broken home bundle never blocks or alters a dispatch."""
+    if not _truthy(os.environ.get(CONTEXT_FLAG)) or not repo_path:
+        return []
+    provider = {"claude": "claude", "claude-code": "claude", "codex": "codex"}.get(str(agent or "").lower())
+    if provider is None:
+        return []
+    try:
+        return render_context(compose_context(Path(repo_path), provider, root=root), root=root).splitlines() + [""]
+    except (OSError, HomeRepoError, KeyError, TypeError, ValueError):
+        return []
+
+
+# ------------------------------------------------------------------ node sync
+def _state(state_dir: Path) -> dict:
+    p = state_dir / "state.json"
+    if not p.exists():
+        return {"schema_version": 1, "current": None, "history": []}
+    data = _read_json(p)
+    if not isinstance(data, dict) or not isinstance(data.get("history"), list):
+        raise HomeRepoError("node state corrupt")
+    return data
+
+
+def _write_state(state_dir: Path, data: dict) -> None:
+    tmp = state_dir / f".state.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, sort_keys=True)
+    os.replace(tmp, state_dir / "state.json")
+
+
+def verify_release(release: Path) -> dict:
+    lock = _read_json(release / LOCK)
+    bad = [rel for rel, digest in lock["files"].items()
+           if (release / rel).is_symlink() or not (release / rel).is_file() or _sha256_file(release / rel) != digest]
+    ok = not bad and bundle_digest(lock["files"]) == lock["bundle_sha256"]
+    return {"ok": ok, "version": lock.get("version"), "bundle_sha256": lock.get("bundle_sha256"), "bad": bad[:20]}
+
+
+def _switch_current(state_dir: Path, release_name: str) -> None:
+    link = state_dir / "current"
+    tmp = state_dir / f".current.{os.getpid()}"
+    if tmp.is_symlink() or tmp.exists():
+        tmp.unlink()
+    os.symlink(Path("releases") / release_name, tmp)
+    os.replace(tmp, link)  # atomic on POSIX: readers see old or new, never none
+
+
+def _lock_state(state_dir: Path):
+    state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fh = open(state_dir / ".lock", "a+")
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+def plan_install(source_root: Path, pin: dict) -> dict:
+    lock = check_lock(source_root)
+    problems = []
+    if not lock["fresh"]:
+        problems.append("source lock is stale (run lock --write and commit)")
+    if lock.get("version") != pin["version"]:
+        problems.append(f"source version {lock.get('version')} != pinned {pin['version']}")
+    if lock.get("bundle_sha256") != pin["bundle_sha256"]:
+        problems.append("source bundle digest != pinned digest")
+    name = f"{pin['version']}-{pin['bundle_sha256'][:12]}"
+    return {"ok": not problems, "problems": problems, "release": name, "pin": pin,
+            "source_bundle_sha256": lock.get("bundle_sha256")}
+
+
+def install(source_root: Path, state_dir: Path, pin: dict, *, apply: bool = False) -> dict:
+    plan = plan_install(source_root, pin)
+    plan["applied"] = False
+    if not plan["ok"] or not apply:
+        return plan
+    fh = _lock_state(state_dir)
+    try:
+        releases = state_dir / "releases"
+        releases.mkdir(exist_ok=True, mode=0o700)
+        target = releases / plan["release"]
+        if not target.exists():
+            tmp = Path(tempfile.mkdtemp(prefix=".staging-", dir=releases))
+            lock = read_lock(source_root)
+            for rel in lock["files"]:
+                dst = tmp / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source_root / rel, dst)
+            dst = tmp / LOCK
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source_root / LOCK, dst)
+            check = verify_release(tmp)
+            if not check["ok"] or check["bundle_sha256"] != pin["bundle_sha256"]:
+                shutil.rmtree(tmp)
+                raise HomeRepoError("staged release failed verification; current left unchanged")
+            os.rename(tmp, target)
+        elif not verify_release(target)["ok"]:
+            raise HomeRepoError(f"existing release {plan['release']} is corrupt; refusing to activate")
+        state = _state(state_dir)
+        if state["current"] != plan["release"]:
+            _switch_current(state_dir, plan["release"])
+            state["history"].append({"release": plan["release"], "activated_at": _now(), "channel": pin["channel"],
+                                     "previous": state["current"]})
+            state["history"] = state["history"][-20:]
+            state["current"] = plan["release"]
+            _write_state(state_dir, state)
+        plan["applied"] = True
+        return plan
+    finally:
+        fh.close()
+
+
+def rollback(state_dir: Path, *, apply: bool = False) -> dict:
+    state = _state(state_dir)
+    previous = state["history"][-1]["previous"] if state["history"] else None
+    out = {"current": state["current"], "rollback_to": previous, "applied": False}
+    if not previous:
+        out["problem"] = "no previous release recorded"
+        return out
+    release = state_dir / "releases" / previous
+    if not release.is_dir() or not verify_release(release)["ok"]:
+        out["problem"] = "previous release missing or corrupt; refusing"
+        return out
+    if not apply:
+        return out
+    fh = _lock_state(state_dir)
+    try:
+        _switch_current(state_dir, previous)
+        state["history"].append({"release": previous, "activated_at": _now(), "channel": "rollback",
+                                 "previous": state["current"]})
+        state["history"] = state["history"][-20:]
+        state["current"] = previous
+        _write_state(state_dir, state)
+        out["applied"] = True
+        return out
+    finally:
+        fh.close()
+
+
+def link_skills(state_dir: Path, provider_home: Path, *, apply: bool = False) -> dict:
+    """Expose installed home skills to a provider's user skill dir as
+    pfhome-<id> symlinks through `current` (so rollback switches them too).
+    Never touches an entry it does not own."""
+    current = state_dir / "current"
+    manifest = load_manifest(current) if current.exists() else None
+    if manifest is None:
+        return {"applied": False, "problem": "no current release"}
+    actions, conflicts = [], []
+    for skill in manifest["skills"]:
+        link = provider_home / f"{OWNED_PREFIX}{skill}"
+        target = current / ".agents/skills" / skill
+        if link.is_symlink():
+            if Path(os.readlink(link)) == target:
+                continue
+            if str(state_dir) not in os.readlink(link):
+                conflicts.append(link.name)
+                continue
+        elif link.exists():
+            conflicts.append(link.name)
+            continue
+        actions.append(link.name)
+        if apply:
+            provider_home.mkdir(parents=True, exist_ok=True)
+            tmp = provider_home / f".{link.name}.{os.getpid()}"
+            if tmp.is_symlink():
+                tmp.unlink()
+            os.symlink(target, tmp)
+            os.replace(tmp, link)
+    return {"applied": apply and bool(actions), "link": actions, "conflicts": conflicts}
+
+
+def node_status(state_dir: Path) -> dict:
+    try:
+        state = _state(state_dir)
+    except HomeRepoError as exc:
+        return {"installed": False, "problem": str(exc)}
+    if not state["current"]:
+        return {"installed": False, "state_dir_exists": state_dir.exists()}
+    release = state_dir / "releases" / state["current"]
+    check = verify_release(release) if release.is_dir() else {"ok": False, "bad": ["missing release"]}
+    link = state_dir / "current"
+    link_ok = link.is_symlink() and os.readlink(link) == str(Path("releases") / state["current"])
+    last = state["history"][-1] if state["history"] else {}
+    return {"installed": True, "current": state["current"], "verified": check["ok"] and link_ok,
+            "version": check.get("version"), "bundle_sha256": check.get("bundle_sha256"),
+            "activated_at": last.get("activated_at"), "channel": last.get("channel"),
+            "rollback_available": bool(last.get("previous"))}
+
+
+def canary(source_root: Path, state_dir: Path, node: str | None = None) -> dict:
+    """Read-only: what would sync do on this node? Writes nothing."""
+    node = node or socket.gethostname()
+    out: dict[str, Any] = {"node": node, "observed_at": _now(), "read_only": True}
+    try:
+        out["pin"] = pin_for(source_root, node)
+        out["plan"] = plan_install(source_root, out["pin"])
+    except HomeRepoError as exc:
+        out["plan"] = {"ok": False, "problems": [str(exc)]}
+    out["node"] = {"name": node, **node_status(state_dir)}
+    out["providers"] = {p: bool(shutil.which(b)) for p, b in (("claude", "claude"), ("codex", "codex"))}
+    out["ok"] = bool(out["plan"].get("ok"))
+    return out
+
+
+# ----------------------------------------------------------------- checkpoint
+def validate_handoff(data: Any) -> dict:
+    """Same required fields as templates/agent-handoff.md / pr_governance."""
+    if not isinstance(data, dict):
+        raise HomeRepoError("checkpoint must be a JSON object")
+    missing = [k for k in ("branch", "head_sha", "next_step", "repo") if not data.get(k)]
+    if missing:
+        raise HomeRepoError("CHECKPOINT_INCOMPLETE: missing " + ",".join(missing))
+    if not HEX40.fullmatch(str(data["head_sha"])):
+        raise HomeRepoError("head_sha must be 40 lowercase hex")
+    if not ID_RE.fullmatch(str(data["repo"])):
+        raise HomeRepoError("repo must be a registry id")
+    reason = data.get("reason", "handoff")
+    if reason not in REASONS:
+        raise HomeRepoError(f"reason must be one of {REASONS}")
+    clean: dict[str, Any] = {"reason": reason}
+    for key in ("repo", "branch", "head_sha", "next_step", "worktree", "node", "task", "agent", "status",
+                "notes", "handoff_to"):
+        if data.get(key) is not None:
+            clean[key] = redact(str(data[key]))[:2000]
+    for key in ("verified", "not_verified", "decisions", "bugs", "fixes", "tests"):
+        val = data.get(key, [])
+        if not isinstance(val, list):
+            raise HomeRepoError(f"{key} must be a list")
+        clean[key] = [redact(str(v))[:500] for v in val[:20]]
+    return clean
+
+
+class MemantoMirror:
+    """Mirror a checkpoint to the memanto-pilot gateway (same /v1/checkpoints
+    contract as terminal-mcp's memanto adapter). Fail-open with a 0600 outbox."""
+
+    def __init__(self, url: str, token: str, outbox: Path, timeout: float = 2.0):
+        self.url, self._token, self.outbox, self.timeout = url.rstrip("/"), token, outbox, timeout
+
+    def __repr__(self) -> str:
+        return f"MemantoMirror(url={self.url!r})"
+
+    @classmethod
+    def from_env(cls, env: dict | None = None) -> "MemantoMirror | None":
+        env = os.environ if env is None else env
+        if not _truthy(env.get(MEMANTO_FLAG)):
+            return None
+        url, token_file = env.get("PROJECTFLOW_HOME_MEMANTO_URL", ""), env.get("PROJECTFLOW_HOME_MEMANTO_TOKEN_FILE", "")
+        if not url.startswith(("http://127.0.0.1", "http://localhost", "https://")) or not token_file:
+            return None  # half-configured or non-loopback plain http = OFF
+        try:
+            token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+        if not token:
+            return None
+        try:
+            timeout = min(max(float(env.get("PROJECTFLOW_HOME_MEMANTO_TIMEOUT", "2.0")), 0.2), 10.0)
+        except ValueError:
+            timeout = 2.0
+        return cls(url, token, default_state_dir(env) / "memanto-outbox.jsonl", timeout)
+
+    def _post(self, path: str, body: dict) -> tuple[int, dict]:
+        req = urllib.request.Request(self.url + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": f"Bearer {self._token}"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            return e.code, {}
+        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
+            return 599, {"detail": type(e).__name__}
+
+    def body(self, cp: dict) -> dict:
+        body = {"project": cp["repo"], "task": cp.get("task", ""), "session": "", "agent": cp.get("agent", ""),
+                "node": cp.get("node", ""), "branch": cp["branch"], "commit": cp["head_sha"],
+                "status": cp.get("status", ""), "source": "projectflow-home", "reason": cp["reason"],
+                "handoff_to": cp.get("handoff_to", ""), "summary": cp["next_step"],
+                "decisions": cp["decisions"], "bugs": cp["bugs"], "fixes": cp["fixes"], "tests": cp["tests"],
+                "next_steps": [cp["next_step"]], "observed_at": cp["written_at"]}
+        stable = {k: v for k, v in body.items() if k != "observed_at"}
+        body["idempotency_key"] = "pfhome-" + hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest()[:40]
+        return body
+
+    def brief(self, project: str, task: str = "", commit: str = "") -> dict:
+        status, out = self._post("/v1/brief", {"project": project, "task": task, "query": "", "commit": commit})
+        if status == 200 and isinstance(out, dict):
+            return {"status": "ok", "decisions": list(out.get("decisions") or [])[:10],
+                    "banner": "MEMORY IS NOT LIVE TRUTH"}
+        return {"status": "denied" if status in (401, 403) else "degraded", "http": status}
+
+    def send(self, cp: dict) -> dict:
+        body = self.body(cp)
+        status, out = self._post("/v1/checkpoints", body)
+        if status in (200, 201):
+            return {"status": "ok", "id": out.get("id"), "idempotency_key": body["idempotency_key"]}
+        if status in (401, 403):
+            return {"status": "denied", "http": status}
+        if status >= 500:
+            self.outbox.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            fd = os.open(self.outbox, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX)
+                fh.write(json.dumps({"path": "/v1/checkpoints", "body": body}) + "\n")
+            return {"status": "spooled", "idempotency_key": body["idempotency_key"]}
+        return {"status": "error", "http": status}
+
+
+def write_checkpoint(data: Any, state_dir: Path, *, mirror: MemantoMirror | None = None) -> dict:
+    cp = validate_handoff(data)
+    cp["written_at"] = _now()
+    cp["memanto"] = mirror.send(cp) if mirror else {"status": "disabled"}
+    cdir = state_dir / "checkpoints" / cp["repo"]
+    cdir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = f"{int(time.time())}-{cp['head_sha'][:12]}-{cp['reason']}.json"
+    payload = json.dumps(cp, indent=1, sort_keys=True)
+    for target in (cdir / name, state_dir / "checkpoints" / "latest.json"):
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload + "\n")
+        os.replace(tmp, target)
+    return {"path": str(cdir / name), **cp}
+
+
+def latest_checkpoint(state_dir: Path) -> dict | None:
+    p = state_dir / "checkpoints" / "latest.json"
+    try:
+        data = _read_json(p, 64 * 1024)
+    except HomeRepoError:
+        return None
+    keys = ("repo", "branch", "head_sha", "reason", "written_at", "node", "agent")
+    return {**{k: data.get(k) for k in keys}, "memanto": (data.get("memanto") or {}).get("status")}
+
+
+def outbox_depth(state_dir: Path) -> int:
+    p = state_dir / "memanto-outbox.jsonl"
+    try:
+        with open(p, encoding="utf-8") as fh:
+            return sum(1 for _ in fh)
+    except OSError:
+        return 0
+
+
+# --------------------------------------------------------------------- status
+def status_view(root: Path = ROOT, state_dir: Path | None = None) -> dict:
+    """Read-only dashboard view. No network, no writes; failures shown as unavailable."""
+    state_dir = state_dir or default_state_dir()
+    view: dict[str, Any] = {"available": False}
+    try:
+        manifest = load_manifest(root)
+        lock = check_lock(root)
+        registry = load_registry(root, include_local=False)
+        try:
+            pin = pin_for(root, socket.gethostname())
+        except HomeRepoError:
+            pin = None
+        view.update(
+            available=True, name=manifest["name"], version=manifest["version"],
+            bundle_sha256=lock.get("bundle_sha256"), lock_fresh=lock["fresh"],
+            pin=pin, pin_matches=bool(pin and pin["bundle_sha256"] == lock.get("bundle_sha256")),
+            repos=[{k: e[k] for k in ("id", "automation", "channel")} for e in registry],
+            governance_problems=check_registry_against_governance(root),
+            skills=manifest["skills"], context_flag=_truthy(os.environ.get(CONTEXT_FLAG)),
+            memanto_flag=_truthy(os.environ.get(MEMANTO_FLAG)),
+        )
+    except (OSError, HomeRepoError, KeyError, TypeError) as exc:
+        view["problem"] = type(exc).__name__
+        return view
+    view["node"] = node_status(state_dir)
+    view["last_checkpoint"] = latest_checkpoint(state_dir)
+    view["outbox_depth"] = outbox_depth(state_dir)
+    return view

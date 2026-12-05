@@ -1,0 +1,15 @@
+{
+  "$comment": "ProjectFlow Home Repo manifest. Everything listed here is versioned as ONE bundle; home/home.lock.json pins every file's sha256 and the bundle digest. Regenerate with: python scripts/home_repo.py lock --write. Skills are referenced in place (single source: .agents/skills), never copied.",
+  "schema_version": 1,
+  "name": "projectflow-home",
+  "version": "1.0.0",
+  "agents_base": "home/AGENTS.base.md",
+  "policies": ["home/policies/agent-baseline.json"],
+  "skills": ["fix-blocker", "session-cleanup", "merge-deploy", "esp32-acceptance", "knowledge-save", "wayfinder"],
+  "tools": ["scripts/home_repo.py", "app/services/home_repo.py"],
+  "templates": ["templates/agent-handoff.md"],
+  "providers": {
+    "claude": {"skills_dir": ".claude/skills", "instructions": ["CLAUDE.md", "AGENTS.md"]},
+    "codex": {"skills_dir": ".agents/skills", "instructions": ["AGENTS.md"]}
+  }
+}
