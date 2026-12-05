@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -75,7 +76,10 @@ FINAL_STATES = frozenset({DONE, FAILED})
 PRE_PERSIST_REFUSALS = frozenset({"FENCE_STALE", "FENCE_UNSUPPORTED", "INVALID_FENCE",
                                   "FENCE_PRINCIPAL_REQUIRED", "FENCE_PRINCIPAL_NOT_AUTHORIZED",
                                   # #172 6266485 (review F2/F7)
-                                  "FENCE_HOLDER_MISMATCH", "FENCE_ADOPT_UNVERIFIABLE"})
+                                  "FENCE_HOLDER_MISMATCH", "FENCE_ADOPT_UNVERIFIABLE",
+                                  # pf-fence-v2 (TMCP #173)
+                                  "FENCE_EXPIRED", "FENCE_NOT_AFTER_REQUIRED"})
+FENCE_V2_CAPABILITY = "pf-fence-v2"
 
 # Terminal MCP direct_task.py vocabulary.
 _TMCP_NEEDS_HUMAN = frozenset({"BLOCKED", "WAITING_INPUT", "DISPATCH_UNCERTAIN"})
@@ -91,6 +95,17 @@ def prompt_digest(prompt: str) -> str:
 def _superseded(task: dict[str, Any]) -> bool:
     fence = task.get("fence")
     return isinstance(fence, dict) and fence.get("superseded") is True
+
+
+def _time_expired(task: dict[str, Any]) -> bool:
+    """pf-fence-v2: the receiver reports the task past its lease bound (live)."""
+    fence = task.get("fence")
+    return isinstance(fence, dict) and fence.get("expired") is True
+
+
+def _finite_epoch(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value > 0)
 
 
 def bridge_enabled(environ: dict[str, str] | None = None) -> bool:
@@ -243,7 +258,9 @@ class TmcpDispatchBridge:
                  fence_authority: Callable[[], dict[str, Any] | None] = lambda: None,
                  receiver_capabilities: Callable[[], Awaitable[frozenset[str]]] = _no_capabilities,
                  report_of: Callable[[dict[str, Any]], dict[str, Any] | None] = lambda row: None,
-                 lease_is_current: Callable[[], bool] = lambda: False):
+                 lease_is_current: Callable[[], bool] = lambda: False,
+                 fence_v2: bool = False, local_floor_seconds: float = 30.0,
+                 renew_margin_seconds: float = 90.0, clock: Callable[[], float] = time.time):
         self.ledger = ledger
         self.turn = turn
         self.enabled = enabled
@@ -252,6 +269,13 @@ class TmcpDispatchBridge:
         self.receiver_capabilities = receiver_capabilities
         self.report_of = report_of
         self.lease_is_current = lease_is_current
+        # pf-fence-v2 (#172 F3/F4, OFF): send the lease bound, require the
+        # receiver to enforce it, renew in-flight keys before it runs out.
+        # local_floor >= the receiver's skew + send_budget (5 + 25 by default).
+        self.fence_v2 = bool(fence_v2)
+        self.local_floor_seconds = float(local_floor_seconds)
+        self.renew_margin_seconds = float(renew_margin_seconds)
+        self.clock = clock
 
     # -- gates -------------------------------------------------------------
     async def _fence(self) -> tuple[dict[str, Any] | None, str | None]:
@@ -266,8 +290,18 @@ class TmcpDispatchBridge:
             caps = frozenset()
         if not REQUIRED_RECEIVER_CAPABILITIES <= frozenset(caps or ()):
             return None, "RECEIVER_FENCING_UNSUPPORTED"
+        if not self.fence_v2:
+            return {"authority": fence["authority"], "generation": fence["generation"],
+                    "holder": fence["holder"]}, None
+        # pf-fence-v2: fail closed on an untimed authority or a v1-only receiver.
+        if not _finite_epoch(fence.get("not_after")):
+            return None, "FENCE_AUTHORITY_UNTIMED"
+        if FENCE_V2_CAPABILITY not in frozenset(caps or ()):
+            return None, "RECEIVER_FENCE_V2_UNSUPPORTED"
+        if fence["not_after"] - self.clock() <= self.local_floor_seconds:
+            return None, "FENCE_EXPIRED_LOCAL"  # the receiver would refuse it; do not call
         return {"authority": fence["authority"], "generation": fence["generation"],
-                "holder": fence["holder"]}, None
+                "holder": fence["holder"], "not_after": float(fence["not_after"])}, None
 
     def _verify_base(self, base_commit: str, branch: str) -> str | None:
         if not FULL_SHA.fullmatch(base_commit or ""):
@@ -476,13 +510,17 @@ class TmcpDispatchBridge:
         current = task.get("fence") if isinstance(task.get("fence"), dict) else None
         if current is None:
             return None  # the receiver reports no task fence: nothing to adopt, no extra call
+        renew = False
         if (current.get("authority") == fence["authority"] and current.get("generation") == fence["generation"]
                 and not current.get("superseded")):
-            return None  # already ours
+            renew = self.fence_v2 and self._needs_renew(current, fence)
+            if not renew:
+                return None  # already ours, and (v2) its bound has room
         if not self.lease_is_current():
             return {"outcome": row["state"], "code": "SUPERVISOR_LEASE_LOST", "request_key": key}
-        self.ledger.record(key, "ADOPT_REQUESTED", {"generation": fence["generation"], "holder": fence["holder"],
-                                                    "tmcp_task_id": task.get("task_id")})
+        self.ledger.record(key, "RENEW_REQUESTED" if renew else "ADOPT_REQUESTED",
+                           {"generation": fence["generation"], "holder": fence["holder"],
+                            "not_after": fence.get("not_after"), "tmcp_task_id": task.get("task_id")})
         try:
             response = await self.turn({"action": "supervise", "target": row["target"], "text": prompt,
                                         "idempotency_key": key, "args": {"fence": dict(fence)}})
@@ -511,8 +549,24 @@ class TmcpDispatchBridge:
             return {"outcome": UNCERTAIN, "code": "FENCE_NOT_ACKNOWLEDGED", "request_key": key}
         result = self._apply(key, response, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
                              fence_generation=fence["generation"])
-        self.ledger.record(key, "ADOPTED", {"generation": fence["generation"], "tmcp_task_id": task.get("task_id")})
-        return {**result, "adopted": True}
+        self.ledger.record(key, "RENEWED" if renew else "ADOPTED",
+                           {"generation": fence["generation"], "not_after": fence.get("not_after"),
+                            "tmcp_task_id": task.get("task_id")})
+        return {**result, ("renewed" if renew else "adopted"): True}
+
+    def _needs_renew(self, current: dict[str, Any], fence: dict[str, Any]) -> bool:
+        """v2: renew when the receiver froze the task, or its bound is near
+        and ours is later. Renewing is the dedup path: nothing is resent."""
+        if current.get("expired") is True:
+            return True
+        bound = current.get("not_after")
+        if not _finite_epoch(bound):
+            return True  # a v2 bridge never leaves an untimed task un-bounded
+        return bound < fence["not_after"] and bound - self.clock() < self.renew_margin_seconds
+
+    async def renew(self, key: str, *, prompt: str) -> dict[str, Any]:
+        """pf-fence-v2: extend an in-flight key's bound (same key + request, no send)."""
+        return await self.adopt(key, prompt=prompt)
 
     # -- completion: independent evidence, never HEAD inference ---------------
     def _verify_completion(self, row: dict[str, Any], task: dict[str, Any]) -> tuple[str | None, str | None]:
@@ -565,6 +619,13 @@ class TmcpDispatchBridge:
                                    reason="FENCE_SUPERSEDED")
             return {"outcome": BLOCKED, "code": "FENCE_SUPERSEDED", "request_key": key,
                     "next_action": "adopt with the current fence (same key, same request)"}
+        if state != "DONE" and _time_expired(task):
+            # pf-fence-v2: frozen by the receiver at the lease bound; no input
+            # is sent until renewed. Typed, never DONE, never resent.
+            self.ledger.transition(key, BLOCKED, expect=(DISPATCHED, BLOCKED), tmcp_state=state,
+                                   reason="FENCE_EXPIRED")
+            return {"outcome": BLOCKED, "code": "FENCE_EXPIRED", "request_key": key,
+                    "next_action": "renew with the current lease (same key, same request)"}
         if state == "DONE":
             commit, code = self._verify_completion(row, task)
             if code:
