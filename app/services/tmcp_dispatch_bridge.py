@@ -401,6 +401,11 @@ class TmcpDispatchBridge:
             # completed dispatch (TMCP never re-fences it): it goes to
             # completion verification like observe() does, not to BLOCKED.
             new, code = BLOCKED, "FENCE_SUPERSEDED"
+        elif state != "DONE" and _time_expired(task):
+            # pf-fence-v2: the receiver still holds the task frozen at its bound
+            # (no renewal happened or could happen). Same mapping as observe():
+            # typed, never DISPATCHED (Codex review of #144).
+            new, code = BLOCKED, "FENCE_EXPIRED"
         elif state == "WAITING_INPUT" and task.get("wait_reason") == "FENCE_SUPERSEDED":
             # Frozen under an older generation and just adopted by the current
             # fence (fence.superseded is false): it resumes on the next tick.
@@ -509,6 +514,14 @@ class TmcpDispatchBridge:
             return {"outcome": UNCERTAIN, "code": "ADOPT_REFUSED_DISPATCH_UNCERTAIN", "request_key": key}
         fence, code = await self._fence()
         if code:
+            if str(task.get("state") or "") != "DONE" and _time_expired(task):
+                # The receiver froze the task and the current lease cannot renew
+                # it: keep the actionable expiry, never report it as dispatched.
+                self.ledger.transition(key, BLOCKED, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                                       tmcp_task_id=str(task["task_id"]), tmcp_state=str(task.get("state") or ""),
+                                       reason="FENCE_EXPIRED")
+                return {"outcome": BLOCKED, "code": "FENCE_EXPIRED", "fence_code": code, "request_key": key,
+                        "next_action": "renew with the current lease (same key, same request)"}
             return {"outcome": row["state"], "code": code, "request_key": key}
         current = task.get("fence") if isinstance(task.get("fence"), dict) else None
         if current is None:

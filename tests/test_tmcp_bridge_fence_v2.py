@@ -198,3 +198,43 @@ def test_renew_with_a_lost_ack_is_uncertain_not_assumed(v2env):
     v2env["rx"].ack = False
     out = run(b.renew(KEY, prompt=PROMPT))
     assert out["code"] == "FENCE_NOT_ACKNOWLEDGED" and v2env["rx"].sends == [PROMPT]
+
+
+# -- Codex review of #144 at 1ec7b90 (P2): _apply keeps the receiver's expiry -------
+
+def test_reconcile_of_a_frozen_expired_task_stays_typed_fence_expired(v2env):
+    b = bridge(v2env, ttl=100.0)
+    assert dispatch(b, v2env)["outcome"] == DISPATCHED
+    (tid,) = v2env["rx"].bound
+    v2env["lease_bound"] = v2env["rx"].bound[tid]  # the PF lease has not moved: no renewal possible
+    v2env["clock"].t += 80  # the receiver froze the task at its bound
+    assert run(b.observe(KEY))["code"] == "FENCE_EXPIRED"
+    out = run(b.reconcile(KEY, prompt=PROMPT))
+    assert (out.get("outcome"), out.get("code")) == (BLOCKED, "FENCE_EXPIRED"), out
+    assert b.ledger.get(KEY)["state"] == BLOCKED and b.ledger.get(KEY)["reason"] == "FENCE_EXPIRED"
+    assert v2env["rx"].sends == [PROMPT]
+
+
+def test_adopt_that_cannot_extend_the_bound_keeps_fence_expired(v2env):
+    """The current lease is not later than the receiver's bound (not renewed yet):
+    no renewal can be made, and the frozen task must not read as DISPATCHED."""
+    b = bridge(v2env, ttl=100.0)
+    assert dispatch(b, v2env)["outcome"] == DISPATCHED
+    (tid,) = v2env["rx"].bound
+    v2env["lease_bound"] = v2env["rx"].bound[tid]  # the PF lease has not moved
+    v2env["clock"].t += 80
+    out = run(b.adopt(KEY, prompt=PROMPT))
+    assert (out.get("outcome"), out.get("code")) == (BLOCKED, "FENCE_EXPIRED"), out
+    assert b.ledger.get(KEY)["state"] == BLOCKED and b.ledger.get(KEY)["reason"] == "FENCE_EXPIRED"
+    assert v2env["rx"].sends == [PROMPT]
+
+
+def test_apply_maps_an_expired_task_view_to_fence_expired(v2env):
+    b = bridge(v2env, ttl=100.0)
+    assert dispatch(b, v2env)["outcome"] == DISPATCHED
+    (tid,) = v2env["rx"].bound
+    v2env["clock"].t += 80
+    view = v2env["rx"].view(tid)
+    assert view["fence"]["expired"] is True
+    out = b._apply(KEY, {"status": "OK", "task": view}, expect=(DISPATCHED, BLOCKED))
+    assert (out["outcome"], out["code"]) == (BLOCKED, "FENCE_EXPIRED"), out
