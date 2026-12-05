@@ -71,6 +71,9 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 PREPARED, DISPATCHED, UNCERTAIN, DONE, BLOCKED, FAILED = (
     "PREPARED", "DISPATCHED", "UNCERTAIN", "DONE", "BLOCKED", "FAILED")
 FINAL_STATES = frozenset({DONE, FAILED})
+# TMCP #172 answers these before anything is persisted or sent.
+PRE_PERSIST_REFUSALS = frozenset({"FENCE_STALE", "FENCE_UNSUPPORTED", "INVALID_FENCE",
+                                  "FENCE_PRINCIPAL_REQUIRED", "FENCE_PRINCIPAL_NOT_AUTHORIZED"})
 
 # Terminal MCP direct_task.py vocabulary.
 _TMCP_NEEDS_HUMAN = frozenset({"BLOCKED", "WAITING_INPUT", "DISPATCH_UNCERTAIN"})
@@ -315,12 +318,14 @@ class TmcpDispatchBridge:
                                    reason=f"TRANSPORT:{type(exc).__name__}",
                                    fence_generation=fence["generation"])
             return {"outcome": UNCERTAIN, "request_key": key}
-        if isinstance(response, dict) and response.get("error") == "FENCE_STALE":
-            # Contract: rejected before persist/send. The row stays PREPARED so
-            # the current owner can reconcile it (UNKNOWN key -> same-key send).
-            self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason="FENCE_STALE",
+        if isinstance(response, dict) and response.get("error") in PRE_PERSIST_REFUSALS:
+            # Contract (TMCP #172): refused before persist/send. The row stays
+            # PREPARED so the current, authorized owner can reconcile it
+            # (UNKNOWN key -> same-key send). Typed, never UNCERTAIN.
+            code = response["error"]
+            self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason=code,
                                    fence_generation=fence["generation"])
-            return {"outcome": BLOCKED, "code": "FENCE_STALE", "request_key": key}
+            return {"outcome": BLOCKED, "code": code, "request_key": key}
         ack = (response.get("fence") or {}) if isinstance(response, dict) else {}
         if not (ack.get("accepted") == fence["generation"] and ack.get("authority") == fence["authority"]):
             self.ledger.transition(key, UNCERTAIN, expect=(PREPARED,), reason="FENCE_NOT_ACKNOWLEDGED",

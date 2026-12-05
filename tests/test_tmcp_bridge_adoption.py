@@ -272,3 +272,18 @@ def test_superseded_task_is_never_done(env):
     env["rx"].tasks[env["rx"].by_key[KEY]]["wait_reason"] = "FENCE_SUPERSEDED"
     assert run(old.observe(KEY))["code"] == "FENCE_SUPERSEDED"
     assert old.ledger.get(KEY)["state"] == BLOCKED
+
+
+@pytest.mark.parametrize("error", ["FENCE_PRINCIPAL_REQUIRED", "FENCE_PRINCIPAL_NOT_AUTHORIZED",
+                                   "FENCE_UNSUPPORTED", "INVALID_FENCE"])
+def test_pre_persist_refusals_are_typed_blocked_and_row_stays_prepared(env, error):
+    async def refuse(args):
+        if args["action"] == "supervise":
+            return {"status": "FAILED", "error": error}
+        return await env["rx"](args)
+
+    b = bridge(env, 1, "owner-1")
+    b.turn = refuse
+    reply = dispatch(b, env)
+    assert (reply["outcome"], reply["code"]) == (BLOCKED, error)
+    assert b.ledger.get(KEY)["state"] == "PREPARED" and env["rx"].sends == []
