@@ -29,6 +29,8 @@ from terminal_mcp.direct_task import DirectTaskStore
 from tests.test_pf_fence_v1 import AUTH, PF_SERVICE, Receiver, Sup
 
 SKEW, BUDGET, GRACE, FLOOR = 0.2, 0.3, 1.0, 0.5
+# PF #143: a timed fence is issued only with grace >= 2*skew + send_budget (here 0.7 s).
+TIMED = {"takeover_grace_seconds": GRACE, "min_takeover_grace_seconds": 2 * SKEW + BUDGET}
 TARGET = "session:n1/agent-a"
 BRANCH = "agent/claude/task-7"
 PROMPT = "implement 7"
@@ -99,7 +101,7 @@ def bridge(env, sup, owner, *, v2=True, timed=True):
         return frozenset((await turn_for(sup)({"action": "supervise_capabilities"}))["capabilities"])
     return TmcpDispatchBridge(
         DispatchLedger(env["tmp"] / "bridge.db"), turn_for(sup), enabled=True, git=env["evidence"],
-        fence_authority=lambda: env["db"].lease_fence(AUTH, owner, with_not_after=timed),
+        fence_authority=lambda: env["db"].lease_fence(AUTH, owner, with_not_after=timed, **TIMED),
         receiver_capabilities=caps, lease_is_current=lambda: env["db"].lease_fence(AUTH, owner) is not None,
         fence_v2=v2, local_floor_seconds=FLOOR, renew_margin_seconds=1.5)
 
@@ -126,7 +128,7 @@ def test_timed_dispatch_carries_the_d1_bound(env):
     out = go(bridge(env, sup, "a"), env)
     assert out["outcome"] == DISPATCHED, out
     task = sup.store.by_idempotency_key("pf:7:3:0")
-    assert task["fence_not_after"] == pytest.approx(env["db"].lease_fence(AUTH, "a", with_not_after=True)["not_after"])
+    assert task["fence_not_after"] == pytest.approx(env["db"].lease_fence(AUTH, "a", with_not_after=True, **TIMED)["not_after"])
     assert texts(env) == [PROMPT]
 
 
