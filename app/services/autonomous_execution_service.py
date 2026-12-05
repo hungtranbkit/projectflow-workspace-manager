@@ -291,6 +291,10 @@ class AutonomousExecutionService:
         self.tmcp_bridge = None
         self.tmcp_target_for = None   # (workspace, task, provider) -> TMCP target | None
         self.tmcp_prompt_for = None   # (workspace, task) -> exact builder prompt | None
+        # pf-fence-v2 (#172 F3, OFF): a time-bounded fence (not_after) and a
+        # takeover grace >= 2*skew + send_budget of the TMCP receivers.
+        self.supervisor_fence_v2 = False
+        self.supervisor_takeover_grace_seconds = 0.0
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -363,7 +367,8 @@ class AutonomousExecutionService:
         SQLite serializes the conditional UPSERT across independent app
         processes. An expired lease is recoverable after a crashed owner.
         """
-        return self.db.acquire_lease("projectflow-supervisor", owner_id, self._supervisor_lease_seconds)
+        return self.db.acquire_lease("projectflow-supervisor", owner_id, self._supervisor_lease_seconds,
+                                     takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
 
     def _release_supervisor_lease(self, owner_id: str) -> bool:
         return self.db.release_lease("projectflow-supervisor", owner_id)
@@ -377,7 +382,8 @@ class AutonomousExecutionService:
         context) get None, so they can never authorize a fenced dispatch. Not
         wired: nothing dispatches through the bridge yet (flag OFF).
         """
-        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get())
+        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get(),
+                                   with_not_after=getattr(self, "supervisor_fence_v2", False))
 
     def tmcp_lease_is_current(self) -> bool:
         """Strict for the bridge: only inside a leased supervisor tick.
