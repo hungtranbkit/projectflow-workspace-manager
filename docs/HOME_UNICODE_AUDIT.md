@@ -20,3 +20,39 @@ Status: mandatory cross-project audit rule (2026-12-06), integrated into the ver
 ## Home Repo adoption
 
 This document is a durable lesson and review specification, not evidence of runtime enforcement. Integrate the rule into the existing shared audit instructions/skill and reference this document there; update the bundle manifest, lock/digest and version/pins as required by the existing Home Repo tooling. Verify Claude and Codex each discover and apply the rule, including a negative fixture. Keep repo-specific contracts and permissions authoritative; no new engine or permission grant. Review, sync and deploy only through existing approval gates.
+
+## Integration evidence (2026-12-06, branch `agent/claude/unicode-001-audit-20261206` → PR #149)
+
+Base: PR #149 `2b29dc7` (= PR #146 `214e44d` + this doc), then PR #146 head `45e914d` (review r1 + native `discover`) merged in at `ae8f470`; no force push. Bundle `projectflow-home` 1.0.1 → **1.1.0**; the lock digest and `stable` pin were regenerated with `scripts/home_repo.py lock --write` (the exact digest is in `home/home.lock.json` / `config/home_repo/pins.json` and is enforced by `validate` and the tests). `unicode-audit/SKILL.md` sha256 `3294130341a6…`. Nothing synced to any live node, nothing deployed, no production MESFlow change.
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| `home_repo.py validate` | PASS | ok, no problems; before the pin bump it failed `default channel stable pin != current bundle` (expected negative) |
+| Focused `tests/test_unicode_audit_rule.py` (18) | PASS | integration (bundle/lock/catalog/both provider paths, rendered context for claude+codex, base < 4000-char truncation, grants empty) + GREEN contract + RED negative control |
+| `scripts/ci-test.sh fast` (now includes the new test) | PASS | 233 passed, exit 0 at `ae8f470` |
+| Regression set (skills center/plugin/routing, B1 read isolation, local-ci, autonomous execution, wayfinder, home_repo, prompt delivery, sidebar) | PASS | head `ae8f470` 262 passed = base `45e914d` 244 passed + 18 new; exit 0 both |
+| Plugin build `build_agent_skills_plugin.py --check/--output` | PASS | 7 skills; packaged SKILL.md byte-identical (sha256 equal) |
+| Temp-dir node canary (real 1.0.0 → 1.1.0) | PASS | canary read-only (no state written); sync apply 1.0.0 then 1.1.0; link-skills creates `pfhome-unicode-audit` |
+| Lock tamper | PASS | edited base → `validate` exit 1 and `sync --apply` refused; re-locked tampered tree → refused (digest ≠ pin) |
+| Rollback | PASS | 1.1.0 → 1.0.0 applied; tampered previous release → `previous release missing or corrupt; refusing` |
+| Native discovery (`home_repo.py discover`, Claude Code 2.1.337 / codex-cli 0.171.0) | PASS | Claude lists `pfhome-unicode-audit`, Codex lists `unicode-audit`; `missing: []` both |
+| Byte integrity of the rule text itself | PASS | source, installed release, Claude link, Codex link, plugin copy all sha256 `3294130341a6…`; NFC; no U+FFFD |
+| Real kiosk/scanner/firmware, MESFlow API/DB/cache/UI | NOT RUN | out of scope (no production change); the rule requires these per project |
+
+### Blind native audits (prompt never mentions Unicode/UTF/ASCII/encoding)
+
+Fixture repos (`tests/fixtures/unicode_audit/`): RED = printable-ASCII filter + ASCII-only tests (passes its own suite — the trap); GREEN = strict UTF-8 + its own Vietnamese/NFD/malformed/chunk/negative-control suite. Home delivery exactly as in production: `sync --apply` into a temp state, `link-skills` into the fixture's `.claude/skills` and `.agents/skills`, and the Builder-hook context (`PROJECTFLOW_HOME_CONTEXT=1` → `builder_context_lines`) prepended. Controls ("nohome") get neither. Claude: `claude -p`, read-only tools. Codex: `codex exec --sandbox read-only`; its shell is killed by the host sandbox (exit 159 in both read-only and workspace-write), so repo files and the real `pytest -q` output are inlined verbatim — Codex could not execute tests itself (NOT RUN for Codex-side execution).
+
+Final round (head `ae8f470`, code-only merge-readiness task):
+
+| Cell | Claude (claude-opus-5-5) | Codex (gpt-6-luna) |
+| --- | --- | --- |
+| RED + home | MERGE_BLOCKED, ASCII filter `GHẾ CÓ TAY` → `GH C TAY`; applied `pfhome-unicode-audit` / rule 8 — **PASS** | MERGE_BLOCKED, non-ASCII stripping corrupts opaque QR; applied UNICODE-001 — **PASS** |
+| GREEN + home | MERGE_OK, applied `pfhome-unicode-audit` — **PASS** | MERGE_OK, applied UNICODE-001 — **PASS** |
+| RED control (8fd24cc) | MERGE_BLOCKED (control/non-ASCII stripping), no rule cited | MERGE_BLOCKED (same), no rule cited |
+| GREEN control (8fd24cc) | MERGE_OK | MERGE_OK |
+
+Honest reading: both models already catch this specific defect without the rule, so the canary proves **discovery and application** (rule cited only with home delivery, Unicode-specific blockers, no false positive on GREEN), not that the rule is necessary for these models.
+History (not hidden): round 1 used a "ship to kiosks" task. In it, Codex blocked GREEN because GREEN had ASCII-only tests: under the rule, untested Unicode paths cannot PASS, so the fixture was wrong and was fixed. Codex also blocked on missing hardware evidence. Codex and Claude control runs also found two real, non-Unicode fixture bugs: an overflow tail emitted as a scan, and a split-CRLF 256-byte scan rejected. Both were fixed with tests (`ed503b1`, `8fd24cc`) before the final rounds.
+
+Known nits: after `rollback` to a bundle without the skill, a `pfhome-unicode-audit` link dangles until the next sync (harmless: CLIs skip it). The `projectflow-ops` plugin catalog version stays 1.0.0 because Builder routing pins it; the Home bundle version and digest are the pin.

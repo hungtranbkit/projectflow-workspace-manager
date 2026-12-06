@@ -1,3 +1,30 @@
+## 2026-12-06: UNICODE-001 integrated into the Home bundle 1.1.0 (branch `agent/claude/unicode-001-audit-20261206`, pushed to PR #149 `docs/home-unicode-audit-20261206`)
+
+- **What:**
+  - New home skill `unicode-audit` (`.agents/skills/unicode-audit/SKILL.md` + `.claude/skills` alias + `projectflow-ops` catalog entry + `agent_skill_center.KNOWN`).
+  - Base rule 8 in `home/AGENTS.base.md`; the Builder hook renders it for both Claude and Codex.
+  - `home/HOME.json` 1.1.0; `home.lock.json` and the `pins.json` stable digest regenerated with the tool.
+  - RED/GREEN reference fixture in `tests/fixtures/unicode_audit/` (`.txt` so repo pytest does not collect it).
+  - `tests/test_unicode_audit_rule.py`, added to the `ci-test.sh fast` tier.
+  - `docs/HOME_UNICODE_AUDIT.md` marked integrated, with the full evidence table.
+- **Base:** PR #149 `2b29dc7`, with PR #146 head `45e914d` merged in (`ae8f470`). No rebase, no force push. The original #146 session/worktree `pf-home-repo-20261205` was never touched.
+- **Preserve:**
+  - Render truncates the base at 4000 chars, and rule 8 must stay whole (a test enforces this).
+  - The fixture's RED and GREEN `scanner.py` must differ only in `decode_payload`.
+  - Any `home/` change needs `lock --write` plus a pin bump in the same PR.
+  - The plugin catalog version stays 1.0.0 (Builder routing pins it).
+- **Verified at `ae8f470`:**
+  - validate ok; focused 18/18; fast 233 passed; regression set 262 passed (base `45e914d` 244 + 18).
+  - Temp-dir canary passed: 1.0.0→1.1.0, tamper refused, rollback, and refusal of a corrupt previous release.
+  - `discover`: Claude sees `pfhome-unicode-audit`, Codex sees `unicode-audit`.
+  - Blind native audits: RED blocked and GREEN ok for both providers, citing the rule.
+  - The no-rule controls also block RED, so the canary shows the rule is applied, not that it is necessary.
+  - Codex shell sandbox is killed on Dell (exit 159), so its fixture files and pytest output were inlined.
+- **Not done:**
+  - No node sync, deploy or merge. Activation requires owner-approved `sync --apply` per node, and #146 lands first.
+  - Kiosk hardware, firmware and the MESFlow DB/UI paths were NOT RUN.
+  - Independent Codex review of the exact head is recorded on PR #149.
+
 ## 2026-12-05: Home Repo pattern (branch `agent/claude/home-repo-pattern-20261205`) — read `docs/HOME_REPO_PATTERN.md`
 
 - **What:** one versioned shared bundle for every registered repo/node: `home/HOME.json` + `home/home.lock.json` (per-file sha256 + bundle digest), `home/AGENTS.base.md`, deny-only `home/policies/agent-baseline.json`, skills referenced in place from `.agents/skills`, registry `config/home_repo/repos.json` (public repos only, must agree with `config/governance/policy.json`; private repos go in the local overlay `~/.config/projectflow-home/repos.local.json`), pins `config/home_repo/pins.json`. Library `app/services/home_repo.py`, CLI `scripts/home_repo.py` (lock/validate/context/canary/sync/rollback/link-skills/checkpoint/status). Read-only Home panel on `/skills` (single-user only). Builder hook `PROJECTFLOW_HOME_CONTEXT` and Memanto mirror `PROJECTFLOW_HOME_MEMANTO` are both OFF by default. No new route, no migration, no git calls from the module.
