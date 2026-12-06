@@ -793,7 +793,7 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
     """Ask the real provider CLI which skills it loads from provider_home. Read-only:
     allowlisted env with a temporary HOME/XDG/TMPDIR (no credential of any kind is
     reachable, so no model call can be authenticated), an empty temporary config dir
-    whose only entry is `skills` -> provider_home, an empty temporary cwd (no project
+    whose only entry is a `skills` probe view of provider_home bound to the verified release, an empty temporary cwd (no project
     settings, hooks or instructions), user settings only, no MCP servers. The process
     group is killed on return or timeout and the temp dir removed."""
     if provider not in PROVIDERS:
@@ -842,7 +842,23 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
         cfg, home, work = base / "cfg", base / "home", base / "work"
         for d in (cfg, home, work):
             d.mkdir(mode=0o700)
-        os.symlink(provider_home.resolve(), cfg / "skills")
+        # Stable probe view: the CLI never reads provider_home itself. Each home skill
+        # whose provider link resolves into the verified release NOW is linked straight
+        # to that release dir; other entries are linked to their resolved paths. A link
+        # changed during the probe therefore cannot change what the CLI loads.
+        view = cfg / "skills"
+        view.mkdir(mode=0o700)
+        bound = {s: _into_target(s) for s in expected}
+        for s, ok in bound.items():
+            if ok:
+                os.symlink(target / ".agents/skills" / s, view / expected[s])
+        for entry in (sorted(provider_home.iterdir()) if provider_home.is_dir() else []):
+            if entry.name.startswith(OWNED_PREFIX):
+                continue  # home skills only via the bound links above
+            try:
+                os.symlink(entry.resolve(strict=True), view / entry.name)
+            except (OSError, RuntimeError):
+                continue
         env = {k: os.environ[k] for k in _ENV_ALLOW if k in os.environ}
         env.update(HOME=str(home), TMPDIR=tmp, XDG_CONFIG_HOME=str(home / ".config"),
                    XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"),
@@ -877,17 +893,17 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
                 if proc.returncode != 0:
                     raise HomeRepoError(f"codex prompt-input exited {proc.returncode}")
                 entries = parse_codex_prompt(stdout[:4_000_000])
-                homes = {str(cfg / "skills"), str(cfg.resolve() / "skills"), str(provider_home.resolve())}
+                homes = {str(view), str(view.resolve())}
                 seen = {s: any(e["file"].startswith(f"{h}/{link}/") for e in entries for h in homes)
                         for s, link in expected.items()}
                 out["skills"] = sorted({e["name"] for e in entries})
                 # hidden only if the link really exists and points at our skill: never a free pass
-                hidden = [s for s, link in expected.items() if not seen[s]
+                hidden = [s for s, link in expected.items() if not seen[s] and bound[s]
                           and (provider_home / link).is_symlink()
                           and Path(os.readlink(provider_home / link)) == current / ".agents/skills" / s
-                          and (current / ".agents/skills" / s / "SKILL.md").is_file()
-                          and not (current / ".agents/skills" / s / "SKILL.md").is_symlink()
-                          and _skill_policy_hidden(current / ".agents/skills" / s)]
+                          and (target / ".agents/skills" / s / "SKILL.md").is_file()
+                          and not (target / ".agents/skills" / s / "SKILL.md").is_symlink()
+                          and _skill_policy_hidden(target / ".agents/skills" / s)]
                 out["hidden_by_policy"] = hidden
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return {**out, "ok": False, "problem": f"{type(exc).__name__}: {exc}"[:300]}
@@ -901,8 +917,7 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     pass
-    seen = {s: seen[s] and _into_target(s) for s in expected}
-    hidden = [s for s in hidden if _into_target(s)]
+    seen = {s: seen[s] and bound[s] for s in expected}
     if provider == "codex":
         out["hidden_by_policy"] = hidden
     out["release"] = target.name

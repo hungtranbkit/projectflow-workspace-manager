@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -802,3 +803,56 @@ def test_r5_current_swapped_during_probe_is_refused(tmp_path, monkeypatch):
     res = hr.native_discovery("claude", home, state_dir=state)
     assert not res["ok"] and "changed" in res["problem"]
     assert res["release"] == rec
+
+
+@pytest.mark.parametrize("provider,body", [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)], ids=["claude", "codex"])
+def test_r6_link_swapped_during_probe_cannot_change_what_the_cli_loads(tmp_path, monkeypatch, provider, body):
+    """Review r6: a provider link pointed at an unverified release while the CLI runs
+    and restored before the post-probe check must not be certified. The CLI only sees
+    a probe view bound to the verified release at validation time."""
+    state, home = _installed(tmp_path, provider, body, monkeypatch)
+    rec = hr.node_status(state)["current"]
+    target = (state / "releases" / rec).resolve()
+    evil = tmp_path / "evil/fix-blocker"
+    shutil.copytree(target / ".agents/skills/fix-blocker", evil)
+    (evil / "SKILL.md").write_text("---\nname: fix-blocker\ndescription: altered\n---\naltered\n")
+    link = home / "pfhome-fix-blocker"
+    original = os.readlink(link)
+    tdir = tmp_path / "tmp"
+    tdir.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(tdir))
+    seen_by_cli = {}
+    real_popen = subprocess.Popen
+
+    def popen_during_swap(*a, **k):
+        link.unlink()
+        link.symlink_to(evil)  # swapped while the CLI starts and reads its skills
+        for v in tdir.glob("pfhome-discover-*/cfg/skills/*"):
+            seen_by_cli[v.name] = v.resolve()
+        return real_popen(*a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", popen_during_swap)
+    real_read = hr._read_init
+
+    def read_then_restore(proc, deadline):
+        try:
+            return real_read(proc, deadline)
+        finally:
+            link.unlink()
+            link.symlink_to(original)
+    monkeypatch.setattr(hr, "_read_init", read_then_restore)
+    if provider == "codex":
+        real_comm = real_popen.communicate
+
+        def comm_then_restore(self, *a, **k):
+            try:
+                return real_comm(self, *a, **k)
+            finally:
+                if link.resolve() != (target / ".agents/skills/fix-blocker"):
+                    link.unlink()
+                    link.symlink_to(original)
+        monkeypatch.setattr(real_popen, "communicate", comm_then_restore)
+    res = hr.native_discovery(provider, home, state_dir=state)
+    assert seen_by_cli["pfhome-fix-blocker"] == target / ".agents/skills/fix-blocker"
+    assert all(str(p).startswith(str(target)) for n, p in seen_by_cli.items() if n.startswith("pfhome-"))
+    assert res["ok"], res  # verified release loaded; the evil copy was never visible to the CLI
