@@ -82,6 +82,27 @@ REPEATED_FAILURE_THRESHOLD = 3
 _DEFAULT_POLICY = {"enabled": False, "max_concurrent_builders": 1, "auto_start_ready_tasks": True,
                    "goal_reconciliation_enabled": False}
 
+def _run_coroutine(coro):
+    """Run a bridge coroutine from synchronous supervisor code, also when the
+    calling thread already runs an event loop (then on a short-lived thread)."""
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    import contextvars
+
+    box: dict = {}
+    # The worker runs in the CALLER's context: the supervisor lease owner
+    # (a ContextVar) must be visible to lease_is_current (Codex review of #150).
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=lambda: box.setdefault("r", context.run(asyncio.run, coro)), daemon=True)
+    worker.start()
+    worker.join()
+    return box["r"]
+
+
 _SUPERVISOR_LEASE_OWNER: ContextVar[str | None] = ContextVar("projectflow_supervisor_lease_owner", default=None)
 
 
@@ -319,6 +340,12 @@ class AutonomousExecutionService:
         # then loses the lease and a successor takes over (real failure).
         self.supervisor_heartbeat_stall_seconds = 600.0
         self._supervisor_holder_state: SupervisorHolder | None = None
+        # PF->TMCP bridge (slice 2, #137 §5). OFF unless PROJECTFLOW_TMCP_BRIDGE=1
+        # AND a bridge, a target resolver and a prompt builder are injected.
+        # With the flag ON nothing here ever falls back to the local PTY.
+        self.tmcp_bridge = None
+        self.tmcp_target_for = None   # (workspace, task, provider) -> TMCP target | None
+        self.tmcp_prompt_for = None   # (workspace, task) -> exact builder prompt | None
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -569,6 +596,58 @@ class AutonomousExecutionService:
                 _SUPERVISOR_LEASE_OWNER.reset(lease_token)
         finally:
             holder.tick_lock.release()
+
+    def tmcp_lease_is_current(self) -> bool:
+        """Strict for the bridge: only inside a leased supervisor tick.
+
+        The legacy "no owner in context = human-directed start" allowance of
+        `_supervisor_lease_is_current` never authorizes a fenced dispatch."""
+        owner = _SUPERVISOR_LEASE_OWNER.get()
+        return isinstance(owner, str) and bool(owner) and self._supervisor_lease_is_current(owner)
+
+    def _launch_via_tmcp(self, t: dict, ws: dict, provider: str) -> dict:
+        """Dispatch the Builder through Terminal MCP instead of a local PTY.
+
+        Fail closed and typed: no bridge/target/prompt -> BLOCKED, and the
+        bridge's own gates (D1 fence, receiver pf-fence-v1 + session-pin-v1,
+        exact base commit, lease) decide everything else. Never retried here:
+        a repeated launch reuses the same stable key (attempt 0), which the
+        bridge reconciles or adopts without resending."""
+        from app.services.tmcp_dispatch_bridge import DISPATCHED
+
+        task_id = t["id"]
+        bridge = self.tmcp_bridge
+        if bridge is None or not getattr(bridge, "enabled", False):
+            code = "TMCP_BRIDGE_NOT_CONFIGURED"
+        elif not callable(self.tmcp_target_for) or not callable(self.tmcp_prompt_for):
+            code = "TMCP_ROUTING_NOT_CONFIGURED"
+        else:
+            code = None
+        target = prompt = None
+        if code is None:
+            target = self.tmcp_target_for(ws, t, provider)
+            prompt = self.tmcp_prompt_for(ws, t)
+            if not isinstance(target, str) or not target.strip():
+                code = "TMCP_TARGET_UNAVAILABLE"
+            elif not isinstance(prompt, str) or not prompt.strip():
+                code = "TMCP_PROMPT_UNAVAILABLE"
+        if code is not None:
+            self.db.event("task", task_id, "AUTO_EXECUTION_BLOCKED", code)
+            return {"outcome": "BLOCKED", "task_id": task_id, "workspace_id": ws["id"], "code": code}
+        result = _run_coroutine(bridge.dispatch(
+            task_id=task_id, workspace_id=ws["id"], attempt=0, target=target, prompt=prompt,
+            base_commit=ws["base_commit"], branch=ws["branch"], worktree=ws["worktree_path"]))
+        if result.get("outcome") == DISPATCHED:
+            self.db.event("task", task_id, "AUTO_BUILDER_DISPATCHED_TMCP",
+                          f"request_key={result.get('request_key')} tmcp_task={result.get('tmcp_task_id')} "
+                          f"workspace={ws['id']} provider={provider}")
+            return {"outcome": "LAUNCHED", "task_id": task_id, "workspace_id": ws["id"], "session_id": None,
+                    "via": "tmcp", "request_key": result.get("request_key"),
+                    "tmcp_task_id": result.get("tmcp_task_id")}
+        code = f"TMCP_{result.get('outcome')}:{result.get('code') or ''}".rstrip(":")
+        self.db.event("task", task_id, "AUTO_EXECUTION_BLOCKED", code[:300])
+        return {"outcome": "BLOCKED", "task_id": task_id, "workspace_id": ws["id"], "code": code,
+                "request_key": result.get("request_key")}
 
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id
@@ -1157,6 +1236,9 @@ class AutonomousExecutionService:
             return {"outcome": "BLOCKED", "task_id": task_id, "workspace_id": ws["id"],
                     "code": "SUPERVISOR_LEASE_LOST",
                     "message": "Supervisor ownership expired before session start; existing workspace was retained."}
+        from app.services.tmcp_dispatch_bridge import bridge_enabled
+        if bridge_enabled():
+            return self._launch_via_tmcp(t, ws, provider)
         try:
             sid = self._start_builder_session(ws)
         except Exception as exc:

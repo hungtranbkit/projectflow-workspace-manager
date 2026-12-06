@@ -35,6 +35,40 @@
 - **Verified:** `tests/test_home_repo.py` + Skills Center 68 passed; `ci-test.sh fast` 219/0 and `remaining` 81/0 at 46e36ae; required `local-ci/verify` SUCCESS at 64a85b7. Full deterministic suite (`pytest -m 'not native_acceptance'`) on main fe93ffa: 1959 tests, 33 failures + 16 errors, all Docker-sandbox/Chromium UI tests (pre-existing, environment); PR-head comparison in the PR thread. Fence-stack compatibility (PR146 merged with each tip #148/#145/#144/#142/#147, required tiers + each stack's own tests): all 0 failures (451/412/441/514/421 at cd9ad19-era heads); only conflict is PROJECT_CONTEXT.md. Read-only node smoke at 45e914d (temp install + link + native discovery with the real CLIs; real `~/.claude/skills`, `~/.codex/skills` and Home state proven untouched): dell-linux, hp-linux, m910 (SSH), macbook, nec1 (temporary Terminal MCP shell session, deleted after) all ok. Ledger: item 116 claimed by `claude@dell/workspace-29`.
 - **Not done / blockers:** merge needs r5 PASS on the exact head, then `pr_governance.py review` + `reconcile --apply-merge`. Node install is NOT done on any node: it needs a governance `APPROVE DEPLOY <merge-sha>` on PR #146; runbook = backup provider skill dirs + state, `sync --apply` from a `git archive` of the merge SHA, `link-skills --apply` for both providers, `discover` must pass or the run undoes only its own links/state; one node at a time, Dell first. Flags stay OFF (enabling `PROJECTFLOW_HOME_CONTEXT` needs a PF restart, which drops in-process PTY sessions). Memanto ACL unchanged (real repo ids get 403). macbook is memory-starved (RAM 88%, swap 100%) and nec1 disk is 96% full. No checkpoint auto-hook in dispatch yet.
 
+## 2026-12-04 (latest): bridge fix after Codex review dt_050f969d0b064717 (task dt_d145190a215f4a4f)
+
+- **Fencing.** A local lease re-check cannot fence a distributed send, so the bridge now sends input only with all three of:
+  - a fence authority (D1: PF `orchestration_leases.fence_generation`, **not implemented**; the default returns None);
+  - receiver-advertised capabilities `pf-fence-v1` + `session-pin-v1` (D2: TMCP receiver work, which **no PR implements**; #154 only pins the session);
+  - a receiver acknowledgement of that exact generation.
+
+  Until then every dispatch is BLOCKED before any call. Contracts and acceptance criteria are in PR #137 §5.1.
+- **Base.** Lowercase 40-hex, an existing git object, and an ancestor of the task branch head. The new read-only helpers are in `app/services/git_workspace.py`: `commit_exists`, `commit_is_ancestor`, `branch_head`, `commit_trailer_values`.
+- **Completion.** Requires TMCP execution evidence plus an identity-matched report (key, task, attempt, tmcp task, branch, worktree) plus a commit that exists, is after base, is on the branch, and is attributed with `ProjectFlow-Dispatch: <key>`. It is never inferred from HEAD. A later HEAD makes the evidence STALE.
+- **Tests.** `tests/test_tmcp_dispatch_bridge.py` has 36 tests (disposable git repos). With the harness terminal, B06, git_integration and worktree_manager suites: 77 passed, 0 failed.
+- Slice 2 wiring is **not done** (optional; deferred until D1/D2 exist). Real MCP e2e: NOT_RUN.
+
+## 2026-12-04: PF→Terminal MCP dispatch ledger, slice 1 (branch `agent/claude/tmcp-bridge-slice-dt3c-20261204`, task dt_3cb62875007949b8)
+
+- **What.** New module `app/services/tmcp_dispatch_bridge.py` (`DispatchLedger`, `TmcpDispatchBridge`), tested by `tests/test_tmcp_dispatch_bridge.py` (18 tests).
+  - It implements the bridge spec from PR #137 §5.
+  - It is **not wired**: nothing in `app/` calls it.
+- **Flag.** It stays OFF unless constructed with `enabled=True` (`bridge_enabled()` reads `PROJECTFLOW_TMCP_BRIDGE=1` exactly).
+  - The ledger lives in its own SQLite file, so there is no PF schema migration.
+  - Every dispatch also requires `receiver_pinning=True`, otherwise it returns `FENCING_UNAVAILABLE`. This waits on TMCP #154.
+- **Preserve these invariants:**
+  - The ledger row is PREPARED before the call.
+  - The key is `pf:{task}:{ws}:{attempt}`.
+  - Reconcile works by key.
+  - A resend happens only after `UNKNOWN_IDEMPOTENCY_KEY`, and only with the same key.
+  - A lookup error stays UNCERTAIN.
+  - DISPATCH_UNCERTAIN is never resent.
+  - The lease is re-checked right before any input is sent.
+  - DONE is pinned to the exact HEAD, and STALE is computed live.
+  - TMCP BLOCKED/WAITING_INPUT surfaces as BLOCKED.
+- **Tests run (Dell, PF venv).** The bridge tests, `test_agent_harness_terminal` and `test_b06_node_routing`: 38 passed.
+- **Next.** After #154 lands, do slice 2: wire the bridge into `AutonomousExecutionService._launch` behind the flag, and run an e2e test on a disposable session through a real controller. Retire `TerminalMCPAdapter.dispatch`, which still uses `start`, or port it to supervise.
+
 ## 2026-12-03: `/ws/sessions/{sid}` admission (branch `fix/ws-sessions-authz-origin-20261203`, separate from shell PR #130)
 
 - **Bug (on main 541370f):** the agent-session WebSocket accepted every handshake and forwarded stdin and resize to an INTERACTIVE agent PTY. It had no Origin check, no login and no org membership check, so a cross-site page or another org's user could type into an agent.
