@@ -55,6 +55,21 @@
 
 # Project Context
 
+## D1 lease fence generation (2026-12-05, branch `agent/claude/lease-fence-generation-d1-20261205`, task dt_5c6206adf6c24d5d)
+
+- **What:** migration **V44** adds `orchestration_leases.fence_generation INTEGER NOT NULL DEFAULT 0` (additive; legacy rows read 0 = never a fence). In `app/db.py`, `acquire_lease_generation()` bumps it in one `BEGIN IMMEDIATE` transaction on every acquisition (first insert, takeover after expiry, reacquire after release). `renew_lease()` is a CAS on (owner, generation, live) and never changes the generation. `release_lease()` now **expires the row (expires_at=0) instead of deleting it**, so the generation is never reset. `lease_fence()` returns `{authority, generation, holder}` or None. `acquire_lease()` keeps its bool API. In `AutonomousExecutionService`, `supervisor_fence()` is the provider the #138 bridge's `fence_authority` expects; it is **not wired**.
+- **Preserve:** all lease readers check `expires_at` (do not reintroduce DELETE). A same-owner acquire while live stays the old no-op (no extension, no new generation). NULL/text/inf/NaN expiries are neither live nor taken over (operator repair), and a corrupt counter is refused. Deleting a row by hand restarts at 1; a D2 receiver then rejects it as FENCE_STALE (fail closed).
+- **D2 status (2026-12-05, task dt_8d19120bbb354dd2):** D2 exists as TMCP draft #172 (`a7545457`, stacked on #154, flag `TERMINAL_MCP_PF_FENCE` OFF). It was reviewed, not duplicated: review comment terminal-mcp#172 7431722466 says FIX_REQUIRED before enabling. Findings:
+  - F1: the authority is not bound to a principal, so one call with generation 2^63-1 bricks PF;
+  - F2: an equal generation from a different holder is admitted;
+  - F3: max-seen is not lease validity, so a deposed holder is admitted until the successor reaches that receiver (proposal `pf-fence-v2`: `not_after` plus a D1 takeover grace, a coordinated contract change, NOT done);
+  - F4: the linearization point is the claim commit; the send happens after it;
+  - F5: Enter-only recovery has no CAS fence.
+
+  The cross-repo contract (#140 + #138 `8a0e3f7` + #172) is 5/5 PASS. It found a #138 bug (a TARGET_HAS_ACTIVE reply adopted the other task's id), fixed in `8a0e3f7`.
+- **Not done / blockers:** #172 F1/F2/F5 fixes and the F3 contract decision belong to the #172 owner. TMCP #154 (`session-pin-v1`) is still a draft. The bridge (#138) stays flag OFF and blocks every dispatch until both exist. This PR implements no TMCP change.
+- **Tests:** `tests/test_lease_fence_generation.py`. The bridge-integration case is skipped on main (it needs #138) and was run on a combined local tree. See the PR for exact counts.
+
 ## #133 PR lifecycle governance (2026-12-04) — read this first for PR/merge/release rules
 
 - Branch `agent/claude/pr-lifecycle-governance-133` (merged; handoff follow-up `agent/claude/governance-133-handoff`), worktree `~/workspace/.worktrees/projectflow-governance-133`, base main `541370f`. Policy context #104 (AUTONOMY_FIRST) and #97 (no second task store / no duplicate dispatch) were read; this adds no dispatcher and does not touch `TaskDecisionService`, `TaskDispatchGate` or Terminal MCP.
