@@ -29,6 +29,7 @@ import socket
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -52,6 +53,8 @@ GH_RE = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 VER_RE = re.compile(r"\d+\.\d+\.\d+\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+RELEASE_RE = re.compile(r"\d+\.\d+\.\d+-[0-9a-f]{12}\Z")
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 OWNED_PREFIX = "pfhome-"
 MEMANTO_FLAG = "PROJECTFLOW_HOME_MEMANTO"
 CONTEXT_FLAG = "PROJECTFLOW_HOME_CONTEXT"
@@ -104,6 +107,26 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _safe_rel(rel: Any) -> str:
+    """A bundle path: relative POSIX, normalised, no `..`, no absolute/drive/backslash."""
+    if not isinstance(rel, str) or not rel or "\\" in rel or "\0" in rel or rel.startswith("/"):
+        raise HomeRepoError(f"unsafe bundle path: {rel!r}")
+    parts = rel.split("/")
+    if any(p in ("", ".", "..") for p in parts) or ":" in parts[0]:
+        raise HomeRepoError(f"unsafe bundle path: {rel!r}")
+    return rel
+
+
+def _no_symlink_chain(base: Path, rel: str) -> Path:
+    """base/rel where no component below base (directories or the file) is a symlink."""
+    cur = base
+    for part in _safe_rel(rel).split("/"):
+        cur = cur / part
+        if cur.is_symlink():
+            raise HomeRepoError(f"symlink in bundle path: {rel}")
+    return cur
+
+
 def _inside(root: Path, path: Path) -> Path:
     resolved = path.resolve(strict=True)
     if resolved != root and root not in resolved.parents:
@@ -121,6 +144,8 @@ def load_manifest(root: Path = ROOT) -> dict:
     for key in ("policies", "skills", "tools", "templates"):
         if not isinstance(data.get(key), list) or not all(isinstance(v, str) and v for v in data[key]):
             raise HomeRepoError(f"manifest {key} must be a list of strings")
+    for rel in [data.get("agents_base"), *data["policies"], *data["tools"], *data["templates"]]:
+        _safe_rel(rel)
     if not all(ID_RE.fullmatch(s) for s in data["skills"]):
         raise HomeRepoError("invalid skill id")
     providers = data.get("providers")
@@ -148,8 +173,8 @@ def bundle_files(root: Path = ROOT, manifest: dict | None = None) -> list[str]:
     if len(out) > MAX_FILES:
         raise HomeRepoError("bundle has too many files")
     for rel in out:
-        p = root / rel
-        if p.is_symlink() or not p.is_file():
+        p = _no_symlink_chain(root, rel)
+        if not p.is_file():
             raise HomeRepoError(f"bundle file missing or symlink: {rel}")
         _inside(root, p)
         if p.stat().st_size > MAX_FILE:
@@ -178,6 +203,12 @@ def read_lock(root: Path = ROOT) -> dict:
         raise HomeRepoError("invalid lock")
     if not HEX64.fullmatch(str(data.get("bundle_sha256", ""))):
         raise HomeRepoError("invalid lock digest")
+    for rel, digest in data["files"].items():
+        _safe_rel(rel)
+        if rel == LOCK or not HEX64.fullmatch(str(digest)):
+            raise HomeRepoError(f"invalid lock entry: {rel}")
+    if MANIFEST not in data["files"] or not VER_RE.fullmatch(str(data.get("version", ""))):
+        raise HomeRepoError("lock does not cover the manifest")
     if bundle_digest(data["files"]) != data["bundle_sha256"]:
         raise HomeRepoError("lock digest does not match its file list")
     return data
@@ -282,6 +313,10 @@ def load_registry(root: Path = ROOT, local: Path | None = None, *, include_local
     ids = [e["id"] for e in entries]
     if len(ids) != len(set(ids)):
         raise HomeRepoError("duplicate repository id")
+    ghs = [e["github"].lower() for e in entries]
+    if len(ghs) != len(set(ghs)):
+        # an alias id for the same GitHub repo could carry weaker automation/denies
+        raise HomeRepoError("two registry entries name the same GitHub repository")
     return entries
 
 
@@ -317,9 +352,14 @@ def effective_policy(root: Path, repo: dict | None) -> dict:
     versions = []
     for rel in manifest["policies"]:
         pol = _read_json(root / rel)
+        if not isinstance(pol, dict):
+            raise HomeRepoError(f"policy {rel} must be an object")
         if pol.get("grants"):
             raise HomeRepoError(f"policy {rel} tries to grant permissions")
-        deny |= set(pol.get("deny", []))
+        rules = pol.get("deny", [])
+        if not isinstance(rules, list) or not all(isinstance(d, str) and ID_RE.fullmatch(d) for d in rules):
+            raise HomeRepoError(f"policy {rel}: deny must be a list of ids")
+        deny |= set(rules)
         versions.append(f"{pol.get('id')}@{pol.get('version')}")
     extra = set(repo["extra_deny"]) if repo else set()
     return {"deny": sorted(deny | extra), "repo_extra_deny": sorted(extra), "grants": [],
@@ -402,7 +442,7 @@ def builder_context_lines(repo_path: str | Path | None, agent: str | None, *, ro
         return []
     try:
         return render_context(compose_context(Path(repo_path), provider, root=root), root=root).splitlines() + [""]
-    except (OSError, HomeRepoError, KeyError, TypeError, ValueError):
+    except Exception:  # noqa: BLE001 - optional prompt add-on: any failure adds nothing, never blocks dispatch
         return []
 
 
@@ -412,8 +452,17 @@ def _state(state_dir: Path) -> dict:
     if not p.exists():
         return {"schema_version": 1, "current": None, "history": []}
     data = _read_json(p)
-    if not isinstance(data, dict) or not isinstance(data.get("history"), list):
+    if not isinstance(data, dict) or not isinstance(data.get("history"), list) or "current" not in data:
         raise HomeRepoError("node state corrupt")
+    cur = data["current"]
+    if cur is not None and not (isinstance(cur, str) and RELEASE_RE.fullmatch(cur)):
+        raise HomeRepoError("node state corrupt")
+    for h in data["history"]:
+        if not isinstance(h, dict) or not isinstance(h.get("release"), str) or not RELEASE_RE.fullmatch(h["release"]):
+            raise HomeRepoError("node state corrupt")
+        prev = h.get("previous")
+        if prev is not None and not (isinstance(prev, str) and RELEASE_RE.fullmatch(prev)):
+            raise HomeRepoError("node state corrupt")
     return data
 
 
@@ -425,12 +474,28 @@ def _write_state(state_dir: Path, data: dict) -> None:
     os.replace(tmp, state_dir / "state.json")
 
 
-def verify_release(release: Path) -> dict:
-    lock = _read_json(release / LOCK)
-    bad = [rel for rel, digest in lock["files"].items()
-           if (release / rel).is_symlink() or not (release / rel).is_file() or _sha256_file(release / rel) != digest]
-    ok = not bad and bundle_digest(lock["files"]) == lock["bundle_sha256"]
-    return {"ok": ok, "version": lock.get("version"), "bundle_sha256": lock.get("bundle_sha256"), "bad": bad[:20]}
+def verify_release(release: Path, expected: dict | None = None) -> dict:
+    """A release is good only if its lock is self-consistent, covers exactly the
+    files its own manifest declares, every file matches, no path component is a
+    symlink, and (when given) version + FULL digest equal the expected pin."""
+    try:
+        if release.is_symlink():
+            raise HomeRepoError("release dir is a symlink")
+        lock = read_lock(release)
+        bad = []
+        for rel, digest in lock["files"].items():
+            p = _no_symlink_chain(release, rel)
+            if not p.is_file() or _sha256_file(p) != digest:
+                bad.append(rel)
+        if not bad and sorted(lock["files"]) != bundle_files(release):
+            bad.append("<file set differs from manifest>")
+        if not bad and load_manifest(release)["version"] != lock["version"]:
+            bad.append("<manifest version != lock version>")
+    except (OSError, HomeRepoError) as exc:
+        return {"ok": False, "version": None, "bundle_sha256": None, "bad": [str(exc)[:200]]}
+    if expected and (lock["version"] != expected.get("version") or lock["bundle_sha256"] != expected.get("bundle_sha256")):
+        bad.append("<release does not match expected version/digest>")
+    return {"ok": not bad, "version": lock["version"], "bundle_sha256": lock["bundle_sha256"], "bad": bad[:20]}
 
 
 def _switch_current(state_dir: Path, release_name: str) -> None:
@@ -473,28 +538,34 @@ def install(source_root: Path, state_dir: Path, pin: dict, *, apply: bool = Fals
         releases = state_dir / "releases"
         releases.mkdir(exist_ok=True, mode=0o700)
         target = releases / plan["release"]
+        if target.is_symlink():
+            raise HomeRepoError(f"release {plan['release']} is a symlink; refusing")
         if not target.exists():
             tmp = Path(tempfile.mkdtemp(prefix=".staging-", dir=releases))
-            lock = read_lock(source_root)
-            for rel in lock["files"]:
-                dst = tmp / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source_root / rel, dst)
-            dst = tmp / LOCK
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source_root / LOCK, dst)
-            check = verify_release(tmp)
-            if not check["ok"] or check["bundle_sha256"] != pin["bundle_sha256"]:
-                shutil.rmtree(tmp)
-                raise HomeRepoError("staged release failed verification; current left unchanged")
-            os.rename(tmp, target)
-        elif not verify_release(target)["ok"]:
-            raise HomeRepoError(f"existing release {plan['release']} is corrupt; refusing to activate")
+            try:
+                lock = read_lock(source_root)
+                src = source_root.resolve(strict=True)
+                for rel in [*lock["files"], LOCK]:
+                    s = _no_symlink_chain(src, rel)
+                    _inside(src, s)
+                    dst = tmp / rel  # rel is normalised and tmp is fresh: stays inside tmp
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(s, dst)
+                check = verify_release(tmp, pin)
+                if not check["ok"]:
+                    raise HomeRepoError("staged release failed verification; current left unchanged")
+                os.rename(tmp, target)
+            finally:
+                if tmp.exists():
+                    shutil.rmtree(tmp, ignore_errors=True)
+        elif not verify_release(target, pin)["ok"]:
+            raise HomeRepoError(f"existing release {plan['release']} is corrupt or not the pinned bundle; refusing")
         state = _state(state_dir)
         if state["current"] != plan["release"]:
             _switch_current(state_dir, plan["release"])
             state["history"].append({"release": plan["release"], "activated_at": _now(), "channel": pin["channel"],
-                                     "previous": state["current"]})
+                                     "previous": state["current"], "version": pin["version"],
+                                     "bundle_sha256": pin["bundle_sha256"]})
             state["history"] = state["history"][-20:]
             state["current"] = plan["release"]
             _write_state(state_dir, state)
@@ -504,24 +575,47 @@ def install(source_root: Path, state_dir: Path, pin: dict, *, apply: bool = Fals
         fh.close()
 
 
-def rollback(state_dir: Path, *, apply: bool = False) -> dict:
+def _expected_for(state: dict, release: str) -> dict:
+    """Version + full digest recorded when `release` was activated (independent of
+    the release's own lock). Older entries fall back to the name: version + digest12."""
+    for h in reversed(state["history"]):
+        if h["release"] == release and h.get("bundle_sha256"):
+            return {"version": h.get("version"), "bundle_sha256": h["bundle_sha256"]}
+    version, digest12 = release.rsplit("-", 1)
+    return {"version": version, "digest12": digest12}
+
+
+def _rollback_plan(state_dir: Path) -> tuple[dict, dict]:
     state = _state(state_dir)
     previous = state["history"][-1]["previous"] if state["history"] else None
     out = {"current": state["current"], "rollback_to": previous, "applied": False}
     if not previous:
         out["problem"] = "no previous release recorded"
-        return out
+        return state, out
     release = state_dir / "releases" / previous
-    if not release.is_dir() or not verify_release(release)["ok"]:
+    exp = _expected_for(state, previous)
+    check = verify_release(release, exp if "bundle_sha256" in exp else None)
+    if check["ok"] and "digest12" in exp:
+        check["ok"] = check["version"] == exp["version"] and str(check["bundle_sha256"]).startswith(exp["digest12"])
+    if not release.is_dir() or not check["ok"]:
         out["problem"] = "previous release missing or corrupt; refusing"
-        return out
+    return state, out
+
+
+def rollback(state_dir: Path, *, apply: bool = False) -> dict:
     if not apply:
-        return out
+        return _rollback_plan(state_dir)[1]  # preview: read-only, takes no lock (creates nothing)
     fh = _lock_state(state_dir)
     try:
+        state, out = _rollback_plan(state_dir)  # decided under the lock: no lost concurrent install
+        if out.get("problem"):
+            return out
+        previous = out["rollback_to"]
+        exp = _expected_for(state, previous)
         _switch_current(state_dir, previous)
         state["history"].append({"release": previous, "activated_at": _now(), "channel": "rollback",
-                                 "previous": state["current"]})
+                                 "previous": state["current"], "version": exp.get("version"),
+                                 **({"bundle_sha256": exp["bundle_sha256"]} if exp.get("bundle_sha256") else {})})
         state["history"] = state["history"][-20:]
         state["current"] = previous
         _write_state(state_dir, state)
@@ -544,9 +638,10 @@ def link_skills(state_dir: Path, provider_home: Path, *, apply: bool = False) ->
         link = provider_home / f"{OWNED_PREFIX}{skill}"
         target = current / ".agents/skills" / skill
         if link.is_symlink():
-            if Path(os.readlink(link)) == target:
+            dest = Path(os.readlink(link))
+            if dest == target:
                 continue
-            if str(state_dir) not in os.readlink(link):
+            if dest.parent != current / ".agents/skills":  # exact component match, not a substring
                 conflicts.append(link.name)
                 continue
         elif link.exists():
@@ -571,7 +666,9 @@ def node_status(state_dir: Path) -> dict:
     if not state["current"]:
         return {"installed": False, "state_dir_exists": state_dir.exists()}
     release = state_dir / "releases" / state["current"]
-    check = verify_release(release) if release.is_dir() else {"ok": False, "bad": ["missing release"]}
+    exp = _expected_for(state, state["current"])
+    check = (verify_release(release, exp if "bundle_sha256" in exp else None) if release.is_dir()
+             else {"ok": False, "bad": ["missing release"]})
     link = state_dir / "current"
     link_ok = link.is_symlink() and os.readlink(link) == str(Path("releases") / state["current"])
     last = state["history"][-1] if state["history"] else {}
@@ -593,6 +690,113 @@ def canary(source_root: Path, state_dir: Path, node: str | None = None) -> dict:
     out["node"] = {"name": node, **node_status(state_dir)}
     out["providers"] = {p: bool(shutil.which(b)) for p, b in (("claude", "claude"), ("codex", "codex"))}
     out["ok"] = bool(out["plan"].get("ok"))
+    return out
+
+
+# ---------------------------------------------------------- native discovery
+# Credentials are stripped so the probe can never reach a model; the provider
+# reads an EMPTY temporary config dir whose only content is a `skills` symlink
+# to the real provider skills dir. Nothing outside the temp dir is written.
+_SECRET_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY",
+               "CODEX_API_KEY")
+_CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`\s*$")
+_CODEX_SKILL = re.compile(r"^- ([^:\s][^:]*): .*\(file: (r\d+)/([^)]+)\)\s*$")
+
+
+def _skill_policy_hidden(skill_dir: Path) -> bool:
+    """Codex hides a skill from the model list when agents/openai.yaml says
+    allow_implicit_invocation: false (operator-invoked only, by design)."""
+    meta = skill_dir / "agents/openai.yaml"
+    try:
+        return bool(re.search(r"^\s*allow_implicit_invocation:\s*false\s*$", meta.read_text(encoding="utf-8"), re.M))
+    except OSError:
+        return False
+
+
+def parse_claude_init(line: str) -> list[str]:
+    data = json.loads(line)
+    if data.get("type") != "system" or data.get("subtype") != "init":
+        raise HomeRepoError("claude did not emit an init event")
+    return sorted(str(s) for s in data.get("skills", []))
+
+
+def parse_codex_prompt(text: str) -> list[dict]:
+    text = text.replace("\\n", "\n").replace('\\"', '"')
+    start = text.rfind("### Skill roots")
+    if start < 0:
+        return []
+    roots: dict[str, str] = {}
+    out = []
+    for line in text[start:].splitlines():
+        if "</skills_instructions>" in line:
+            break
+        m = _CODEX_ROOT.match(line)
+        if m:
+            roots[m.group(1)] = m.group(2)
+            continue
+        m = _CODEX_SKILL.match(line)
+        if m:
+            out.append({"name": m.group(1), "file": str(Path(roots.get(m.group(2), m.group(2))) / m.group(3))})
+    return out
+
+
+def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | None = None, cwd: Path | None = None,
+                     timeout: float = 60.0) -> dict:
+    """Ask the real provider CLI which skills it loads from provider_home.
+    Read-only; returns which home skills (pfhome-<id>) it actually saw."""
+    if provider not in PROVIDERS:
+        raise HomeRepoError(f"provider must be one of {PROVIDERS}")
+    exe = shutil.which(provider)
+    out: dict[str, Any] = {"provider": provider, "provider_home": str(provider_home), "observed_at": _now(),
+                           "read_only": True, "cli": exe}
+    if not exe:
+        return {**out, "ok": False, "problem": f"{provider} not on PATH"}
+    current = (state_dir or default_state_dir()) / "current"
+    manifest = load_manifest(current) if current.exists() else None
+    expected = {s: f"{OWNED_PREFIX}{s}" for s in (manifest or {}).get("skills", [])}
+    if not expected:
+        return {**out, "ok": False, "problem": "no current release installed"}
+    env = {k: v for k, v in os.environ.items() if k not in _SECRET_ENV}
+    import subprocess  # local: keeps module import cheap for the web app
+    with tempfile.TemporaryDirectory(prefix="pfhome-discover-") as tmp:
+        cfg = Path(tmp) / "cfg"
+        cfg.mkdir(mode=0o700)
+        os.symlink(provider_home.resolve(), cfg / "skills")
+        work = cwd or Path(tmp) / "empty"
+        work.mkdir(exist_ok=True)
+        try:
+            if provider == "claude":
+                env["CLAUDE_CONFIG_DIR"] = str(cfg)
+                proc = subprocess.Popen([exe, "-p", "pfhome discovery probe", "--output-format", "stream-json",
+                                         "--verbose", "--max-turns", "1"], cwd=work, env=env, text=True,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL)
+                try:
+                    first = proc.stdout.readline() if proc.stdout else ""
+                finally:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                names = parse_claude_init(first)
+                seen = {s: expected[s] in names for s in expected}
+                out["skills"] = names
+            else:
+                env["CODEX_HOME"] = str(cfg)
+                res = subprocess.run([exe, "debug", "prompt-input", "pfhome discovery probe"], cwd=work, env=env,
+                                     text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+                entries = parse_codex_prompt(res.stdout)
+                homes = {str(cfg / "skills"), str(cfg.resolve() / "skills"), str(provider_home.resolve())}
+                seen = {s: any(e["file"].startswith(f"{h}/{link}/") for e in entries for h in homes)
+                        for s, link in expected.items()}
+                out["skills"] = sorted({e["name"] for e in entries})
+                hidden = [s for s in expected if not seen[s] and current.exists()
+                          and _skill_policy_hidden(current / ".agents/skills" / s)]
+                out["hidden_by_policy"] = hidden
+                seen.update({s: True for s in hidden})
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return {**out, "ok": False, "problem": f"{type(exc).__name__}: {exc}"[:300]}
+    out["expected"] = sorted(expected.values())
+    out["missing"] = sorted(expected[s] for s, ok in seen.items() if not ok)
+    out["ok"] = not out["missing"]
     return out
 
 
@@ -624,6 +828,29 @@ def validate_handoff(data: Any) -> dict:
     return clean
 
 
+def _memanto_url_ok(url: str) -> bool:
+    """https anywhere, or plain http only to an exact loopback host. No userinfo,
+    query or fragment (a token must never ride a look-alike host)."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        host, _port = u.hostname, u.port
+    except ValueError:
+        return False
+    if u.username is not None or u.password is not None or u.query or u.fragment or not host:
+        return False
+    if u.scheme == "https":
+        return True
+    return u.scheme == "http" and host in LOOPBACK_HOSTS
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401
+        return None  # never follow: the bearer token must not reach another URL
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 class MemantoMirror:
     """Mirror a checkpoint to the Memanto pilot gateway (same /v1/checkpoints
     contract as terminal-mcp's memanto adapter). Fail-open with a 0600 outbox."""
@@ -640,8 +867,8 @@ class MemantoMirror:
         if not _truthy(env.get(MEMANTO_FLAG)):
             return None
         url, token_file = env.get("PROJECTFLOW_HOME_MEMANTO_URL", ""), env.get("PROJECTFLOW_HOME_MEMANTO_TOKEN_FILE", "")
-        if not url.startswith(("http://127.0.0.1", "http://localhost", "https://")) or not token_file:
-            return None  # half-configured or non-loopback plain http = OFF
+        if not _memanto_url_ok(url) or not token_file:
+            return None  # half-configured, userinfo, or non-loopback plain http = OFF
         try:
             token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
         except OSError:
@@ -659,8 +886,9 @@ class MemantoMirror:
                                      headers={"Content-Type": "application/json",
                                               "Authorization": f"Bearer {self._token}"})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as r:
-                return r.status, json.loads(r.read() or b"{}")
+            with _OPENER.open(req, timeout=self.timeout) as r:
+                data = json.loads(r.read() or b"{}")
+                return r.status, data if isinstance(data, dict) else {}
         except urllib.error.HTTPError as e:
             return e.code, {}
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as e:
@@ -679,7 +907,7 @@ class MemantoMirror:
 
     def brief(self, project: str, task: str = "", commit: str = "") -> dict:
         status, out = self._post("/v1/brief", {"project": project, "task": task, "query": "", "commit": commit})
-        if status == 200 and isinstance(out, dict):
+        if status == 200 and isinstance(out, dict) and isinstance(out.get("decisions") or [], list):
             return {"status": "ok", "decisions": list(out.get("decisions") or [])[:10],
                     "banner": "MEMORY IS NOT LIVE TRUTH"}
         return {"status": "denied" if status in (401, 403) else "degraded", "http": status}
@@ -688,7 +916,8 @@ class MemantoMirror:
         body = self.body(cp)
         status, out = self._post("/v1/checkpoints", body)
         if status in (200, 201):
-            return {"status": "ok", "id": out.get("id"), "idempotency_key": body["idempotency_key"]}
+            return {"status": "ok", "id": str(out.get("id") or "")[:80] or None,
+                    "idempotency_key": body["idempotency_key"]}
         if status in (401, 403):
             return {"status": "denied", "http": status}
         if status >= 500:
@@ -701,20 +930,33 @@ class MemantoMirror:
         return {"status": "error", "http": status}
 
 
+def _write_private(target: Path, payload: str) -> None:
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(payload + "\n")
+    os.replace(tmp, target)
+
+
 def write_checkpoint(data: Any, state_dir: Path, *, mirror: MemantoMirror | None = None) -> dict:
+    """Local first: the handoff is on disk before any mirror is tried, and a
+    mirror failure of any kind is recorded on it, never raised."""
     cp = validate_handoff(data)
     cp["written_at"] = _now()
-    cp["memanto"] = mirror.send(cp) if mirror else {"status": "disabled"}
+    cp["memanto"] = {"status": "pending" if mirror else "disabled"}
     cdir = state_dir / "checkpoints" / cp["repo"]
     cdir.mkdir(parents=True, exist_ok=True, mode=0o700)
     name = f"{int(time.time())}-{cp['head_sha'][:12]}-{cp['reason']}.json"
-    payload = json.dumps(cp, indent=1, sort_keys=True)
-    for target in (cdir / name, state_dir / "checkpoints" / "latest.json"):
-        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload + "\n")
-        os.replace(tmp, target)
+    targets = (cdir / name, state_dir / "checkpoints" / "latest.json")
+    for target in targets:
+        _write_private(target, json.dumps(cp, indent=1, sort_keys=True))
+    if mirror:
+        try:
+            cp["memanto"] = mirror.send(cp)
+        except Exception as exc:  # noqa: BLE001 - mirror is optional; the local checkpoint already exists
+            cp["memanto"] = {"status": "error", "detail": type(exc).__name__}
+        for target in targets:
+            _write_private(target, json.dumps(cp, indent=1, sort_keys=True))
     return {"path": str(cdir / name), **cp}
 
 
@@ -724,8 +966,12 @@ def latest_checkpoint(state_dir: Path) -> dict | None:
         data = _read_json(p, 64 * 1024)
     except HomeRepoError:
         return None
+    if not isinstance(data, dict):
+        return None
     keys = ("repo", "branch", "head_sha", "reason", "written_at", "node", "agent")
-    return {**{k: data.get(k) for k in keys}, "memanto": (data.get("memanto") or {}).get("status")}
+    mem = data.get("memanto")
+    return {**{k: (str(data[k])[:200] if data.get(k) is not None else None) for k in keys},
+            "memanto": str(mem.get("status"))[:20] if isinstance(mem, dict) and mem.get("status") else None}
 
 
 def outbox_depth(state_dir: Path) -> int:
@@ -759,10 +1005,12 @@ def status_view(root: Path = ROOT, state_dir: Path | None = None) -> dict:
             skills=manifest["skills"], context_flag=_truthy(os.environ.get(CONTEXT_FLAG)),
             memanto_flag=_truthy(os.environ.get(MEMANTO_FLAG)),
         )
-    except (OSError, HomeRepoError, KeyError, TypeError) as exc:
+    except (OSError, HomeRepoError, KeyError, TypeError, ValueError, AttributeError) as exc:
         view["problem"] = type(exc).__name__
         return view
-    view["node"] = node_status(state_dir)
-    view["last_checkpoint"] = latest_checkpoint(state_dir)
-    view["outbox_depth"] = outbox_depth(state_dir)
+    for key, read in (("node", node_status), ("last_checkpoint", latest_checkpoint), ("outbox_depth", outbox_depth)):
+        try:
+            view[key] = read(state_dir)
+        except (OSError, HomeRepoError, KeyError, TypeError, ValueError, AttributeError) as exc:
+            view[key] = {"installed": False, "problem": f"unavailable ({type(exc).__name__})"} if key == "node" else None
     return view

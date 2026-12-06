@@ -10,6 +10,10 @@ Home Repo (`config/home_repo/repos.json`). They are a FLOOR, not a ceiling:
 2. **Read order at task start:** repository `AGENTS.md`/`CLAUDE.md` →
    `PROJECT_CONTEXT.md` (if present) → the task → this base → home skills.
    Live code, git state, CI and runtime evidence beat any note or memory.
+   Home skills are installed per node as `pfhome-<id>` (Claude lists them by
+   that name; Codex lists them by the skill's own name, so inside a
+   repository that ships a skill with the same id you may see it twice).
+   When a repository has its own copy of a skill, use the repository copy.
 3. **One agent, one branch, one worktree.** Never write the canonical
    checkout of a managed repository; never force-push, reset or merge `main`.
 4. **No secrets in repositories.** Tokens, passwords, private keys and
@@ -29,9 +33,10 @@ Home Repo (`config/home_repo/repos.json`). They are a FLOOR, not a ceiling:
 8. **Unicode integrity (UNICODE-001) is part of every audit.** Any review,
    audit or release check touching text across input, QR/barcode/UART,
    HTTP/JSON, DB, cache/offline replay, search, UI, import/export or logs
-   applies the home skill `unicode-audit`: explicit UTF-8, no ASCII-only
-   filters or silent lossy replacement, Vietnamese NFC/NFD human-text policy
-   kept separate from exact-byte opaque IDs/QR/tokens, malformed input and
-   chunk boundaries tested, ASCII-filter negative control. Report each
+   applies the home skill `unicode-audit` (Claude: `pfhome-unicode-audit`):
+   explicit UTF-8, no ASCII-only filters or silent lossy replacement,
+   Vietnamese NFC/NFD human-text policy kept separate from exact-byte
+   opaque IDs/QR/tokens, malformed input and chunk boundaries tested,
+   ASCII-filter negative control. Report each
    boundary PASS/FAIL/NOT RUN/N/A; critical identity or workflow corruption
    is a release blocker. Lesson: `docs/HOME_UNICODE_AUDIT.md`.

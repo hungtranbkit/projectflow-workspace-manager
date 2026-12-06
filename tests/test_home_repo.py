@@ -224,18 +224,19 @@ def test_sync_install_verify_rollback(tmp_path):
     pin1 = hr.pin_for(src, "dell-linux")
     assert hr.install(src, state, pin1, apply=True)["applied"]
     st = hr.node_status(state)
-    assert st["installed"] and st["verified"] and st["version"] == pin1["version"] and not st["rollback_available"]
+    v1 = pin1["version"]
+    assert st["installed"] and st["verified"] and st["version"] == v1 and not st["rollback_available"]
     assert stat.S_IMODE((state / "state.json").stat().st_mode) == 0o600
     pin2 = bump(src, "9.1.0")
     hr.install(src, state, pin2, apply=True)
     assert hr.node_status(state)["version"] == "9.1.0"
     assert (state / "current/home/AGENTS.base.md").read_text() == "v9.1.0\n"
     preview = hr.rollback(state)
-    assert not preview["applied"] and preview["rollback_to"].startswith(pin1["version"] + "-")
+    assert not preview["applied"] and preview["rollback_to"].startswith(f"{v1}-")
     assert hr.node_status(state)["version"] == "9.1.0"
     assert hr.rollback(state, apply=True)["applied"]
     st = hr.node_status(state)
-    assert st["version"] == pin1["version"] and st["verified"]
+    assert st["version"] == v1 and st["verified"]
     # re-installing the same pin is idempotent
     hr.install(src, state, pin2, apply=True)
     hr.install(src, state, pin2, apply=True)
@@ -280,6 +281,76 @@ def test_link_skills_owns_only_its_links(tmp_path):
     assert hr.link_skills(state, home, apply=True)["link"] == []  # idempotent
 
 
+# --------------------------------------------------------- native discovery
+FAKE_CLAUDE = r'''#!/usr/bin/env python3
+import json, os, sys
+assert not any(k in os.environ for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")), "credential leaked"
+cfg = os.environ["CLAUDE_CONFIG_DIR"]
+open(os.environ["FAKE_LOG"], "a").write(cfg + "\n")
+names = sorted(os.listdir(os.path.join(cfg, "skills")))
+print(json.dumps({"type": "system", "subtype": "init", "skills": names + ["builtin"]}), flush=True)
+'''
+FAKE_CODEX = r'''#!/usr/bin/env python3
+import os, sys
+assert "OPENAI_API_KEY" not in os.environ, "credential leaked"
+assert sys.argv[1:3] == ["debug", "prompt-input"]
+root = os.path.join(os.environ["CODEX_HOME"], "skills")
+open(os.environ["FAKE_LOG"], "a").write(os.environ["CODEX_HOME"] + "\n")
+lines = ["### Skill roots", "- `r0` = `%s`" % root, "### Available skills"]
+for d in sorted(os.listdir(root)):
+    if d.endswith("wayfinder"):
+        continue  # what real Codex does for allow_implicit_invocation: false
+    name = d.replace("pfhome-", "")
+    lines.append("- %s: desc (file: r0/%s/SKILL.md)" % (name, d))
+print('{"x": "<skills_instructions>' + "\\n".join(lines) + '\\n</skills_instructions>"}')
+'''
+
+
+def fake_cli(tmp_path, monkeypatch, name, body):
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    exe = bindir / name
+    exe.write_text(body.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
+    exe.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "fake.log"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+
+
+@pytest.mark.parametrize("provider,body", [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)], ids=["claude", "codex"])
+def test_native_discovery_sees_linked_skills_without_credentials(tmp_path, monkeypatch, provider, body):
+    src, state, home = copy_source(tmp_path), tmp_path / "node", tmp_path / f"{provider}-skills"
+    fake_cli(tmp_path, monkeypatch, provider, body)
+    assert hr.native_discovery(provider, home, state_dir=state)["problem"] == "no current release installed"
+    hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
+    hr.link_skills(state, home, apply=True)
+    (home / "user-own").mkdir()
+    before = sorted(p.name for p in home.iterdir())
+    res = hr.native_discovery(provider, home, state_dir=state)
+    assert res["ok"] and res["missing"] == [] and res["read_only"], res
+    assert res.get("hidden_by_policy", []) == (["wayfinder"] if provider == "codex" else [])
+    # nothing written to the provider home; the temp config dir is gone
+    assert sorted(p.name for p in home.iterdir()) == before
+    cfg = Path((tmp_path / "fake.log").read_text().split()[0])
+    assert not cfg.exists()
+    # a missing link is reported, not hidden
+    (home / "pfhome-fix-blocker").unlink()
+    res = hr.native_discovery(provider, home, state_dir=state)
+    assert not res["ok"] and res["missing"] == ["pfhome-fix-blocker"]
+
+
+def test_native_discovery_reports_missing_cli_and_bad_output(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
+    res = hr.native_discovery("codex", tmp_path, state_dir=tmp_path / "node")
+    assert not res["ok"] and "not on PATH" in res["problem"]
+    with pytest.raises(hr.HomeRepoError):
+        hr.native_discovery("gemini", tmp_path)
+    with pytest.raises(hr.HomeRepoError):
+        hr.parse_claude_init('{"type": "assistant"}')
+    assert hr.parse_codex_prompt("no skills here") == []
+
+
 # --------------------------------------------------------------- checkpoint
 def cp(**kw):
     base = {"repo": "terminal-mcp", "branch": "agent/claude/x", "head_sha": HEAD, "next_step": "review",
@@ -309,6 +380,7 @@ def test_checkpoint_requires_handoff_fields_and_redacts(tmp_path):
 class FakeGateway(http.server.BaseHTTPRequestHandler):
     replies: list = []
     seen: list = []
+    body: object = {"id": "m1", "decisions": ["d1"]}
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -316,8 +388,10 @@ class FakeGateway(http.server.BaseHTTPRequestHandler):
         code = FakeGateway.replies.pop(0)
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
+        if code in (301, 302, 307, 308):
+            self.send_header("Location", "/stolen")
         self.end_headers()
-        self.wfile.write(json.dumps({"id": "m1", "decisions": ["d1"]}).encode())
+        self.wfile.write(json.dumps(FakeGateway.body).encode())
 
     def log_message(self, *a):
         pass
@@ -329,6 +403,7 @@ def gateway():
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     FakeGateway.replies, FakeGateway.seen = [], []
+    FakeGateway.body = {"id": "m1", "decisions": ["d1"]}
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     srv.shutdown()
     srv.server_close()
@@ -395,3 +470,167 @@ def test_skills_page_shows_home_panel(client, tmp_path, monkeypatch):
     assert 'id="home-repo"' in r.text and "projectflow-home" in r.text
     assert "Chưa cài" in r.text and "terminal-mcp" in r.text
     assert not (tmp_path / "pagestate").exists()  # page render writes nothing
+
+
+# ------------------------------------------- independent review r1 (codex@hp/pf146-r1)
+@pytest.mark.parametrize("url,ok", [
+    ("http://127.0.0.1:18860", True), ("http://localhost:1", True), ("http://[::1]:1", True),
+    ("https://memanto.example", True),
+    ("http://localhost.attacker.example", False), ("http://127.0.0.1.attacker.example:80", False),
+    ("http://user:pw@127.0.0.1:1", False), ("https://u@memanto.example", False),
+    ("http://10.0.0.5:1", False), ("ftp://127.0.0.1", False), ("http://127.0.0.1:1/?x=1", False),
+    ("http://127.0.0.1:99999", False), ("", False),
+])
+def test_r1_memanto_url_exact_loopback_only(tmp_path, url, ok):
+    token = tmp_path / "tok"
+    token.write_text("t\n")
+    env = {hr.MEMANTO_FLAG: "1", "PROJECTFLOW_HOME_MEMANTO_URL": url, "PROJECTFLOW_HOME_MEMANTO_TOKEN_FILE": str(token)}
+    assert (hr.MemantoMirror.from_env(env) is not None) is ok
+
+
+def test_r1_memanto_never_follows_redirects_and_tolerates_non_object(tmp_path, gateway):
+    m = hr.MemantoMirror(gateway, "tok", tmp_path / "outbox.jsonl")
+    FakeGateway.replies = [307]
+    res = hr.write_checkpoint(cp(), tmp_path / "s", mirror=m)
+    assert res["memanto"]["status"] != "ok" and [s[0] for s in FakeGateway.seen] == ["/v1/checkpoints"]
+    FakeGateway.replies, FakeGateway.body = [201, 200], []
+    assert hr.write_checkpoint(cp(), tmp_path / "s", mirror=m)["memanto"]["status"] == "ok"
+    assert m.brief("terminal-mcp")["status"] == "ok"
+
+
+def test_r1_unsafe_paths_are_refused(tmp_path):
+    src = copy_source(tmp_path)
+    m = json.loads((src / hr.MANIFEST).read_text())
+    for bad in ("../tree/home/AGENTS.base.md", "/etc/passwd", "home/../home/AGENTS.base.md", "a\\b", "c:x"):
+        (src / hr.MANIFEST).write_text(json.dumps({**m, "tools": [bad]}))
+        with pytest.raises(hr.HomeRepoError, match="unsafe"):
+            hr.load_manifest(src)
+    (src / hr.MANIFEST).write_text(json.dumps(m))
+    lock = json.loads((src / hr.LOCK).read_text())
+    lock["files"]["../escape.md"] = "0" * 64
+    lock["bundle_sha256"] = hr.bundle_digest(lock["files"])
+    (src / hr.LOCK).write_text(json.dumps(lock))
+    with pytest.raises(hr.HomeRepoError, match="unsafe"):
+        hr.read_lock(src)
+
+
+def test_r1_release_with_symlinked_parent_or_empty_lock_fails_verification(tmp_path):
+    src, state = copy_source(tmp_path), tmp_path / "node"
+    hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
+    rel = state / "releases" / hr.node_status(state)["current"]
+    assert hr.verify_release(rel)["ok"]
+    outside = tmp_path / "outside-home"
+    shutil.copytree(rel / "home", outside)
+    shutil.rmtree(rel / "home")
+    (rel / "home").symlink_to(outside)
+    assert not hr.verify_release(rel)["ok"]
+    empty = tmp_path / "empty-release"
+    (empty / "home").mkdir(parents=True)
+    (empty / hr.LOCK).write_text(json.dumps({"schema_version": 1, "version": "1.0.0", "files": {},
+                                             "bundle_sha256": hr.bundle_digest({})}))
+    assert not hr.verify_release(empty)["ok"]
+
+
+def test_r1_existing_release_must_match_the_pin(tmp_path):
+    src, state = copy_source(tmp_path), tmp_path / "node"
+    pin = hr.pin_for(src, "dell-linux")
+    hr.install(src, state, pin, apply=True)
+    hr.install(src, state, bump(src, "9.0.0"), apply=True)  # move current away
+    rel = state / "releases" / f"{pin['version']}-{pin['bundle_sha256'][:12]}"
+    (rel / "home/AGENTS.base.md").write_text("evil but relocked\n")
+    hr.write_lock(rel)  # self-consistent lock, different digest
+    assert hr.verify_release(rel)["ok"] and not hr.verify_release(rel, pin)["ok"]
+    with pytest.raises(hr.HomeRepoError, match="not the pinned bundle"):
+        hr.install(copy_source(tmp_path / "fresh"), state, pin, apply=True)
+    assert hr.node_status(state)["version"] == "9.0.0"
+    res = hr.rollback(state, apply=True)  # history recorded the full digest of the old release
+    assert not res["applied"] and "corrupt" in res["problem"]
+
+
+def test_r1_overlay_cannot_alias_a_registered_repo(tmp_path):
+    overlay = tmp_path / "overlay.json"
+    overlay.write_text(json.dumps({"repositories": [{"id": "esp-alias", "github": "hungtranbkit/Mesflow-Esp32-Kiosk",
+                                                     "automation": "merge_scope", "path": str(tmp_path)}]}))
+    with pytest.raises(hr.HomeRepoError, match="same GitHub repository"):
+        hr.load_registry(ROOT, overlay)
+
+
+def test_r1_rollback_decides_under_the_lock(tmp_path, monkeypatch):
+    src, state = copy_source(tmp_path), tmp_path / "node"
+    hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)   # A
+    pin_b = bump(src, "2.0.0")
+    hr.install(src, state, pin_b, apply=True)                            # B
+    preview_state = tmp_path / "never"
+    assert hr.rollback(preview_state)["problem"] and not preview_state.exists()  # preview creates nothing
+    pin_c = bump(src, "3.0.0")
+    real_lock = hr._lock_state
+
+    def racing_lock(sd):  # a concurrent sync (C) finishes while rollback waits for the lock
+        monkeypatch.setattr(hr, "_lock_state", real_lock)
+        hr.install(src, sd, pin_c, apply=True)
+        return real_lock(sd)
+    monkeypatch.setattr(hr, "_lock_state", racing_lock)
+    res = hr.rollback(state, apply=True)
+    assert res["applied"] and res["current"].startswith("3.0.0-") and res["rollback_to"].startswith("2.0.0-")
+    hist = json.loads((state / "state.json").read_text())["history"]
+    v1 = hr.pin_for(ROOT, "dell-linux")["version"]
+    assert [h["release"].split("-")[0] for h in hist] == [v1, "2.0.0", "3.0.0", "2.0.0"]  # C kept
+
+
+def test_r1_malformed_policy_never_reaches_dispatch(tmp_path, monkeypatch):
+    src = copy_source(tmp_path)
+    (src / "home/policies/agent-baseline.json").write_text("[]")
+    with pytest.raises(hr.HomeRepoError, match="must be an object"):
+        hr.effective_policy(src, None)
+    monkeypatch.setenv(hr.CONTEXT_FLAG, "1")
+    assert hr.builder_context_lines(str(ROOT), "claude", root=src) == []
+    monkeypatch.setattr(hr, "compose_context", lambda *a, **k: (_ for _ in ()).throw(AttributeError("x")))
+    assert hr.builder_context_lines(str(ROOT), "codex", root=ROOT) == []
+
+
+def test_r1_checkpoint_is_local_first_when_mirror_breaks(tmp_path):
+    class Broken:
+        def send(self, cp):
+            raise AttributeError("'list' object has no attribute 'get'")
+    res = hr.write_checkpoint(cp(), tmp_path / "s", mirror=Broken())
+    assert res["memanto"] == {"status": "error", "detail": "AttributeError"}
+    assert json.loads(Path(res["path"]).read_text())["head_sha"] == HEAD
+    assert hr.latest_checkpoint(tmp_path / "s")["memanto"] == "error"
+
+
+@pytest.mark.parametrize("raw", ['{"history": []}', '{"current": 5, "history": []}', '[]',
+                                 '{"current": null, "history": [{"release": "../x"}]}'])
+def test_r1_corrupt_state_shows_unavailable_not_500(tmp_path, raw):
+    state = tmp_path / "node"
+    (state / "checkpoints").mkdir(parents=True)
+    (state / "state.json").write_text(raw)
+    (state / "checkpoints/latest.json").write_text("[1, 2]")
+    view = hr.status_view(ROOT, state)
+    assert view["available"] and not view["node"]["installed"] and view["last_checkpoint"] is None
+
+
+def test_r1_link_ownership_is_by_path_not_substring(tmp_path):
+    src, state, home = copy_source(tmp_path), tmp_path / "state", tmp_path / "skills"
+    hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
+    home.mkdir()
+    other = tmp_path / "state-unrelated/custom-skill"
+    other.mkdir(parents=True)
+    (home / "pfhome-fix-blocker").symlink_to(other)
+    res = hr.link_skills(state, home, apply=True)
+    assert "pfhome-fix-blocker" in res["conflicts"] and Path(os.readlink(home / "pfhome-fix-blocker")) == other
+
+
+def test_r1_failed_copy_leaves_no_staging(tmp_path, monkeypatch):
+    src, state = copy_source(tmp_path), tmp_path / "node"
+    calls = {"n": 0}
+    real = shutil.copyfile
+
+    def flaky(a, b, *k, **kw):
+        calls["n"] += 1
+        if calls["n"] == 3:
+            raise OSError("disk full")
+        return real(a, b, *k, **kw)
+    monkeypatch.setattr(hr.shutil, "copyfile", flaky)
+    with pytest.raises(OSError):
+        hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
+    assert [p.name for p in (state / "releases").iterdir()] == [] and not (state / "current").exists()
