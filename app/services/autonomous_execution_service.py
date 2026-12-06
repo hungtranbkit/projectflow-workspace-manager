@@ -91,8 +91,13 @@ def _run_coroutine(coro):
         asyncio.get_running_loop()
     except RuntimeError:
         return asyncio.run(coro)
+    import contextvars
+
     box: dict = {}
-    worker = threading.Thread(target=lambda: box.setdefault("r", asyncio.run(coro)), daemon=True)
+    # The worker runs in the CALLER's context: the supervisor lease owner
+    # (a ContextVar) must be visible to lease_is_current (Codex review of #150).
+    context = contextvars.copy_context()
+    worker = threading.Thread(target=lambda: box.setdefault("r", context.run(asyncio.run, coro)), daemon=True)
     worker.start()
     worker.join()
     return box["r"]

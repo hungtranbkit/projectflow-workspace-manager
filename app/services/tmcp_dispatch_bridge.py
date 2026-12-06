@@ -501,6 +501,10 @@ class TmcpDispatchBridge:
         # reached the pane. Same key, current fence: not a blind resend.
         if prompt is None:
             return {"outcome": row["state"], "code": "RESEND_NEEDS_PROMPT", "request_key": key}
+        # Same key must mean the same request (Codex review of #150, P2): a
+        # changed prompt is never sent under the original dispatch identity.
+        if not row.get("prompt_sha256") or row["prompt_sha256"] != prompt_digest(prompt):
+            return {"outcome": row["state"], "code": "RESEND_REQUEST_MISMATCH", "request_key": key}
         fence, code = await self._fence()
         if code:
             return {"outcome": row["state"], "code": code, "request_key": key}

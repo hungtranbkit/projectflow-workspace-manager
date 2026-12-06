@@ -496,3 +496,15 @@ def test_any_other_error_with_a_task_is_never_dispatched(env):
     out = dispatch(env["bridge"], env["repo"])
     assert out["outcome"] == UNCERTAIN
     assert env["ledger"].get(KEY)["tmcp_task_id"] is None
+
+
+def test_reconcile_never_resends_a_changed_prompt_under_the_key(env):
+    """Codex review of #150 (P2): an unknown key after a pre-persist failure is
+    resent only with the exact request it was prepared for."""
+    env["rx"].fail_before_persist = True
+    dispatch(env["bridge"], env["repo"])
+    env["rx"].fail_before_persist = False
+    reply = run(env["bridge"].reconcile(KEY, prompt="implement 7 -- but something else"))
+    assert reply["code"] == "RESEND_REQUEST_MISMATCH" and env["rx"].sends == []
+    assert run(env["bridge"].reconcile(KEY, prompt="implement 7"))["outcome"] == "DISPATCHED"
+    assert len(env["rx"].sends) == 1

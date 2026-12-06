@@ -166,3 +166,23 @@ def test_receiver_capabilities_come_from_the_receiver():
 
     assert asyncio.run(receiver_capabilities_via(turn)()) == {"pf-fence-v1", "session-pin-v1"}
     assert asyncio.run(receiver_capabilities_via(failing)()) == frozenset()
+
+
+def test_coroutine_worker_keeps_the_callers_lease_context():
+    """Codex review of #150 (P2): on a thread that already runs an event loop,
+    the bridge coroutine still sees the supervisor lease owner."""
+    import asyncio
+
+    from app.services.autonomous_execution_service import _run_coroutine
+
+    async def owner():
+        return _SUPERVISOR_LEASE_OWNER.get()
+
+    async def inside_a_loop():
+        token = _SUPERVISOR_LEASE_OWNER.set("owner-ctx")
+        try:
+            return _run_coroutine(owner())
+        finally:
+            _SUPERVISOR_LEASE_OWNER.reset(token)
+
+    assert asyncio.run(inside_a_loop()) == "owner-ctx"
