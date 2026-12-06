@@ -27,6 +27,7 @@ import re
 import shutil
 import socket
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -569,20 +570,30 @@ def install(source_root: Path, state_dir: Path, pin: dict, *, apply: bool = Fals
             state["history"] = state["history"][-20:]
             state["current"] = plan["release"]
             _write_state(state_dir, state)
+        elif _expected_for(state, plan["release"]) is None:
+            # current release just re-verified against the FULL pin: record that digest
+            for h in reversed(state["history"]):
+                if h["release"] == plan["release"]:
+                    h.update(version=pin["version"], bundle_sha256=pin["bundle_sha256"])
+                    break
+            else:
+                state["history"].append({"release": plan["release"], "activated_at": _now(),
+                                         "channel": pin["channel"], "previous": None,
+                                         "version": pin["version"], "bundle_sha256": pin["bundle_sha256"]})
+            _write_state(state_dir, state)
         plan["applied"] = True
         return plan
     finally:
         fh.close()
 
 
-def _expected_for(state: dict, release: str) -> dict:
-    """Version + full digest recorded when `release` was activated (independent of
-    the release's own lock). Older entries fall back to the name: version + digest12."""
+def _expected_for(state: dict, release: str) -> dict | None:
+    """Version + full digest recorded when `release` was activated, independent of the
+    release's own lock. No record = no trusted digest (never a name-prefix guess)."""
     for h in reversed(state["history"]):
-        if h["release"] == release and h.get("bundle_sha256"):
+        if h["release"] == release and HEX64.fullmatch(str(h.get("bundle_sha256", ""))):
             return {"version": h.get("version"), "bundle_sha256": h["bundle_sha256"]}
-    version, digest12 = release.rsplit("-", 1)
-    return {"version": version, "digest12": digest12}
+    return None
 
 
 def _rollback_plan(state_dir: Path) -> tuple[dict, dict]:
@@ -594,10 +605,10 @@ def _rollback_plan(state_dir: Path) -> tuple[dict, dict]:
         return state, out
     release = state_dir / "releases" / previous
     exp = _expected_for(state, previous)
-    check = verify_release(release, exp if "bundle_sha256" in exp else None)
-    if check["ok"] and "digest12" in exp:
-        check["ok"] = check["version"] == exp["version"] and str(check["bundle_sha256"]).startswith(exp["digest12"])
-    if not release.is_dir() or not check["ok"]:
+    if exp is None:
+        out["problem"] = "no trusted digest recorded for the previous release; refusing"
+        return state, out
+    if not release.is_dir() or not verify_release(release, exp)["ok"]:
         out["problem"] = "previous release missing or corrupt; refusing"
     return state, out
 
@@ -611,7 +622,7 @@ def rollback(state_dir: Path, *, apply: bool = False) -> dict:
         if out.get("problem"):
             return out
         previous = out["rollback_to"]
-        exp = _expected_for(state, previous)
+        exp = _expected_for(state, previous) or {}
         _switch_current(state_dir, previous)
         state["history"].append({"release": previous, "activated_at": _now(), "channel": "rollback",
                                  "previous": state["current"], "version": exp.get("version"),
@@ -667,8 +678,10 @@ def node_status(state_dir: Path) -> dict:
         return {"installed": False, "state_dir_exists": state_dir.exists()}
     release = state_dir / "releases" / state["current"]
     exp = _expected_for(state, state["current"])
-    check = (verify_release(release, exp if "bundle_sha256" in exp else None) if release.is_dir()
-             else {"ok": False, "bad": ["missing release"]})
+    if exp is None:
+        check = {"ok": False, "bad": ["no trusted digest recorded"]}
+    else:
+        check = verify_release(release, exp) if release.is_dir() else {"ok": False, "bad": ["missing release"]}
     link = state_dir / "current"
     link_ok = link.is_symlink() and os.readlink(link) == str(Path("releases") / state["current"])
     last = state["history"][-1] if state["history"] else {}
@@ -694,11 +707,12 @@ def canary(source_root: Path, state_dir: Path, node: str | None = None) -> dict:
 
 
 # ---------------------------------------------------------- native discovery
-# Credentials are stripped so the probe can never reach a model; the provider
-# reads an EMPTY temporary config dir whose only content is a `skills` symlink
-# to the real provider skills dir. Nothing outside the temp dir is written.
-_SECRET_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY",
-               "CODEX_API_KEY")
+# The CLI runs with an ALLOWLISTED environment (no API keys, cloud/provider
+# credentials, Bedrock/Vertex switches, base URLs or tokens of any kind), so the
+# probe can never reach a model; it reads an EMPTY temporary config dir whose
+# only content is a `skills` symlink to the real provider skills dir. Nothing
+# outside the temp dir is written.
+_ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "TZ")
 _CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`\s*$")
 _CODEX_SKILL = re.compile(r"^- ([^:\s][^:]*): .*\(file: (r\d+)/([^)]+)\)\s*$")
 
@@ -713,11 +727,18 @@ def _skill_policy_hidden(skill_dir: Path) -> bool:
         return False
 
 
-def parse_claude_init(line: str) -> list[str]:
-    data = json.loads(line)
-    if data.get("type") != "system" or data.get("subtype") != "init":
-        raise HomeRepoError("claude did not emit an init event")
-    return sorted(str(s) for s in data.get("skills", []))
+def parse_claude_init(line: str) -> list[str] | None:
+    """Skill names from a stream-json `system/init` event; None for any other event."""
+    try:
+        data = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(data, dict) or data.get("type") != "system" or data.get("subtype") != "init":
+        return None
+    skills = data.get("skills")
+    if not isinstance(skills, list) or not all(isinstance(s, str) for s in skills):
+        raise HomeRepoError("claude init event has an invalid skills list")
+    return sorted(skills)
 
 
 def parse_codex_prompt(text: str) -> list[dict]:
@@ -740,10 +761,27 @@ def parse_codex_prompt(text: str) -> list[dict]:
     return out
 
 
-def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | None = None, cwd: Path | None = None,
+def _read_init(proc, deadline: float, max_lines: int = 50) -> list[str]:
+    for _ in range(max_lines):
+        if time.monotonic() > deadline:
+            break
+        line = proc.stdout.readline(1_000_000)
+        if not line:
+            break
+        names = parse_claude_init(line)
+        if names is not None:
+            return names
+    raise HomeRepoError("claude produced no init event (timeout, exit or too much output)")
+
+
+def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | None = None,
                      timeout: float = 60.0) -> dict:
-    """Ask the real provider CLI which skills it loads from provider_home.
-    Read-only; returns which home skills (pfhome-<id>) it actually saw."""
+    """Ask the real provider CLI which skills it loads from provider_home. Read-only:
+    allowlisted env with a temporary HOME/XDG/TMPDIR (no credential of any kind is
+    reachable, so no model call can be authenticated), an empty temporary config dir
+    whose only entry is `skills` -> provider_home, an empty temporary cwd (no project
+    settings, hooks or instructions), user settings only, no MCP servers. The process
+    group is killed on return or timeout and the temp dir removed."""
     if provider not in PROVIDERS:
         raise HomeRepoError(f"provider must be one of {PROVIDERS}")
     exe = shutil.which(provider)
@@ -756,46 +794,73 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
     expected = {s: f"{OWNED_PREFIX}{s}" for s in (manifest or {}).get("skills", [])}
     if not expected:
         return {**out, "ok": False, "problem": "no current release installed"}
-    env = {k: v for k, v in os.environ.items() if k not in _SECRET_ENV}
+    import signal
     import subprocess  # local: keeps module import cheap for the web app
     with tempfile.TemporaryDirectory(prefix="pfhome-discover-") as tmp:
-        cfg = Path(tmp) / "cfg"
-        cfg.mkdir(mode=0o700)
+        base = Path(tmp)
+        cfg, home, work = base / "cfg", base / "home", base / "work"
+        for d in (cfg, home, work):
+            d.mkdir(mode=0o700)
         os.symlink(provider_home.resolve(), cfg / "skills")
-        work = cwd or Path(tmp) / "empty"
-        work.mkdir(exist_ok=True)
+        env = {k: os.environ[k] for k in _ENV_ALLOW if k in os.environ}
+        env.update(HOME=str(home), TMPDIR=tmp, XDG_CONFIG_HOME=str(home / ".config"),
+                   XDG_CACHE_HOME=str(home / ".cache"), XDG_DATA_HOME=str(home / ".local/share"),
+                   XDG_STATE_HOME=str(home / ".local/state"))
+        proc = None
         try:
             if provider == "claude":
                 env["CLAUDE_CONFIG_DIR"] = str(cfg)
                 proc = subprocess.Popen([exe, "-p", "pfhome discovery probe", "--output-format", "stream-json",
-                                         "--verbose", "--max-turns", "1"], cwd=work, env=env, text=True,
+                                         "--verbose", "--max-turns", "1", "--setting-sources", "user",
+                                         "--strict-mcp-config"], cwd=work, env=env, text=True,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL)
+                                        stderr=subprocess.DEVNULL, start_new_session=True)
+                timer = threading.Timer(timeout, lambda: os.killpg(proc.pid, signal.SIGKILL))
+                timer.start()
                 try:
-                    first = proc.stdout.readline() if proc.stdout else ""
+                    names = _read_init(proc, time.monotonic() + timeout)
                 finally:
-                    proc.kill()
-                    proc.wait(timeout=10)
-                names = parse_claude_init(first)
+                    timer.cancel()
                 seen = {s: expected[s] in names for s in expected}
                 out["skills"] = names
+                hidden: list[str] = []
             else:
                 env["CODEX_HOME"] = str(cfg)
-                res = subprocess.run([exe, "debug", "prompt-input", "pfhome discovery probe"], cwd=work, env=env,
-                                     text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
-                entries = parse_codex_prompt(res.stdout)
+                proc = subprocess.Popen([exe, "debug", "prompt-input", "pfhome discovery probe"], cwd=work,
+                                        env=env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, start_new_session=True)
+                try:
+                    stdout, _ = proc.communicate(timeout=timeout)
+                except subprocess.TimeoutExpired as exc:
+                    raise HomeRepoError("codex prompt-input timed out") from exc
+                if proc.returncode != 0:
+                    raise HomeRepoError(f"codex prompt-input exited {proc.returncode}")
+                entries = parse_codex_prompt(stdout[:4_000_000])
                 homes = {str(cfg / "skills"), str(cfg.resolve() / "skills"), str(provider_home.resolve())}
                 seen = {s: any(e["file"].startswith(f"{h}/{link}/") for e in entries for h in homes)
                         for s, link in expected.items()}
                 out["skills"] = sorted({e["name"] for e in entries})
-                hidden = [s for s in expected if not seen[s] and current.exists()
+                # hidden only if the link really exists and points at our skill: never a free pass
+                hidden = [s for s, link in expected.items() if not seen[s]
+                          and (provider_home / link).is_symlink()
+                          and Path(os.readlink(provider_home / link)) == current / ".agents/skills" / s
                           and _skill_policy_hidden(current / ".agents/skills" / s)]
                 out["hidden_by_policy"] = hidden
-                seen.update({s: True for s in hidden})
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             return {**out, "ok": False, "problem": f"{type(exc).__name__}: {exc}"[:300]}
+        finally:
+            if proc is not None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pass
     out["expected"] = sorted(expected.values())
-    out["missing"] = sorted(expected[s] for s, ok in seen.items() if not ok)
+    out["observed"] = sorted(link for s, link in expected.items() if seen[s])
+    out["missing"] = sorted(link for s, link in expected.items() if not seen[s] and s not in hidden)
     out["ok"] = not out["missing"]
     return out
 
@@ -849,6 +914,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 _OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+class FailedMirror:
+    """Stand-in when the mirror is enabled but cannot be built (bad token file...):
+    the checkpoint is still written locally and records the degraded mirror."""
+
+    def __init__(self, detail: str):
+        self.detail = detail
+
+    def send(self, cp: dict) -> dict:
+        return {"status": "error", "detail": self.detail}
 
 
 class MemantoMirror:
