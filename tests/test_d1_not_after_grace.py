@@ -256,3 +256,32 @@ def test_p2_recorded_grace_is_reset_for_the_successor_generation(db, tmp_path):
         assert conn.execute("SELECT fence_grace_seconds FROM orchestration_leases").fetchone()[0] is None
     db.release_lease(KEY, "b", 2)
     assert db.acquire_lease_generation(KEY, "c", 60) == 3  # b never issued a timed fence: no grace
+
+
+def test_owner_guard_2_lease_live_across_v45_migration_records_its_bound_on_issue(tmp_path):
+    """Reconciles #145 guard 2 (owner review at 65711f6) with #143: a lease
+    live across the V45 migration has fence_not_after NULL. #143 issues a timed
+    fence only inside BEGIN IMMEDIATE that first records the bound (and the
+    grace), so a release cannot shorten the successor's wait below it."""
+    import sqlite3
+    path = tmp_path / "legacy.db"
+    Database(path).init()
+    with sqlite3.connect(path) as conn:
+        conn.execute("ALTER TABLE orchestration_leases DROP COLUMN fence_grace_seconds")
+        conn.execute("ALTER TABLE orchestration_leases DROP COLUMN fence_not_after")
+        conn.execute("DELETE FROM schema_migrations WHERE version=45")
+    pre = Database(path)
+    assert pre.acquire_lease_generation(KEY, "a", 120) == 1  # V44 acquire
+    assert pre.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=35) is None  # pre-V45
+    db = Database(path)
+    db.init()  # V45 applied while "a" is live
+    with db.connect() as conn:
+        assert conn.execute("SELECT fence_not_after FROM orchestration_leases").fetchone()[0] is None
+    assert db.lease_fence(KEY, "a") is not None  # v1 unaffected
+    timed = db.lease_fence(KEY, "a", with_not_after=True, takeover_grace_seconds=35)
+    assert timed is not None and timed["not_after"] > time.time() + 60
+    with db.connect() as conn:
+        recorded = conn.execute("SELECT fence_not_after, fence_grace_seconds FROM orchestration_leases").fetchone()
+    assert recorded[0] >= timed["not_after"] and recorded[1] == 35
+    assert db.release_lease(KEY, "a")
+    assert db.acquire_lease_generation(KEY, "b", 120) is None  # recorded bound + grace bind the successor
