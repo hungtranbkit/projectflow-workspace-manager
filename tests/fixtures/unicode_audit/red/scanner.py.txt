@@ -30,7 +30,9 @@ class LineAssembler:
             idx = self._buf.find(b"\n")
             if idx < 0:
                 break
-            line = bytes(self._buf[:idx]).rstrip(b"\r")
+            line = bytes(self._buf[:idx])
+            if line.endswith(b"\r"):
+                line = line[:-1]
             del self._buf[: idx + 1]
             if self._discarding or len(line) > MAX_LINE:
                 self._discarding = False

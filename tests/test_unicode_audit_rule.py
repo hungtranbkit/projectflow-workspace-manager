@@ -5,6 +5,9 @@ GREEN = strict UTF-8 scanner; RED = the original printable-ASCII filter
 (MESFlow ESP32 kiosk lesson, docs/HOME_UNICODE_AUDIT.md). Both pass their
 own ASCII-only unit tests, which is exactly the trap the rule targets."""
 import json
+import shutil
+import subprocess
+import sys
 import types
 import unicodedata
 from pathlib import Path
@@ -142,3 +145,21 @@ def test_regression_suite_detects_reverting_to_ascii_filter():
         test_green_round_trip_preserves_exact_utf8(red)
     with pytest.raises(pytest.fail.Exception):
         test_green_rejects_malformed_or_control_input(red, b"OP\xff-1")
+
+
+def _run_fixture_suite(tmp_path, code_variant: str, tests_variant: str) -> subprocess.CompletedProcess:
+    d = tmp_path / f"{code_variant}-{tests_variant}"
+    d.mkdir()
+    shutil.copyfile(FIX / code_variant / "scanner.py.txt", d / "scanner.py")
+    shutil.copyfile(FIX / tests_variant / "test_scanner.py.txt", d / "test_scanner.py")
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-o", "addopts=",
+                           "--rootdir", str(d), str(d)], capture_output=True, text=True, cwd=d, timeout=120)
+
+
+def test_fixture_suites_green_passes_and_red_ascii_suite_is_blind(tmp_path):
+    assert _run_fixture_suite(tmp_path, "green", "green").returncode == 0
+    # the trap: RED code passes its own ASCII-only tests
+    assert _run_fixture_suite(tmp_path, "red", "red").returncode == 0
+    # negative control: the GREEN regression suite fails on the ASCII filter
+    res = _run_fixture_suite(tmp_path, "red", "green")
+    assert res.returncode == 1 and "GH C TAY" in res.stdout
