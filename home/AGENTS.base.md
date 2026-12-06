@@ -1,4 +1,4 @@
-# ProjectFlow Home — shared agent base rules (v1)
+# ProjectFlow Home — shared agent base rules (v1.1)
 
 These rules are shared by every repository registered in the ProjectFlow
 Home Repo (`config/home_repo/repos.json`). They are a FLOOR, not a ceiling:
@@ -30,3 +30,13 @@ Home Repo (`config/home_repo/repos.json`). They are a FLOOR, not a ceiling:
 7. **No production action without approval.** Deploys, flashing, session
    deletion and merges outside the governance merge scope need the owner's
    explicit approval through the existing callback/governance path.
+8. **Unicode integrity (UNICODE-001) is part of every audit.** Any review,
+   audit or release check touching text across input, QR/barcode/UART,
+   HTTP/JSON, DB, cache/offline replay, search, UI, import/export or logs
+   applies the home skill `unicode-audit` (Claude: `pfhome-unicode-audit`):
+   explicit UTF-8, no ASCII-only filters or silent lossy replacement,
+   Vietnamese NFC/NFD human-text policy kept separate from exact-byte
+   opaque IDs/QR/tokens, malformed input and chunk boundaries tested,
+   ASCII-filter negative control. Report each
+   boundary PASS/FAIL/NOT RUN/N/A; critical identity or workflow corruption
+   is a release blocker. Lesson: `docs/HOME_UNICODE_AUDIT.md`.
