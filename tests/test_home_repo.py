@@ -228,20 +228,20 @@ def test_sync_install_verify_rollback(tmp_path):
     v1 = pin1["version"]
     assert st["installed"] and st["verified"] and st["version"] == v1 and not st["rollback_available"]
     assert stat.S_IMODE((state / "state.json").stat().st_mode) == 0o600
-    pin2 = bump(src, "1.1.0")
+    pin2 = bump(src, "9.1.0")
     hr.install(src, state, pin2, apply=True)
-    assert hr.node_status(state)["version"] == "1.1.0"
-    assert (state / "current/home/AGENTS.base.md").read_text() == "v1.1.0\n"
+    assert hr.node_status(state)["version"] == "9.1.0"
+    assert (state / "current/home/AGENTS.base.md").read_text() == "v9.1.0\n"
     preview = hr.rollback(state)
     assert not preview["applied"] and preview["rollback_to"].startswith(f"{v1}-")
-    assert hr.node_status(state)["version"] == "1.1.0"
+    assert hr.node_status(state)["version"] == "9.1.0"
     assert hr.rollback(state, apply=True)["applied"]
     st = hr.node_status(state)
     assert st["version"] == v1 and st["verified"]
     # re-installing the same pin is idempotent
     hr.install(src, state, pin2, apply=True)
     hr.install(src, state, pin2, apply=True)
-    assert hr.node_status(state)["version"] == "1.1.0"
+    assert hr.node_status(state)["version"] == "9.1.0"
 
 
 def test_sync_refuses_unpinned_or_stale_source(tmp_path):
