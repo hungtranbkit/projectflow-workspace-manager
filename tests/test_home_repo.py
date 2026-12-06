@@ -284,7 +284,8 @@ def test_link_skills_owns_only_its_links(tmp_path):
 # --------------------------------------------------------- native discovery
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys
-LEAK = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_ACCESS_KEY_ID", "GH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BASE_URL")
+LEAK = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_ACCESS_KEY_ID", "GH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BASE_URL",
+        "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK")
 assert not any(k in os.environ for k in LEAK), "credential leaked"
 cfg = os.environ["CLAUDE_CONFIG_DIR"]
 open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "fake.log"), "a").write(cfg + "\n")
@@ -298,7 +299,7 @@ print(json.dumps({"type": "system", "subtype": "init", "skills": names + ["built
 '''
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import os, sys
-assert not any(k in os.environ for k in ("OPENAI_API_KEY", "AWS_ACCESS_KEY_ID", "GH_TOKEN")), "credential leaked"
+assert not any(k in os.environ for k in ("OPENAI_API_KEY", "AWS_ACCESS_KEY_ID", "GH_TOKEN", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK")), "credential/keyring leaked"
 assert sys.argv[1:3] == ["debug", "prompt-input"]
 root = os.path.join(os.environ["CODEX_HOME"], "skills")
 open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "fake.log"), "a").write(os.environ["CODEX_HOME"] + "\n")
@@ -322,6 +323,9 @@ def fake_cli(tmp_path, monkeypatch, name, body):
     for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AWS_ACCESS_KEY_ID", "GH_TOKEN", "ANTHROPIC_BASE_URL"):
         monkeypatch.setenv(k, "fake-secret")
     monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    # keyring / agent sockets: a CLI must not reach the user's secret store
+    for k in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "SSH_AUTH_SOCK"):
+        monkeypatch.setenv(k, str(tmp_path / "secret-socket"))
 
 
 @pytest.mark.parametrize("provider,body", [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)], ids=["claude", "codex"])
@@ -745,3 +749,56 @@ def test_r1_failed_copy_leaves_no_staging(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
     assert [p.name for p in (state / "releases").iterdir()] == [] and not (state / "current").exists()
+
+
+def test_r5_discovery_fails_closed_on_macos(tmp_path, monkeypatch):
+    for provider, body in (("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)):
+        state, home = _installed(tmp_path / provider, provider, body, monkeypatch)
+        monkeypatch.setattr(hr, "_PLATFORM", "darwin")
+        res = hr.native_discovery(provider, home, state_dir=state)
+        assert not res["ok"] and "keychain" in res["problem"]
+        assert not (tmp_path / provider / "fake.log").exists()  # the CLI was never started
+        monkeypatch.setattr(hr, "_PLATFORM", "linux")
+        assert hr.native_discovery(provider, home, state_dir=state)["ok"]
+
+
+@pytest.mark.parametrize("provider,body", [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)], ids=["claude", "codex"])
+def test_r5_skill_counts_only_when_linked_into_the_verified_release(tmp_path, monkeypatch, provider, body):
+    state, home = _installed(tmp_path, provider, body, monkeypatch)
+    link = home / "pfhome-fix-blocker"
+    real = link.resolve()
+    link.unlink()
+    shutil.copytree(real, link)  # same name, but a plain copy outside the verified release
+    res = hr.native_discovery(provider, home, state_dir=state)
+    assert not res["ok"] and res["missing"] == ["pfhome-fix-blocker"]
+    shutil.rmtree(link)
+    other = tmp_path / "elsewhere/fix-blocker"
+    shutil.copytree(real, other)
+    link.symlink_to(other)  # a pfhome-* link that points outside the verified release
+    res = hr.native_discovery(provider, home, state_dir=state)
+    assert not res["ok"] and res["missing"] == ["pfhome-fix-blocker"]
+    if provider == "codex":  # a policy-hidden skill also needs its link into the verified release
+        wl = home / "pfhome-wayfinder"
+        wreal = wl.resolve()
+        wl.unlink()
+        shutil.copytree(wreal, tmp_path / "elsewhere/wayfinder")
+        wl.symlink_to(tmp_path / "elsewhere/wayfinder")
+        res = hr.native_discovery(provider, home, state_dir=state)
+        assert "pfhome-wayfinder" in res["missing"] and res["hidden_by_policy"] == []
+
+
+def test_r5_current_swapped_during_probe_is_refused(tmp_path, monkeypatch):
+    state, home = _installed(tmp_path, "claude", FAKE_CLAUDE, monkeypatch)
+    rec = hr.node_status(state)["current"]
+    other = state / "releases" / "9.9.9-000000000000"
+    shutil.copytree(state / "releases" / rec, other)
+    real_read = hr._read_init
+
+    def swap_then_read(proc, deadline):
+        (state / "current").unlink()
+        (state / "current").symlink_to(Path("releases") / other.name)
+        return real_read(proc, deadline)
+    monkeypatch.setattr(hr, "_read_init", swap_then_read)
+    res = hr.native_discovery("claude", home, state_dir=state)
+    assert not res["ok"] and "changed" in res["problem"]
+    assert res["release"] == rec

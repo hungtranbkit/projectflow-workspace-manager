@@ -26,6 +26,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -784,6 +785,9 @@ def _read_init(proc, deadline: float, max_lines: int = 50) -> list[str]:
     raise HomeRepoError("claude produced no init event (timeout, exit or too much output)")
 
 
+_PLATFORM = sys.platform  # module-level so tests can exercise the macOS refusal
+
+
 def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | None = None,
                      timeout: float = 60.0) -> dict:
     """Ask the real provider CLI which skills it loads from provider_home. Read-only:
@@ -799,15 +803,31 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
                            "read_only": True, "cli": exe}
     if not exe:
         return {**out, "ok": False, "problem": f"{provider} not on PATH"}
-    current = (state_dir or default_state_dir()) / "current"
-    manifest = load_manifest(current) if current.exists() else None
-    expected = {s: f"{OWNED_PREFIX}{s}" for s in (manifest or {}).get("skills", [])}
-    if not expected:
+    if _PLATFORM == "darwin":
+        # macOS CLIs may read credentials from the login keychain, which a temporary
+        # HOME does not hide: isolation cannot be proven there, so fail closed.
+        return {**out, "ok": False, "problem": "macOS: keychain-backed credentials cannot be proven "
+                "isolated; native discovery refused"}
+    state = state_dir or default_state_dir()
+    current = state / "current"
+    if not current.exists():
         return {**out, "ok": False, "problem": "no current release installed"}
     # node_status checks that `current` IS the recorded release and that release
-    # verifies against its recorded full digest; links and manifest use `current`.
-    if not node_status(current.parent).get("verified"):
+    # verifies against its recorded full digest. Everything below uses that one
+    # resolved target; a skill only counts when its link resolves into it.
+    if not node_status(state).get("verified"):
         return {**out, "ok": False, "problem": "installed release not verified against its recorded digest"}
+    target = current.resolve()
+    expected = {s: f"{OWNED_PREFIX}{s}" for s in load_manifest(target).get("skills", [])}
+    if not expected:
+        return {**out, "ok": False, "problem": "no current release installed"}
+
+    def _into_target(s: str) -> bool:
+        link = provider_home / expected[s]
+        try:
+            return link.is_symlink() and link.resolve() == target / ".agents/skills" / s
+        except (OSError, RuntimeError):
+            return False
     if provider == "claude":
         import glob
         managed = [p for p in CLAUDE_MANAGED_PATHS if os.path.lexists(p)]
@@ -881,10 +901,18 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
                     proc.wait(timeout=10)
                 except subprocess.TimeoutExpired:
                     pass
+    seen = {s: seen[s] and _into_target(s) for s in expected}
+    hidden = [s for s in hidden if _into_target(s)]
+    if provider == "codex":
+        out["hidden_by_policy"] = hidden
+    out["release"] = target.name
     out["expected"] = sorted(expected.values())
     out["observed"] = sorted(link for s, link in expected.items() if seen[s])
     out["missing"] = sorted(link for s, link in expected.items() if not seen[s] and s not in hidden)
     out["ok"] = not out["missing"]
+    if current.resolve() != target or not node_status(state).get("verified"):
+        out["ok"] = False
+        out["problem"] = "current release changed or stopped verifying during discovery"
     return out
 
 
