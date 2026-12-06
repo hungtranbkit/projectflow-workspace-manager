@@ -2959,6 +2959,29 @@ def create_app(settings=None):
         return JSONResponse({"ok":True,"policy":pr_governance.POLICY_VERSION,"summary":ledger.summary(),
                              "queue":ledger.queue(include_waiting=show=="all")},headers={"Cache-Control":"no-store"})
 
+    # ---- Agentic Factory DEV preview (OFF unless PROJECTFLOW_AGENTIC_FACTORY_DEV=1) ----
+    # Read model + one disposable "run test task" action over the existing
+    # TmcpDispatchBridge -> TMCP /pf/mcp. See app/services/agentic_factory_dev.py.
+    from app.services import agentic_factory_dev as _afdev
+    _af = _afdev.AgenticFactoryDev(db) if _afdev.enabled() else None
+    app.state.agentic_factory_dev = _af
+    _af_nonce = secrets.token_urlsafe(24)
+    templates.env.globals["agentic_factory_dev_enabled"] = _af is not None
+    @app.get("/agentic-factory",response_class=HTMLResponse)
+    def agentic_factory(request:Request):
+        if _af is None: raise HTTPException(404)
+        return render(request,"agentic_factory.html",snap=_af.snapshot(),health=_af.receiver_health(),nonce=_af_nonce)
+    @app.get("/agentic-factory.json")
+    def agentic_factory_json(request:Request):
+        if _af is None: raise HTTPException(404)
+        return JSONResponse({"health":_af.receiver_health(),**_af.snapshot()},headers={"Cache-Control":"no-store"})
+    @app.post("/agentic-factory/run-test")
+    def agentic_factory_run(request:Request, nonce: str = Form("")):
+        if _af is None: raise HTTPException(404)
+        if not secrets.compare_digest(nonce, _af_nonce): raise HTTPException(403, "bad nonce")
+        tid=_af.start()
+        return RedirectResponse(f"/agentic-factory#task-{tid}",303)
+
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
         rows=_filter_rows(db.all("SELECT s.*,w.agent workspace_agent,w.role,w.repository_id,r.repo_name,w.task_id tid,t.title task_title FROM agent_sessions s "

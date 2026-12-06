@@ -1,3 +1,13 @@
+## 2026-12-06 (latest): Agentic Factory DEV preview running on Dell (task dt_4d16eac64831410d, recovers dt_348828ae405b48c2)
+
+- **Branch** `agent/claude/agentic-factory-dev-20261206`, based on PF #150 head `686befb` (stack #148/#144 + `/pf/mcp` client). Receiver: TMCP #174 head `03031d1` (detached worktree `~/worktrees/tmcp-pf-surface-dev-20261206`). Codex's earlier worktrees `~/worktrees/{pf,tmcp}-dev-preview-dt-348828ae` (clean, local commits 2cc68e5 / 6f2e3e8, unpushed) were left untouched.
+- **Added:** `app/services/agentic_factory_dev.py` (DEV driver over the existing `TmcpDispatchBridge` + `pf_surface_turn`), `/agentic-factory` page + JSON + nonce-protected "Run test task" in `app/main.py`, nav item in `base.html`, template `agentic_factory.html`, `scripts/agentic_factory_dev/{dev.sh,tmcp_dev_surface.py}`, tests `tests/test_agentic_factory_dev.py`, doc `docs/AGENTIC_FACTORY_DEV.md` (evidence, start/stop, SSH forward).
+- **Flags:** new `PROJECTFLOW_AGENTIC_FACTORY_DEV=1` gates everything (404 + hidden nav otherwise). `PROJECTFLOW_TMCP_BRIDGE`, stable holder and fence v2 remain OFF; `main.py` still injects no bridge into `AutonomousExecutionService`.
+- **Running (DEV, user transient units):** `af-dev-tmcp` 127.0.0.1:18871/pf/mcp, `af-dev-pf` 127.0.0.1:18872/agentic-factory. State under `~/.local/share/agentic-factory-dev/runtime` (DB, ledger, repos, 0600 staging token, private tmux socket `af-dev-agentic-factory`). Units do not survive reboot: rerun `dev.sh start`.
+- **Mode:** `DEV_SHELL_EXECUTOR` (shell command in a bash pane, no LLM, so no context/usage). Two disposable tasks reached DONE with exact attributed commits and a no-resend same-key re-dispatch (see doc).
+- **Tests:** scoped suite 210 passed / 0 failed in the DEV venv. Browser verified via Playwright container.
+- **Next:** admin review of the #150 stack, then wire `_launch_via_tmcp`; add a real agent lane with usage reporting.
+
 ## 2026-12-04 (latest): bridge fix after Codex review dt_050f969d0b064717 (task dt_d145190a215f4a4f)
 
 - **Fencing.** A local lease re-check cannot fence a distributed send, so the bridge now sends input only with all three of:
