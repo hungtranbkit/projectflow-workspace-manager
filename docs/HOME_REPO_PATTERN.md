@@ -87,7 +87,7 @@ credentials (verified on Dell). Claude discovery refuses to start when managed p
 Claude `--setting-sources user --strict-mcp-config`, and an EMPTY temporary `CLAUDE_CONFIG_DIR` /
 `CODEX_HOME` pointing at `DIR` through a `skills` symlink; process group killed on return/timeout, and reads Claude's `system/init` event (`skills`) or
 `codex debug prompt-input` (`### Available skills`). No login, no model turn, nothing written outside the
-temp dir. `ok` = every installed home skill is seen.
+temp dir. Keyring/agent sockets (`DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`, `SSH_AUTH_SOCK`) are never passed. On macOS discovery is refused for both CLIs: keychain-backed credentials are not hidden by a temporary HOME, so isolation cannot be proven (fail closed). `current` must be the recorded release and verify against its full digest; that one resolved release is the probe target, and it is re-checked after the probe (a swap fails the run). The CLI never reads `DIR` itself: it gets a probe view built at validation time, where each home skill whose `pfhome-<id>` link resolves into the verified release is linked straight to that release dir and other entries to their resolved paths, so a link changed during the probe cannot change what is loaded. `ok` = every installed home skill is seen through a `pfhome-<id>` link that resolves into that verified release (a same-named copy or a link elsewhere counts as missing; Codex policy-hidden skills need the same link).
 
 Verified on Dell (Claude Code 2.1.337, codex-cli 0.171.0) against a temp install:
 - Both CLIs follow directory symlinks (`pfhome-<id>` → `current/.agents/skills/<id>`).
