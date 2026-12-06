@@ -10,6 +10,10 @@ Home Repo (`config/home_repo/repos.json`). They are a FLOOR, not a ceiling:
 2. **Read order at task start:** repository `AGENTS.md`/`CLAUDE.md` →
    `PROJECT_CONTEXT.md` (if present) → the task → this base → home skills.
    Live code, git state, CI and runtime evidence beat any note or memory.
+   Home skills are installed per node as `pfhome-<id>` (Claude lists them by
+   that name; Codex lists them by the skill's own name, so inside a
+   repository that ships a skill with the same id you may see it twice).
+   When a repository has its own copy of a skill, use the repository copy.
 3. **One agent, one branch, one worktree.** Never write the canonical
    checkout of a managed repository; never force-push, reset or merge `main`.
 4. **No secrets in repositories.** Tokens, passwords, private keys and

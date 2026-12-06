@@ -42,7 +42,10 @@ Avoided overlap: no change to the orchestration/fence/bridge stack (PF #137–#1
    rejected); the overlay cannot change a repo's GitHub identity or relax `automation`.
 3. `automation` in the public registry must agree with governance policy
    (`validate` and a test enforce it).
-4. A repo-native skill with the same id shadows the home skill.
+4. A repo-native skill with the same id is NOT hidden natively (verified 2026-12-06, see below):
+   Claude lists the home copy as `pfhome-<id>` beside the repo's `<id>`; Codex names skills from the
+   SKILL.md frontmatter, so inside such a repo it lists `<id>` twice (repo root first). The shared base
+   rule says to use the repository copy; the two copies are the same file while the repo pins the same version.
 
 ### Context loading (Claude / Codex)
 `scripts/home_repo.py context <repo> --provider claude|codex [--json] [--memory]`.
@@ -56,7 +59,8 @@ python scripts/home_repo.py canary [--node N]          # read-only, writes nothi
 python scripts/home_repo.py sync --node N              # dry-run plan
 python scripts/home_repo.py sync --node N --apply      # install pinned release
 python scripts/home_repo.py rollback [--apply]
-python scripts/home_repo.py link-skills --provider-home ~/.claude/skills [--apply]
+python scripts/home_repo.py link-skills --provider-home ~/.claude/skills [--apply]   # and ~/.codex/skills
+python scripts/home_repo.py discover --provider claude --provider-home ~/.claude/skills
 ```
 State: `~/.local/share/projectflow-home/` (`PROJECTFLOW_HOME_STATE`): `releases/<version>-<digest12>/`,
 `current` → atomic symlink swap, `state.json` (0600) with history. Sync refuses a source
@@ -66,6 +70,21 @@ re-verified before activation. Rollback re-verifies the previous release and ref
 touches an entry it does not own. A running agent session is not touched; new skills are seen by new sessions.
 
 Bump a version: edit `home/`, `lock --write`, copy the digest into `pins.json`, PR + CI.
+
+### Native discovery (what Claude / Codex actually load)
+`python scripts/home_repo.py discover --provider claude|codex --provider-home DIR [--cwd REPO]` asks the
+real CLI, read-only: it strips credential env vars, points an EMPTY temporary `CLAUDE_CONFIG_DIR` /
+`CODEX_HOME` at `DIR` through a `skills` symlink, and reads Claude's `system/init` event (`skills`) or
+`codex debug prompt-input` (`### Available skills`). No login, no model turn, nothing written outside the
+temp dir. `ok` = every installed home skill is seen.
+
+Verified on Dell (Claude Code 2.1.337, codex-cli 0.171.0) against a temp install:
+- Both CLIs follow directory symlinks (`pfhome-<id>` → `current/.agents/skills/<id>`).
+- Claude names skills by directory (`pfhome-fix-blocker`); Codex by frontmatter (`fix-blocker`).
+- Codex hides `wayfinder` from the model list because its `agents/openai.yaml` sets
+  `allow_implicit_invocation: false` (operator-invoked by design); `discover` reports it as
+  `hidden_by_policy`, not missing. Claude still lists it (as a slash command; `disable-model-invocation`).
+- Provider homes: Claude `~/.claude/skills`, Codex `~/.codex/skills` (`$CODEX_HOME/skills`).
 
 ### Checkpoint / handoff / Memanto
 `scripts/home_repo.py checkpoint FILE|-` takes the `templates/agent-handoff.md` fields plus `repo` (registry id)
