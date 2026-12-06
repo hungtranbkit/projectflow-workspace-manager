@@ -23,6 +23,7 @@ case "$tier" in
       tests/test_pr100_followup_boundaries.py \
       tests/test_pr_governance.py \
       tests/test_home_repo.py \
+      tests/test_unicode_audit_rule.py \
       "$@"
     ;;
   remaining)
