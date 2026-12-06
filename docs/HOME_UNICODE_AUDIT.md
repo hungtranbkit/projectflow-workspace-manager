@@ -68,3 +68,13 @@ Known nits: after `rollback` to a bundle without the skill, a `pfhome-unicode-au
   - Fixed: the test now scans a CP1252 double-encoded payload and a U+FFFD payload.
   - Both are kept as exact opaque bytes, detected as mojibake, and never match the true key.
   - The re-review of the fixed head is posted on PR #149.
+
+### Re-verification after merging PR #146 `0f9e275` (r5–r6, bundle 1.0.3) at `822becb`
+
+- `validate`: ok. Fast tier: 245 passed.
+- Regression set (now also `test_action_feedback.py`): 295 passed, 1 failed. The failure, `test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning`, also fails 3/3 on the #146 base `0f9e275` on Dell (Docker sandbox environment). It is pre-existing and not caused by this PR.
+- Temp canary with the previous bundle 1.0.3 from `0f9e275`: tamper refused, rollback applied, corrupt previous release refused.
+- `discover`: Claude and Codex both ok, missing [].
+- Blind home cells:
+  - Claude: RED gives MERGE_BLOCKED, GREEN gives MERGE_OK, both citing `pfhome-unicode-audit`.
+  - Codex: RED gives MERGE_BLOCKED, GREEN gives MERGE_OK, citing `unicode-audit` / UNICODE-001.
