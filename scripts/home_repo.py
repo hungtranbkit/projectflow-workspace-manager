@@ -8,7 +8,7 @@
   sync [--node N|--channel C] [--apply]   install pinned bundle, switch current
   rollback [--apply]                switch current back to the previous release
   link-skills --provider-home DIR [--apply]  pfhome-<id> symlinks via current
-  discover --provider P --provider-home DIR [--cwd D]  which home skills the real CLI loads (read-only)
+  discover --provider P --provider-home DIR  which home skills the real CLI loads (read-only)
   checkpoint FILE|-                 write a handoff checkpoint (+ Memanto if enabled)
   status                            read-only dashboard view as JSON
 
@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("link-skills"); p.add_argument("--provider-home", type=Path, required=True)
     p.add_argument("--apply", action="store_true")
     p = sub.add_parser("discover"); p.add_argument("--provider", choices=hr.PROVIDERS, required=True)
-    p.add_argument("--provider-home", type=Path, required=True); p.add_argument("--cwd", type=Path)
+    p.add_argument("--provider-home", type=Path, required=True)
     p = sub.add_parser("checkpoint"); p.add_argument("file")
     sub.add_parser("status")
     a = ap.parse_args(argv)
@@ -96,11 +96,15 @@ def main(argv: list[str] | None = None) -> int:
             res = hr.link_skills(state, a.provider_home.expanduser(), apply=a.apply)
             return _out(res, 1 if res.get("problem") or res.get("conflicts") else 0)
         if a.cmd == "discover":
-            res = hr.native_discovery(a.provider, a.provider_home.expanduser(), state_dir=state, cwd=a.cwd)
+            res = hr.native_discovery(a.provider, a.provider_home.expanduser(), state_dir=state)
             return _out(res, 0 if res["ok"] else 1)
         if a.cmd == "checkpoint":
             raw = sys.stdin.read() if a.file == "-" else Path(a.file).read_text(encoding="utf-8")
-            res = hr.write_checkpoint(json.loads(raw), state, mirror=hr.MemantoMirror.from_env())
+            try:
+                mirror = hr.MemantoMirror.from_env()
+            except Exception as exc:  # noqa: BLE001 - never lose the local checkpoint to mirror setup
+                mirror = hr.FailedMirror(f"mirror setup failed: {type(exc).__name__}")
+            res = hr.write_checkpoint(json.loads(raw), state, mirror=mirror)
             return _out(res)
         if a.cmd == "status":
             return _out(hr.status_view(root, state))

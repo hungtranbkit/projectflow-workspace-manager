@@ -1,5 +1,5 @@
 {
- "bundle_sha256": "c39cd5dda8f5fc1afd97654c0a74fef3b95a68a35bf55a9eeb1671e6761c1b79",
+ "bundle_sha256": "4976f703d48c0663adf59356418340c541955a9a5d606b36879cc3ad706566f7",
  "files": {
   ".agents/skills/esp32-acceptance/SKILL.md": "00fedbebe192282453c0e909e3a39502f385dc554ce86a4db2388fcd7f97d5ee",
   ".agents/skills/fix-blocker/SKILL.md": "a2b84c6bce242d9332c860e73cd6b997ce5d0ae5e1d358d2ed84c55389023def",
@@ -11,11 +11,11 @@
   ".agents/skills/wayfinder/SKILL.md": "8fee84b48c4e911a867b72582505119823056c89fa3e30c05dd9b9ff8dc7d514",
   ".agents/skills/wayfinder/UPSTREAM.json": "196ca7725091dcc97c8bab4073c7e534935b4f9fe21adc70bb0b8915eda0dae7",
   ".agents/skills/wayfinder/agents/openai.yaml": "88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073",
-  "app/services/home_repo.py": "7271f2acd10d3479820d74c5b6391fcad3cd7db5bd6b307f1187d4eff7464a41",
+  "app/services/home_repo.py": "cdf423ab7c350f83fc506452e1c16a51fc06b75a705e417c417d0a6ad0538b47",
   "home/AGENTS.base.md": "69dae84dc4019e69e9b54eeef3312d431f75ab0b0ab07cccdb94f6ef48749f9e",
   "home/HOME.json": "b3f8386e75bd72587decfe580294fda04b7a225a6ae0064ac60c33011f9e3642",
   "home/policies/agent-baseline.json": "4f1659967b547f968334766dad2673af68479548e2e000c92f2b3e4eaadd7b7a",
-  "scripts/home_repo.py": "691ca2143b000fdd0e39c667c87b2642e7b50daa515e904940faefd4838b6a7d",
+  "scripts/home_repo.py": "cd471b9c4f1416bf7348b89b2cd0e1e19075fa302776a55e8caf6548298a1682",
   "templates/agent-handoff.md": "951593c6ebe8675923cb6365adfef3396db6a1aa3b9911315f1b9ce558084fdf"
  },
  "name": "projectflow-home",

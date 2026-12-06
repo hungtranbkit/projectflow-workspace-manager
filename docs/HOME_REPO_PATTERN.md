@@ -79,9 +79,13 @@ touches an entry it does not own. A running agent session is not touched; new sk
 Bump a version: edit `home/`, `lock --write`, copy the digest into `pins.json`, PR + CI.
 
 ### Native discovery (what Claude / Codex actually load)
-`python scripts/home_repo.py discover --provider claude|codex --provider-home DIR [--cwd REPO]` asks the
-real CLI, read-only: it strips credential env vars, points an EMPTY temporary `CLAUDE_CONFIG_DIR` /
-`CODEX_HOME` at `DIR` through a `skills` symlink, and reads Claude's `system/init` event (`skills`) or
+`python scripts/home_repo.py discover --provider claude|codex --provider-home DIR` asks the
+real CLI, read-only: allowlisted env with a temporary HOME/XDG/TMPDIR (no credential is reachable), and the Claude
+prompt is `/cost`, a local command: init event + local answer, 0 turns / 0 tokens / 0 ms API even with real
+credentials (verified on Dell). Claude discovery refuses to start when managed policy exists
+(`/etc/claude-code`, macOS `ClaudeCode` dir or MDM `com.anthropic.claudecode` profile), an empty temporary cwd (no project settings/hooks),
+Claude `--setting-sources user --strict-mcp-config`, and an EMPTY temporary `CLAUDE_CONFIG_DIR` /
+`CODEX_HOME` pointing at `DIR` through a `skills` symlink; process group killed on return/timeout, and reads Claude's `system/init` event (`skills`) or
 `codex debug prompt-input` (`### Available skills`). No login, no model turn, nothing written outside the
 temp dir. `ok` = every installed home skill is seen.
 

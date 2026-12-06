@@ -284,18 +284,24 @@ def test_link_skills_owns_only_its_links(tmp_path):
 # --------------------------------------------------------- native discovery
 FAKE_CLAUDE = r'''#!/usr/bin/env python3
 import json, os, sys
-assert not any(k in os.environ for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN")), "credential leaked"
+LEAK = ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_ACCESS_KEY_ID", "GH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_BASE_URL")
+assert not any(k in os.environ for k in LEAK), "credential leaked"
 cfg = os.environ["CLAUDE_CONFIG_DIR"]
-open(os.environ["FAKE_LOG"], "a").write(cfg + "\n")
+open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "fake.log"), "a").write(cfg + "\n")
+assert os.environ["HOME"].startswith(os.path.dirname(cfg)), "real HOME leaked"
+assert "--setting-sources" in sys.argv and "--strict-mcp-config" in sys.argv
+assert sys.argv[sys.argv.index("-p") + 1] == "/cost", "probe must be a local command (no model turn)"
+assert not os.listdir(os.getcwd()), "cwd must be an empty temp dir"
 names = sorted(os.listdir(os.path.join(cfg, "skills")))
+print(json.dumps({"type": "system", "subtype": "ui_invalidate"}), flush=True)
 print(json.dumps({"type": "system", "subtype": "init", "skills": names + ["builtin"]}), flush=True)
 '''
 FAKE_CODEX = r'''#!/usr/bin/env python3
 import os, sys
-assert "OPENAI_API_KEY" not in os.environ, "credential leaked"
+assert not any(k in os.environ for k in ("OPENAI_API_KEY", "AWS_ACCESS_KEY_ID", "GH_TOKEN")), "credential leaked"
 assert sys.argv[1:3] == ["debug", "prompt-input"]
 root = os.path.join(os.environ["CODEX_HOME"], "skills")
-open(os.environ["FAKE_LOG"], "a").write(os.environ["CODEX_HOME"] + "\n")
+open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "fake.log"), "a").write(os.environ["CODEX_HOME"] + "\n")
 lines = ["### Skill roots", "- `r0` = `%s`" % root, "### Available skills"]
 for d in sorted(os.listdir(root)):
     if d.endswith("wayfinder"):
@@ -313,9 +319,9 @@ def fake_cli(tmp_path, monkeypatch, name, body):
     exe.write_text(body.replace("#!/usr/bin/env python3", "#!" + sys.executable, 1))
     exe.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_LOG", str(tmp_path / "fake.log"))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-fake")
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-fake")
+    for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "AWS_ACCESS_KEY_ID", "GH_TOKEN", "ANTHROPIC_BASE_URL"):
+        monkeypatch.setenv(k, "fake-secret")
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
 
 
 @pytest.mark.parametrize("provider,body", [("claude", FAKE_CLAUDE), ("codex", FAKE_CODEX)], ids=["claude", "codex"])
@@ -340,15 +346,120 @@ def test_native_discovery_sees_linked_skills_without_credentials(tmp_path, monke
     assert not res["ok"] and res["missing"] == ["pfhome-fix-blocker"]
 
 
+def test_native_discovery_silent_cli_times_out(tmp_path, monkeypatch):
+    src, state, home = copy_source(tmp_path), tmp_path / "node", tmp_path / "skills"
+    fake_cli(tmp_path, monkeypatch, "claude", "#!/usr/bin/env python3\nimport time\ntime.sleep(30)\n")
+    hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
+    hr.link_skills(state, home, apply=True)
+    res = hr.native_discovery("claude", home, state_dir=state, timeout=1)
+    assert not res["ok"] and "no init event" in res["problem"]
+
+
 def test_native_discovery_reports_missing_cli_and_bad_output(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", str(tmp_path / "nothing"))
     res = hr.native_discovery("codex", tmp_path, state_dir=tmp_path / "node")
     assert not res["ok"] and "not on PATH" in res["problem"]
     with pytest.raises(hr.HomeRepoError):
         hr.native_discovery("gemini", tmp_path)
-    with pytest.raises(hr.HomeRepoError):
-        hr.parse_claude_init('{"type": "assistant"}')
+    assert hr.parse_claude_init('{"type": "assistant"}') is None
+    assert hr.parse_claude_init("[]") is None and hr.parse_claude_init("null") is None
+    assert hr.parse_claude_init("not json") is None
+    for bad in ('{"type":"system","subtype":"init","skills":null}', '{"type":"system","subtype":"init","skills":[{"a":1}]}'):
+        with pytest.raises(hr.HomeRepoError):
+            hr.parse_claude_init(bad)
     assert hr.parse_codex_prompt("no skills here") == []
+
+
+def _installed(tmp_path, provider, body, monkeypatch):
+    src, state, home = copy_source(tmp_path), tmp_path / "node", tmp_path / f"{provider}-skills"
+    fake_cli(tmp_path, monkeypatch, provider, body)
+    hr.install(src, state, hr.pin_for(src, "dell-linux"), apply=True)
+    hr.link_skills(state, home, apply=True)
+    return state, home
+
+
+def test_r2_codex_nonzero_exit_and_missing_hidden_link_fail(tmp_path, monkeypatch):
+    state, home = _installed(tmp_path, "codex", FAKE_CODEX + "\nsys.exit(int(open(os.path.join(os.path.dirname(os.path.realpath(__file__)), 'rc')).read()))\n",
+                             monkeypatch)
+    rc = tmp_path / "bin/rc"
+    rc.write_text("1")
+    res = hr.native_discovery("codex", home, state_dir=state)
+    assert not res["ok"] and "exited 1" in res["problem"]
+    rc.write_text("0")
+    assert hr.native_discovery("codex", home, state_dir=state)["ok"]
+    skill_md = state / "current/.agents/skills/wayfinder/SKILL.md"
+    real_md = skill_md.resolve()
+    saved = real_md.read_bytes()
+    real_md.unlink()  # policy-hidden skill without SKILL.md: release no longer verifies -> refused
+    res = hr.native_discovery("codex", home, state_dir=state)
+    assert not res["ok"] and "not verified" in res["problem"]
+    real_md.write_bytes(saved)
+    assert hr.native_discovery("codex", home, state_dir=state)["ok"]
+    (home / "pfhome-wayfinder").unlink()  # policy-hidden skill whose link is gone: missing, not hidden
+    res = hr.native_discovery("codex", home, state_dir=state)
+    assert not res["ok"] and res["missing"] == ["pfhome-wayfinder"] and res["hidden_by_policy"] == []
+
+
+def test_r3_managed_claude_settings_refuse_discovery(tmp_path, monkeypatch):
+    state, home = _installed(tmp_path, "claude", FAKE_CLAUDE, monkeypatch)
+    managed = tmp_path / "etc-claude-code"
+    managed.mkdir()
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_PATHS", (str(managed),))
+    res = hr.native_discovery("claude", home, state_dir=state)
+    assert not res["ok"] and "managed Claude settings" in res["problem"]
+    assert not (tmp_path / "fake.log").exists()  # the CLI was never started
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_PATHS", (str(tmp_path / "absent"),))
+    mdm = tmp_path / "Managed Preferences/someuser"
+    mdm.mkdir(parents=True)
+    (mdm / "com.anthropic.claudecode.plist").write_text("<plist/>")
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_GLOBS", (str(tmp_path / "Managed Preferences/*/com.anthropic.claudecode.plist"),))
+    assert "managed Claude settings" in hr.native_discovery("claude", home, state_dir=state)["problem"]
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_GLOBS", ())
+    assert hr.native_discovery("claude", home, state_dir=state)["ok"]
+
+
+def test_r4_discovery_refuses_when_current_is_not_the_recorded_release(tmp_path, monkeypatch):
+    state, home = _installed(tmp_path, "claude", FAKE_CLAUDE, monkeypatch)
+    rec = hr.node_status(state)["current"]
+    other = state / "releases" / "9.9.9-000000000000"
+    shutil.copytree(state / "releases" / rec, other)
+    (other / "home/AGENTS.base.md").write_text("altered\n")
+    hr.write_lock(other)
+    (state / "current").unlink()
+    (state / "current").symlink_to(Path("releases") / other.name)  # swapped behind state.json's back
+    res = hr.native_discovery("claude", home, state_dir=state)
+    assert not res["ok"] and "not verified" in res["problem"]
+
+
+def test_r2_history_without_full_digest_is_not_trusted(tmp_path):
+    src, state = copy_source(tmp_path), tmp_path / "node"
+    pin = hr.pin_for(src, "dell-linux")
+    hr.install(src, state, pin, apply=True)
+    hr.install(src, state, bump(src, "4.0.0"), apply=True)
+    st = json.loads((state / "state.json").read_text())
+    for h in st["history"]:
+        h.pop("bundle_sha256"); h.pop("version")
+    (state / "state.json").write_text(json.dumps(st))
+    assert not hr.node_status(state)["verified"]
+    res = hr.rollback(state, apply=True)
+    assert not res["applied"] and "no trusted digest" in res["problem"]
+    hr.install(src, state, bump(src, "4.0.0"), apply=True)
+    assert hr.node_status(state)["verified"]  # re-sync verified against the full pin and recorded it
+
+
+def test_r2_cli_checkpoint_survives_broken_mirror_setup(tmp_path, monkeypatch):
+    token = tmp_path / "tok"
+    token.write_bytes(b"\xff\xfe\x00bad")
+    monkeypatch.setenv(hr.MEMANTO_FLAG, "1")
+    monkeypatch.setenv("PROJECTFLOW_HOME_MEMANTO_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("PROJECTFLOW_HOME_MEMANTO_TOKEN_FILE", str(token))
+    f = tmp_path / "cp.json"
+    f.write_text(json.dumps(cp()))
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import home_repo as cli
+    assert cli.main(["--state-dir", str(tmp_path / "s"), "checkpoint", str(f)]) == 0
+    latest = hr.latest_checkpoint(tmp_path / "s")
+    assert latest["head_sha"] == HEAD and latest["memanto"] == "error"
 
 
 # --------------------------------------------------------------- checkpoint
