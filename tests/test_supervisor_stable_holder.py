@@ -251,7 +251,7 @@ def test_release_never_happens_under_a_running_tick(db):
     t.start()
     assert entered.wait(5)
     assert svc.release_supervisor_holder(timeout=0.1) is False
-    assert lease_row(db)["expires_at"] > time.time()
+    assert lease_row(db)["expires_at"] > time.time(), "never released under the running tick"
     release.set()
     t.join(5)
     assert svc.release_supervisor_holder() is True
@@ -394,3 +394,59 @@ def test_p1_shutdown_stops_the_worker_before_releasing(git_repo, tmp_path, monke
         assert order == ["worker_stopped", "released"]
     finally:
         cleanup_test_client(test_client)
+
+
+# -- Codex re-review of #148 at be88ab1 ------------------------------------------------------
+
+def test_p1_heartbeat_survives_a_transient_database_error(db, monkeypatch):
+    svc = service(db, ttl=0.6, interval=0.2)
+    svc.scheduled_reconcile_tick()
+    real_renew, failures = db.renew_lease, [2]
+
+    def flaky(*args, **kwargs):
+        if failures[0] > 0:
+            failures[0] -= 1
+            raise __import__("sqlite3").OperationalError("database is locked")
+        return real_renew(*args, **kwargs)
+
+    monkeypatch.setattr(db, "renew_lease", flaky)
+    time.sleep(1.3)  # > 2 TTLs with no tick: only the heartbeat keeps the lease
+    assert svc._supervisor_holder_state.heartbeat_thread.is_alive()
+    assert svc.scheduled_reconcile_tick()["outcome"] == "TICKED"
+    assert [f["generation"] for f in svc.dispatches] == [1, 1]
+    freeze(svc)
+
+
+def test_p1_a_dead_heartbeat_is_restarted_by_the_next_renewal(db):
+    svc = service(db, ttl=0.6, interval=0.2)
+    svc.scheduled_reconcile_tick()
+    freeze(svc)  # the heartbeat thread is gone
+    assert svc.scheduled_reconcile_tick()["outcome"] == "TICKED"  # renews in time and restarts it
+    assert svc._supervisor_holder_state.heartbeat_thread.is_alive()
+    time.sleep(1.3)
+    assert svc.scheduled_reconcile_tick()["outcome"] == "TICKED"
+    assert [f["generation"] for f in svc.dispatches] == [1, 1, 1]
+    freeze(svc)
+
+
+def test_p2_shutdown_timeout_stops_renewal_without_releasing(db):
+    svc = service(db, ttl=0.6, interval=0.2)
+    entered, release = threading.Event(), threading.Event()
+    original = svc._tick_actions
+
+    def blocking(change_id=None):
+        entered.set()
+        release.wait(5)
+        return original(change_id)
+
+    svc._tick_actions = blocking
+    t = threading.Thread(target=svc.scheduled_reconcile_tick)
+    t.start()
+    assert entered.wait(5)
+    assert svc.release_supervisor_holder(timeout=0.1) is False
+    assert lease_row(db)["expires_at"] > time.time(), "not released under the running tick"
+    time.sleep(1.0)  # > TTL: no heartbeat renewed it
+    assert lease_row(db)["expires_at"] < time.time(), "the lease lapses after its TTL"
+    release.set()
+    t.join(5)
+    assert svc.scheduled_reconcile_tick() == {"outcome": "LEASE_RELEASED"}

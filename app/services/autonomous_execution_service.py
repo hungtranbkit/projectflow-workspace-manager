@@ -452,6 +452,7 @@ class AutonomousExecutionService:
                 return None, "LEASE_RELEASED"
             if holder.generation is not None:
                 if self.db.renew_lease(key, holder.holder_id, holder.generation, ttl):
+                    self._start_lease_heartbeat(holder)  # restarts a heartbeat that died
                     return holder.holder_id, None
                 lost, holder.generation = holder.generation, None
                 self.db.event("system", 0, "SUPERVISOR_LEASE_LOST", f"generation={lost}")
@@ -479,7 +480,13 @@ class AutonomousExecutionService:
 
         def beat():
             while not holder.heartbeat_stop.wait(period):
-                self._lease_heartbeat_once(holder)
+                try:
+                    self._lease_heartbeat_once(holder)
+                except Exception as exc:  # a transient DB error must not end the heartbeat
+                    try:
+                        self.db.event("system", 0, "SUPERVISOR_HEARTBEAT_ERROR", "error=" + type(exc).__name__)
+                    except Exception:  # noqa: BLE001 -- the DB itself may be the problem
+                        pass
 
         holder.heartbeat_thread = threading.Thread(target=beat, name="pf-supervisor-lease-heartbeat",
                                                    daemon=True)
@@ -509,6 +516,13 @@ class AutonomousExecutionService:
         if holder is None:
             return False
         if not holder.tick_lock.acquire(timeout=timeout):
+            # A tick is still running: never release under it, but stop
+            # renewing, so the lease lapses after its TTL (+ grace) as the
+            # shutdown contract promises, and never re-acquire.
+            with holder.state_lock:
+                holder.closed = True
+                holder.heartbeat_stop.set()
+            self.db.event("system", 0, "SUPERVISOR_LEASE_RELEASE_DEFERRED", "reason=TICK_RUNNING")
             return False
         try:
             with holder.state_lock:
