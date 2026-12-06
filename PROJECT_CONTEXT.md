@@ -1,3 +1,15 @@
+## 2026-12-06 (latest): Agentic Factory DEV hardened for daily use (task dt_75495c7cbd63494a, PR #151)
+
+- **Persistent user units**, enabled, linger=yes: `af-dev-tmux` (private tmux server), `af-dev-tmcp` (127.0.0.1:18871 /pf/mcp), `af-dev-pf` (127.0.0.1 + tailnet 100.81.85.120 :18872, `AUTH_MODE=required`). They are written and managed by `scripts/agentic_factory_dev/dev.sh install|status|restart|uninstall|login-link`. State and 0600 secrets live under `~/.local/share/agentic-factory-dev/runtime`.
+- **iPhone access** reuses the existing tailnet; nothing new was opened. Sign-in is PF's magic-link, minted by `pf_login_link.py` into a 0600 file. Access logs redact `token=`. Not yet tested on a real iPhone (emulation only).
+- **Real agent lane `DEV_REAL_AGENT`.**
+  - Claude: acceptEdits plus a git-only Bash allowlist.
+  - Codex: `-a never -s workspace-write`, with a separate git dir as the only extra writable root. No sandbox bypass.
+  - Prompts are fixed templates. Shell stays a separate fallback lane.
+  - Runs are serialized, and the D1 lease is renewed while an agent works. Stable holder and fence v2 are NOT required and stay OFF.
+- **Evidence:** Claude task #4 `dt_f6b4b15665694cfb` → `5d3ba45`; Codex task #5 `dt_efa963ab519640a2` → `2835f75`. Each has 1 attributed commit, including after a simulated boot and a replay. Claude task #3 is honestly BLOCKED (approval prompt). Details are in `docs/AGENTIC_FACTORY_DEV.md`.
+- **Next:** test on a real iPhone; wire `_launch_via_tmcp` after the #150 stack review.
+
 ## 2026-12-06 (latest): Agentic Factory DEV preview running on Dell (task dt_4d16eac64831410d, recovers dt_348828ae405b48c2)
 
 - **Branch** `agent/claude/agentic-factory-dev-20261206`, based on PF #150 head `686befb` (stack #148/#144 + `/pf/mcp` client). Receiver: TMCP #174 head `03031d1` (detached worktree `~/worktrees/tmcp-pf-surface-dev-20261206`). Codex's earlier worktrees `~/worktrees/{pf,tmcp}-dev-preview-dt-348828ae` (clean, local commits 2cc68e5 / 6f2e3e8, unpushed) were left untouched.

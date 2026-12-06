@@ -83,3 +83,105 @@ def test_route_hidden_when_off(client):
     assert client.get("/agentic-factory").status_code == 404
     assert client.post("/agentic-factory/run-test", data={"nonce": "x"}).status_code == 404
     assert "Agentic Factory" not in client.get("/").text
+
+
+# ---- real-agent lane (DEV_REAL_AGENT) ---------------------------------------
+
+@pytest.mark.parametrize("kind", ["claude", "codex"])
+def test_agent_task_prompt_is_fixed_and_cannot_fake_done(tmp_path, kind):
+    svc = af.AgenticFactoryDev(_db(tmp_path), _env(tmp_path))
+    tid = svc.create_test_task(kind)
+    assert svc.kind_of(tid) == kind
+    prompt = svc._prompt(tid, f"pf:{tid}:{tid}:0")
+    assert f"ProjectFlow-Dispatch: pf:{tid}:{tid}:0" in prompt and "{TMCP_TASK_ID}" in prompt
+    # The literal completion marker never appears in the prompt itself, so the
+    # echoed prompt cannot be read as the agent's completion.
+    assert "TMCP-DONE:" not in prompt
+    assert svc._report_path(tid) == svc._repo(tid) / af.REPORT_NAME
+
+
+def test_unknown_agent_kind_refused(tmp_path):
+    svc = af.AgenticFactoryDev(_db(tmp_path), _env(tmp_path))
+    with pytest.raises(af.AgenticFactoryConfigError):
+        svc.create_test_task("bash -c rm")
+
+
+def test_agent_argv_is_bounded(tmp_path):
+    svc = af.AgenticFactoryDev(_db(tmp_path), _env(tmp_path))
+    claude = svc._agent_argv(1, "claude")
+    codex = svc._agent_argv(2, "codex")
+    joined = " ".join(claude + codex)
+    assert "dangerously" not in joined and "bypass" not in joined
+    assert claude[:3] == ["claude", "--permission-mode", "acceptEdits"]
+    assert all(t.startswith("Bash(git ") for t in claude[4:])
+    assert codex[:5] == ["codex", "-a", "never", "-s", "workspace-write"]
+
+
+def test_agent_repo_uses_separate_gitdir(tmp_path):
+    svc = af.AgenticFactoryDev(_db(tmp_path), _env(tmp_path))
+    tid = svc.create_test_task("codex")
+    repo = svc._init_repo(tid, "codex")
+    assert (repo / ".git").is_file() and svc._gitdir(tid).is_dir()
+    assert af.REPORT_NAME in (svc._gitdir(tid) / "info" / "exclude").read_text()
+
+
+def test_observed_usage_only_when_printed():
+    assert af.observed_usage("shell", "Context 50%") is None
+    assert af.observed_usage("claude", "nothing here") is None
+    pane = "  Context ░░░░░░░░░░ 3% │ Usage █░░░░░░░░░ 10% (resets in 4h 39m)"
+    assert af.observed_usage("claude", pane) == {"context_used": "3%", "usage_5h_used": "10% (resets in 4h 39m)"}
+    assert af.observed_usage("codex", "⚠ 5h limit: 27% left · resets at 7:38 PM") == {"usage_5h_left": "27%"}
+
+
+# ---- access: sign-in + CSRF when served beyond loopback --------------------------
+
+def test_routes_require_sign_in_under_auth_required(git_repo, tmp_path, monkeypatch):
+    from tests.conftest import build_client, cleanup_test_client
+    from cryptography.fernet import Fernet
+    from app.config import Settings
+    root, _ = git_repo
+    monkeypatch.setenv(af.ENV_FLAG, "1")
+    for k, v in _env(tmp_path).items():
+        monkeypatch.setenv(k, v)
+    settings = Settings(root, "127.0.0.1", 8765, tmp_path / "auth.db", 30, configured_state_dir=tmp_path / "state",
+                        auth_mode="required", session_secret="x" * 48,
+                        secret_encryption_keys=(Fernet.generate_key().decode(),))
+    c = build_client(settings)
+    try:
+        r = c.get("/agentic-factory", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/auth/login"
+        assert c.get("/agentic-factory.json").status_code == 401
+        assert c.post("/agentic-factory/run-test", data={"nonce": "x", "agent": "claude"}).status_code == 401
+    finally:
+        cleanup_test_client(c)
+
+
+@pytest.mark.parametrize("bind,auth", [("0.0.0.0", "required"), ("192.168.1.10", "required"),
+                                       ("100.81.85.120", "none")])
+def test_serve_refuses_non_tailnet_or_unauthenticated_bind(monkeypatch, bind, auth):
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "pf_dev_serve", Path(__file__).parents[1] / "scripts/agentic_factory_dev/pf_dev_serve.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setenv("WORKSPACE_MANAGER_PORT", "18872")
+    monkeypatch.setenv("AF_DEV_TAILNET_BIND", bind)
+    monkeypatch.setenv("WORKSPACE_MANAGER_AUTH_MODE", auth)
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 2
+
+
+def test_access_log_redacts_query_tokens():
+    import importlib.util
+    import logging
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "pf_dev_serve", Path(__file__).parents[1] / "scripts/agentic_factory_dev/pf_dev_serve.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rec = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+                            ("1.2.3.4:5", "GET", "/auth/verify?token=abcDEF_123-x&x=1", "1.1", 200), None)
+    mod.RedactQuerySecrets().filter(rec)
+    assert "abcDEF" not in rec.getMessage() and "token=<redacted>&x=1" in rec.getMessage()

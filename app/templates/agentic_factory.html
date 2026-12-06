@@ -1,6 +1,5 @@
 {% extends 'base.html' %}{% block title %}Agentic Factory (DEV){% endblock %}{% block content %}
-<div class="warning"><b>DEV preview</b> — isolated DB/ledger/worktree/tmux socket/port/token. Loopback only. Not production.
-Mode: <code>{{ snap.mode }}</code> (dispatch prompt is a shell command in a bash pane; no LLM agent, so context/usage is not applicable).
+<div class="warning"><b>DEV preview</b> — isolated DB/ledger/worktree/tmux socket/port/token. Private access only (loopback / tailnet + sign-in). Not production.
 Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON' if snap.bridge_flag_autonomous else 'OFF' }}</b>.</div>
 
 <section class="panel"><h3>Receiver</h3>
@@ -11,7 +10,12 @@ Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON
 <tr><th>tmux socket</th><td><code>{{ snap.socket }}</code></td></tr>
 <tr><th>Fence</th><td>authority <code>{{ snap.authority }}</code>, holder <code>{{ snap.holder }}</code>: {% if snap.fence %}generation <b>{{ snap.fence.generation }}</b>{% else %}<i>no live lease (acquired on next run)</i>{% endif %}</td></tr>
 </tbody></table>
-<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><button type="submit">Run test task</button></form>
+<div class="af-actions">
+<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="agent" value="claude"><button type="submit">Run test agent task · Claude</button></form>
+<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="agent" value="codex"><button type="submit">Run test agent task · Codex</button></form>
+<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="agent" value="shell"><button type="submit" class="ghost">Run shell fallback task</button></form>
+</div>
+<p><small><b>Real agent mode</b> (<code>DEV_REAL_AGENT</code>): a real Claude Code / Codex CLI session (existing CLI login) in a private DEV tmux session, fixed prompt (no free text), Claude with accept-edits + git-only Bash allowlist, Codex with <code>-a never -s workspace-write</code> (sandbox ON). <b>Shell fallback</b> (<code>DEV_SHELL_EXECUTOR</code>) stays separate. One run at a time. Cancel: not offered — <code>/pf/mcp</code> has no cancel contract. Reconcile re-observes the same key (no resend).</small></p>
 <p><small>Creates a disposable ProjectFlow task → dispatch via TmcpDispatchBridge → DONE only with exact attributed commit → same-key re-dispatch must not send twice. <a href="/agentic-factory.json">JSON</a> · page auto-refreshes every 5 s.</small></p>
 </section>
 
@@ -19,12 +23,13 @@ Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON
 {% if not snap["items"] %}<div class="empty-state"><h4>No DEV tasks yet</h4><p>Press “Run test task”.</p></div>{% endif %}
 {% for it in snap["items"] %}{% set t = it.task %}{% set l = it.ledger %}
 <details id="task-{{ t.id }}" class="panel" {{ 'open' if loop.first else '' }}>
-<summary><b>#{{ t.id }}</b> {{ t.slug }} — <span class="badge {{ t.status|lower }}">{{ t.status }}</span>{% if it.running %} <small>(runner active)</small>{% endif %}
+<summary><b>#{{ t.id }}</b> <b>{{ it.agent }}</b> {{ t.slug }} — <span class="badge {{ t.status|lower }}">{{ t.status }}</span>{% if it.running %} <small>(runner active)</small>{% endif %}
 {% if l %} · ledger <span class="badge {{ l.state|lower }}">{{ l.state }}</span>{% endif %}
 {% if it.live and it.live.state %} · TMCP <span class="badge {{ it.live.state|lower }}">{{ it.live.state }}</span>{% endif %}</summary>
 <table><tbody>
-<tr><th>Node / agent</th><td>{{ snap.node }} / <code>{{ it.session }}</code> (bash, {{ snap.mode }})</td></tr>
-<tr><th>Context / usage</th><td>{% if it.live and (it.live.context or it.live.usage) %}<code>{{ it.live.context }} {{ it.live.usage }}</code>{% else %}<i>not reported (shell executor)</i>{% endif %}</td></tr>
+<tr><th>Node / agent</th><td>{{ snap.node }} / <b>{{ it.agent }}</b> in <code>{{ it.session }}</code> (<code>{{ it.mode }}</code>)</td></tr>
+<tr><th>Context / usage</th><td>{% if it.observed %}{% for k, v in it.observed.items() %}<code>{{ k }}={{ v }}</code> {% endfor %}<small>(observed in the agent's own pane)</small>{% elif it.agent == 'shell' %}<i>not applicable (shell fallback)</i>{% else %}<i>not observed</i>{% endif %}</td></tr>
+{% if it.runner_lost or (l and l.state in ('PREPARED','DISPATCHED','UNCERTAIN','BLOCKED')) %}<tr><th>Recovery</th><td>{% if it.runner_lost %}<span class="warn">runner not active (PF restarted?)</span> {% endif %}<form method="post" action="/agentic-factory/tasks/{{ t.id }}/reconcile" style="display:inline"><input type="hidden" name="nonce" value="{{ nonce }}"><button type="submit" class="ghost">Reconcile (same key)</button></form></td></tr>{% endif %}
 {% if l %}
 <tr><th>Request key</th><td><code>{{ l.request_key }}</code> · TMCP task <code>{{ l.tmcp_task_id or '—' }}</code> · fence gen {{ l.fence_generation or '—' }}</td></tr>
 <tr><th>Base commit</th><td><code>{{ l.base_commit }}</code> on <code>{{ l.branch }}</code></td></tr>
@@ -47,5 +52,6 @@ Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON
 </details>
 {% endfor %}
 </section>
+<style>.af-actions{display:flex;flex-wrap:wrap;gap:8px}.af-actions form{flex:1 1 220px}.af-actions button{width:100%}pre{white-space:pre-wrap;word-break:break-all}</style>
 <script>setTimeout(function(){ if(!document.querySelector('form:focus-within')) location.reload(); }, 5000);</script>
 {% endblock %}

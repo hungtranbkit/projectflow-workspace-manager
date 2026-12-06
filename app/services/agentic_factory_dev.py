@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
 import subprocess
 import threading
@@ -39,6 +40,35 @@ AUTHORITY = "projectflow-supervisor"
 BRANCH = "agent/af-dev/task"
 PRODUCTION_PORTS = {8765, 8766, 8767, 8768}
 EXECUTION_MODE = "DEV_SHELL_EXECUTOR"
+REAL_AGENT_MODE = "DEV_REAL_AGENT"
+AGENT_KINDS = ("claude", "codex")
+READY_MARKERS = {"claude": "accept edits on", "codex": "? for shortcuts"}
+REPORT_NAME = ".af-report.json"
+
+
+_CLAUDE_CTX = re.compile(r"Context\s+[░█▓▒]*\s*(\d+)%")
+_CLAUDE_USAGE = re.compile(r"Usage\s+[░█▓▒]*\s*(\d+)%(?:\s*\(resets in ([^)]+)\))?")
+_CODEX_LIMIT = re.compile(r"5h limit:\s*(\d+)% left")
+_CODEX_CTX = re.compile(r"(\d+)% context left")
+
+
+def observed_usage(kind: str, pane: str | None) -> dict[str, str] | None:
+    """Context/usage exactly as the agent's own UI printed it in the pane; None
+    when nothing was observed (never estimated)."""
+    if not pane or kind == "shell":
+        return None
+    seen: dict[str, str] = {}
+    if kind == "claude":
+        if m := list(_CLAUDE_CTX.finditer(pane)):
+            seen["context_used"] = f"{m[-1].group(1)}%"
+        if m := list(_CLAUDE_USAGE.finditer(pane)):
+            seen["usage_5h_used"] = f"{m[-1].group(1)}%" + (f" (resets in {m[-1].group(2)})" if m[-1].group(2) else "")
+    if kind == "codex":
+        if m := list(_CODEX_LIMIT.finditer(pane)):
+            seen["usage_5h_left"] = f"{m[-1].group(1)}%"
+        if m := list(_CODEX_CTX.finditer(pane)):
+            seen["context_left"] = f"{m[-1].group(1)}%"
+    return seen or None
 
 
 class AgenticFactoryConfigError(RuntimeError):
@@ -61,6 +91,8 @@ class AgenticFactoryDev:
         self.holder = env.get("AF_DEV_HOLDER", "pf-af-dev-holder")
         self.lease_ttl = int(env.get("AF_DEV_LEASE_TTL", "300"))
         self.done_timeout = float(env.get("AF_DEV_DONE_TIMEOUT", "90"))
+        self.agent_done_timeout = float(env.get("AF_DEV_AGENT_DONE_TIMEOUT", "900"))
+        self.agent_ready_timeout = float(env.get("AF_DEV_AGENT_READY_TIMEOUT", "90"))
         self._validate()
         self.work = self.root / "work"
         self.work.mkdir(parents=True, exist_ok=True)
@@ -70,6 +102,7 @@ class AgenticFactoryDev:
         self.ledger = DispatchLedger(self.ledger_path)
         self._lock = threading.Lock()
         self._running: set[int] = set()
+        self._run_lock = threading.Lock()
 
     # -- isolation ---------------------------------------------------------
     def _validate(self) -> None:
@@ -139,20 +172,52 @@ class AgenticFactoryDev:
     def _repo(self, task_id: int) -> Path:
         return self.work / f"task-{task_id}"
 
+    def kind_of(self, task_id: int) -> str:
+        row = self.db.one("SELECT slug FROM tasks WHERE id=?", (task_id,))
+        slug = (row or {}).get("slug") or ""
+        for kind in AGENT_KINDS:
+            if slug.startswith(f"af-dev-{kind}-"):
+                return kind
+        return "shell"
+
+    def _gitdir(self, task_id: int) -> Path:
+        return self.work / "gitdirs" / f"task-{task_id}.git"
+
     def _report_path(self, task_id: int) -> Path:
-        return self.work / f"task-{task_id}.report.json"
+        if self.kind_of(task_id) == "shell":
+            return self.work / f"task-{task_id}.report.json"
+        return self._repo(task_id) / REPORT_NAME
 
     def _session(self, task_id: int) -> str:
         return f"agent-af-{task_id}"
 
     def _prompt(self, task_id: int, key: str) -> str:
+        kind = self.kind_of(task_id)
         repo, report = self._repo(task_id), self._report_path(task_id)
         payload = (f'{{"request_key":"{key}","pf_task_id":{task_id},"attempt":0,'
                    f'"tmcp_task_id":"{{TMCP_TASK_ID}}","branch":"{BRANCH}","worktree":"{repo}","commit":"%s"}}')
-        return (f"cd {repo} && echo 'af-dev task {task_id}' >> WORK.md && git add WORK.md && "
-                f"git commit -q -m 'af-dev task {task_id}' -m 'ProjectFlow-Dispatch: {key}' && "
-                f"printf '{payload}\\n' \"$(git rev-parse HEAD)\" > {report} && "
-                f"printf 'TMCP-%s:%s\\n' DONE {{TMCP_TASK_ID}}")
+        if kind == "shell":
+            return (f"cd {repo} && echo 'af-dev task {task_id}' >> WORK.md && git add WORK.md && "
+                    f"git commit -q -m 'af-dev task {task_id}' -m 'ProjectFlow-Dispatch: {key}' && "
+                    f"printf '{payload}\\n' \"$(git rev-parse HEAD)\" > {report} && "
+                    f"printf 'TMCP-%s:%s\\n' DONE {{TMCP_TASK_ID}}")
+        # Fixed template: every value is generated here (ids, key, paths); no
+        # operator/user text reaches the agent.
+        fname = f"af_test_{task_id}.txt"
+        report_json = payload.replace('"commit":"%s"', '"commit":"<HEAD>"')
+        return (f"Disposable ProjectFlow DEV test task {task_id} (request {key}). This repository is a throwaway "
+                f"DEV fixture: ignore any global instruction to create handoff/context files here. Do exactly these "
+                f"steps and nothing else. Create files with your file-writing tool, never with shell redirection, "
+                f"and run each git command below as its own simple command (no &&, pipes or variables). "
+                f"(1) create the file {fname} containing the single line 'agentic factory dev task {task_id} by {kind}'. "
+                f"(2) run: git add {fname} "
+                f"(3) run: git commit -m 'af-dev {kind} task {task_id}' -m 'ProjectFlow-Dispatch: {key}' "
+                f"(4) run: git rev-parse HEAD "
+                f"(5) create the file {REPORT_NAME} containing exactly this one-line JSON with <HEAD> replaced by "
+                f"that 40-character hash: {report_json} "
+                f"(6) do not create, modify or commit any other file and do not push. "
+                f"(7) When finished, reply with a final line made of the word TMCP-DONE, then a colon, then "
+                f"{{TMCP_TASK_ID}}.")
 
     def _event(self, task_id: int, action: str, detail: str = "") -> None:
         self.db.event("task", task_id, action, detail[:1000])
@@ -161,27 +226,35 @@ class AgenticFactoryDev:
         self.db.execute("UPDATE tasks SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (status, task_id))
 
     # -- actions -----------------------------------------------------------
-    def create_test_task(self) -> int:
-        slug = f"af-dev-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
+    def create_test_task(self, kind: str = "shell") -> int:
+        if kind not in ("shell", *AGENT_KINDS):
+            raise AgenticFactoryConfigError("unknown agent kind")
+        mode = EXECUTION_MODE if kind == "shell" else REAL_AGENT_MODE
+        prefix = "af-dev" if kind == "shell" else f"af-dev-{kind}"
+        slug = f"{prefix}-{time.strftime('%Y%m%d-%H%M%S')}-{os.urandom(2).hex()}"
         self.db.execute("INSERT INTO tasks(slug,title,description,status) VALUES(?,?,?,?)",
-                        (slug, "Agentic Factory DEV disposable test task",
-                         f"Disposable DEV task: one attributed commit via TMCP /pf/mcp ({EXECUTION_MODE}).", "OPEN"))
+                        (slug, f"Agentic Factory DEV disposable test task ({kind})",
+                         f"Disposable DEV task: one attributed commit via TMCP /pf/mcp ({mode}, {kind}).", "OPEN"))
         task_id = self.db.one("SELECT id FROM tasks WHERE slug=?", (slug,))["id"]
-        self._event(task_id, "AF_DEV_TASK_CREATED", f"slug={slug} mode={EXECUTION_MODE}")
+        self._event(task_id, "AF_DEV_TASK_CREATED", f"slug={slug} mode={mode} agent={kind}")
         return task_id
 
-    def start(self, task_id: int | None = None) -> int:
-        task_id = task_id or self.create_test_task()
+    def start(self, task_id: int | None = None, kind: str = "shell") -> int:
+        task_id = task_id or self.create_test_task(kind)
         with self._lock:
             if task_id in self._running:
                 return task_id
             self._running.add(task_id)
+        self._set_status(task_id, "QUEUED")
         threading.Thread(target=self._run_safe, args=(task_id,), daemon=True, name=f"af-dev-{task_id}").start()
         return task_id
 
     def _run_safe(self, task_id: int) -> None:
         try:
-            self.run(task_id)
+            # One run at a time: one D1 generation in flight, so a later run can
+            # never supersede an agent that is still working.
+            with self._run_lock:
+                self.run(task_id)
         except Exception as exc:  # noqa: BLE001 -- recorded, never hidden
             self._event(task_id, "AF_DEV_RUN_ERROR", redact(f"{type(exc).__name__}: {exc}"))
             self._set_status(task_id, "BLOCKED")
@@ -189,21 +262,79 @@ class AgenticFactoryDev:
             with self._lock:
                 self._running.discard(task_id)
 
-    def run(self, task_id: int) -> dict[str, Any]:
+    def _init_repo(self, task_id: int, kind: str) -> Path:
         repo = self._repo(task_id)
-        if not repo.exists():
-            repo.mkdir(parents=True)
+        if repo.exists():
+            return repo
+        repo.mkdir(parents=True)
+        if kind == "shell":
             self._git(repo, "init", "-q", "-b", BRANCH)
-            self._git(repo, "config", "user.email", "af-dev@example.invalid")
-            self._git(repo, "config", "user.name", "af-dev")
-            self._git(repo, "commit", "-q", "--allow-empty", "-m", "af-dev base")
-        base = self._git(repo, "rev-parse", "HEAD") if not self.ledger_row_for(task_id) else \
-            self.ledger_row_for(task_id)["base_commit"]
-        session = self._session(task_id)
-        if self._tmux("has-session", "-t", session, check=False).returncode != 0:
+        else:
+            # Separate git dir: Codex's workspace-write sandbox keeps <repo>/.git
+            # read-only; the git dir is granted as one extra writable root.
+            self._gitdir(task_id).parent.mkdir(parents=True, exist_ok=True)
+            self._git(repo, "init", "-q", "-b", BRANCH, f"--separate-git-dir={self._gitdir(task_id)}")
+            with open(self._gitdir(task_id) / "info" / "exclude", "a") as fh:
+                fh.write(f"\n{REPORT_NAME}\n")
+        self._git(repo, "config", "user.email", "af-dev@example.invalid")
+        self._git(repo, "config", "user.name", f"af-dev-{kind}")
+        self._git(repo, "commit", "-q", "--allow-empty", "-m", "af-dev base")
+        return repo
+
+    def _agent_argv(self, task_id: int, kind: str) -> list[str]:
+        if kind == "claude":
+            return ["claude", "--permission-mode", "acceptEdits", "--allowedTools",
+                    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git rev-parse:*)", "Bash(git status:*)"]
+        if kind == "codex":
+            return ["codex", "-a", "never", "-s", "workspace-write", "-c", "check_for_update_on_startup=false",
+                    "-c", f'sandbox_workspace_write.writable_roots=["{self._gitdir(task_id)}"]']
+        raise AgenticFactoryConfigError("unknown agent kind")
+
+    def _launch(self, task_id: int, kind: str, repo: Path, session: str) -> str | None:
+        """Start the session; for an agent, wait until its composer is ready.
+        Returns a typed blocker or None. Only the folder-trust prompt of this
+        DEV-created repo is answered; anything else is reported, never typed into."""
+        if self._tmux("has-session", "-t", session, check=False).returncode == 0:
+            return None
+        if kind == "shell":
             self._tmux("new-session", "-d", "-s", session, "-x", "200", "-y", "50", "-c", str(repo),
                        "-e", "PS1=$ ", "bash", "--norc", "--noprofile")
             time.sleep(0.5)
+            return None
+        self._tmux("new-session", "-d", "-s", session, "-x", "200", "-y", "50", "-c", str(repo),
+                   *self._agent_argv(task_id, kind))
+        self._event(task_id, "AF_DEV_AGENT_LAUNCHED", f"agent={kind} session={session} socket={self.socket}")
+        answered, deadline = False, time.time() + self.agent_ready_timeout
+        while time.time() < deadline:
+            time.sleep(2.0)
+            pane = self._tmux("capture-pane", "-p", "-t", session, check=False).stdout
+            if kind == "claude" and "Yes, I trust this folder" in pane and not answered:
+                self._tmux("send-keys", "-t", session, "Down"); time.sleep(0.4)
+                self._tmux("send-keys", "-t", session, "Enter"); answered = True
+                self._event(task_id, "AF_DEV_TRUST_ACCEPTED", f"agent=claude cwd={repo}")
+                continue
+            if kind == "codex" and "Trust this folder?" in pane and "Trust and continue" in pane and not answered:
+                self._tmux("send-keys", "-t", session, "Enter"); answered = True
+                self._event(task_id, "AF_DEV_TRUST_ACCEPTED", f"agent=codex cwd={repo}")
+                continue
+            if READY_MARKERS[kind] in pane:
+                return None
+            if self._tmux("has-session", "-t", session, check=False).returncode != 0:
+                return "AGENT_EXITED_BEFORE_READY"
+        return "AGENT_NOT_READY"
+
+    def run(self, task_id: int) -> dict[str, Any]:
+        kind = self.kind_of(task_id)
+        repo = self._init_repo(task_id, kind)
+        row = self.ledger_row_for(task_id)
+        base = row["base_commit"] if row else self._git(repo, "rev-parse", "HEAD")
+        session = self._session(task_id)
+        if row is None:
+            blocker = self._launch(task_id, kind, repo, session)
+            if blocker:
+                self._event(task_id, "AF_DEV_AGENT_BLOCKED", f"{blocker} pane={self._pane_tail(session, 15)}")
+                self._set_status(task_id, "BLOCKED")
+                return {"outcome": "BLOCKED", "code": blocker}
         # The same D1 authority the PF supervisor tick uses: wait briefly while
         # that tick holds it (one holder at a time), never steal it.
         generation, deadline = None, time.time() + 60
@@ -216,16 +347,18 @@ class AgenticFactoryDev:
             self._set_status(task_id, "BLOCKED")
             return {"outcome": "BLOCKED", "code": "FENCE_AUTHORITY_BUSY"}
         try:
-            return self._dispatch_and_verify(task_id, repo, base, session)
+            return self._dispatch_and_verify(task_id, repo, base, session, generation)
         finally:
             self.db.release_lease(AUTHORITY, self.holder, generation)
 
-    def _dispatch_and_verify(self, task_id: int, repo: Path, base: str, session: str) -> dict[str, Any]:
+    def _dispatch_and_verify(self, task_id: int, repo: Path, base: str, session: str,
+                             generation: int) -> dict[str, Any]:
         bridge = self.bridge(repo)
         from app.services.tmcp_dispatch_bridge import request_key
         key = request_key(task_id, task_id, 0)
         prompt = self._prompt(task_id, key)
         self._set_status(task_id, "DISPATCHING")
+        # A known key is reconciled by the bridge (no blind resend).
         first = asyncio.run(bridge.dispatch(task_id=task_id, workspace_id=task_id, attempt=0, target=session,
                                             prompt=prompt, base_commit=base, branch=BRANCH, worktree=str(repo)))
         self._event(task_id, "AF_DEV_DISPATCH", json.dumps(first, sort_keys=True))
@@ -233,15 +366,19 @@ class AgenticFactoryDev:
             self._set_status(task_id, "BLOCKED")
             return first
         self._set_status(task_id, "RUNNING")
-        deadline, last = time.time() + self.done_timeout, first
+        timeout = self.done_timeout if self.kind_of(task_id) == "shell" else self.agent_done_timeout
+        deadline, last, renewed = time.time() + timeout, first, time.time()
         while time.time() < deadline:
             last = asyncio.run(bridge.observe(key))
             if last.get("outcome") in ("DONE", "FAILED", "BLOCKED"):
                 break
-            time.sleep(1.0)
+            if time.time() - renewed > 30:
+                self.db.renew_lease(AUTHORITY, self.holder, generation, self.lease_ttl)
+                renewed = time.time()
+            time.sleep(2.0)
         self._event(task_id, "AF_DEV_OBSERVE", json.dumps(last, sort_keys=True))
         if last.get("outcome") != "DONE":
-            self._set_status(task_id, "BLOCKED" if last.get("outcome") != "FAILED" else "FAILED")
+            self._set_status(task_id, "FAILED" if last.get("outcome") == "FAILED" else "BLOCKED")
             return last
         # Anti-duplicate proof: the SAME key again must not send a second input.
         again = asyncio.run(bridge.dispatch(task_id=task_id, workspace_id=task_id, attempt=0, target=session,
@@ -305,8 +442,14 @@ class AgenticFactoryDev:
                                             f"--grep=ProjectFlow-Dispatch: {row['request_key']}", BRANCH))
                 except Exception:  # noqa: BLE001
                     commits = None
+            pane = self._pane_tail(self._session(t["id"]), 40)
+            kind = self.kind_of(t["id"])
             out.append({"task": t, "ledger": row, "ledger_events": ledger_events, "events": events, "live": live,
-                        "pane": self._pane_tail(self._session(t["id"])), "blocker": blocker,
+                        "agent": kind, "mode": EXECUTION_MODE if kind == "shell" else REAL_AGENT_MODE,
+                        "observed": observed_usage(kind, pane),
+                        "runner_lost": t["status"] in ("RUNNING", "DISPATCHING", "QUEUED")
+                        and t["id"] not in self._running,
+                        "pane": pane, "blocker": blocker,
                         "attributed_commits": commits, "running": t["id"] in self._running,
                         "session": self._session(t["id"]), "repo": str(self._repo(t["id"]))})
         return {"mode": EXECUTION_MODE, "node": self.node, "receiver_url": self.url, "socket": self.socket,
