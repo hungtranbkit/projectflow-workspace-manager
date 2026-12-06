@@ -102,6 +102,26 @@ def mcp_client_turn(client: Any) -> "Turn":
     return turn
 
 
+#: The PF service surface (TMCP /pf/mcp, AUTHENTICATED_WRITE_SURFACE_ABSENT):
+#: exactly these three tools, each a direct tool rather than a terminal_turn action.
+PF_SURFACE_TOOLS = frozenset({"supervise", "supervise_status", "supervise_capabilities"})
+
+
+def pf_surface_turn(client: Any) -> "Turn":
+    """`turn` over an MCP ClientSession authenticated to TMCP's /pf/mcp with the
+    PF service credential. Maps the bridge's action to the surface's tool; any
+    other action is refused locally (the surface has no other tool)."""
+    from app.services.agent_harness_terminal import decode_tool_response
+
+    async def turn(args: dict[str, Any]) -> dict[str, Any]:
+        call = dict(args)
+        action = call.pop("action", None)
+        if action not in PF_SURFACE_TOOLS:
+            return {"status": "FAILED", "error": "PF_SURFACE_ACTION_UNSUPPORTED", "action": action}
+        return decode_tool_response(await client.call_tool(action, call))
+    return turn
+
+
 def receiver_capabilities_via(turn: "Turn") -> Callable[[], Awaitable[frozenset[str]]]:
     """Capabilities read from the receiver itself (read-only supervise_capabilities)."""
 
