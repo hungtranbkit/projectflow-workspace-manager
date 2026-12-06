@@ -290,6 +290,7 @@ cfg = os.environ["CLAUDE_CONFIG_DIR"]
 open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "fake.log"), "a").write(cfg + "\n")
 assert os.environ["HOME"].startswith(os.path.dirname(cfg)), "real HOME leaked"
 assert "--setting-sources" in sys.argv and "--strict-mcp-config" in sys.argv
+assert sys.argv[sys.argv.index("-p") + 1] == "/cost", "probe must be a local command (no model turn)"
 assert not os.listdir(os.getcwd()), "cwd must be an empty temp dir"
 names = sorted(os.listdir(os.path.join(cfg, "skills")))
 print(json.dumps({"type": "system", "subtype": "ui_invalidate"}), flush=True)
@@ -408,7 +409,26 @@ def test_r3_managed_claude_settings_refuse_discovery(tmp_path, monkeypatch):
     assert not res["ok"] and "managed Claude settings" in res["problem"]
     assert not (tmp_path / "fake.log").exists()  # the CLI was never started
     monkeypatch.setattr(hr, "CLAUDE_MANAGED_PATHS", (str(tmp_path / "absent"),))
+    mdm = tmp_path / "Managed Preferences/someuser"
+    mdm.mkdir(parents=True)
+    (mdm / "com.anthropic.claudecode.plist").write_text("<plist/>")
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_GLOBS", (str(tmp_path / "Managed Preferences/*/com.anthropic.claudecode.plist"),))
+    assert "managed Claude settings" in hr.native_discovery("claude", home, state_dir=state)["problem"]
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_GLOBS", ())
     assert hr.native_discovery("claude", home, state_dir=state)["ok"]
+
+
+def test_r4_discovery_refuses_when_current_is_not_the_recorded_release(tmp_path, monkeypatch):
+    state, home = _installed(tmp_path, "claude", FAKE_CLAUDE, monkeypatch)
+    rec = hr.node_status(state)["current"]
+    other = state / "releases" / "9.9.9-000000000000"
+    shutil.copytree(state / "releases" / rec, other)
+    (other / "home/AGENTS.base.md").write_text("altered\n")
+    hr.write_lock(other)
+    (state / "current").unlink()
+    (state / "current").symlink_to(Path("releases") / other.name)  # swapped behind state.json's back
+    res = hr.native_discovery("claude", home, state_dir=state)
+    assert not res["ok"] and "not verified" in res["problem"]
 
 
 def test_r2_history_without_full_digest_is_not_trusted(tmp_path):

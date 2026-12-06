@@ -73,8 +73,10 @@ Bump a version: edit `home/`, `lock --write`, copy the digest into `pins.json`, 
 
 ### Native discovery (what Claude / Codex actually load)
 `python scripts/home_repo.py discover --provider claude|codex --provider-home DIR` asks the
-real CLI, read-only: allowlisted env with a temporary HOME/XDG/TMPDIR (no credential is reachable; Claude then
-answers "Not logged in", so no model turn can happen), an empty temporary cwd (no project settings/hooks),
+real CLI, read-only: allowlisted env with a temporary HOME/XDG/TMPDIR (no credential is reachable), and the Claude
+prompt is `/cost`, a local command: init event + local answer, 0 turns / 0 tokens / 0 ms API even with real
+credentials (verified on Dell). Claude discovery refuses to start when managed policy exists
+(`/etc/claude-code`, macOS `ClaudeCode` dir or MDM `com.anthropic.claudecode` profile), an empty temporary cwd (no project settings/hooks),
 Claude `--setting-sources user --strict-mcp-config`, and an EMPTY temporary `CLAUDE_CONFIG_DIR` /
 `CODEX_HOME` pointing at `DIR` through a `skills` symlink; process group killed on return/timeout, and reads Claude's `system/init` event (`skills`) or
 `codex debug prompt-input` (`### Available skills`). No login, no model turn, nothing written outside the

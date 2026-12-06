@@ -712,10 +712,16 @@ def canary(source_root: Path, state_dir: Path, node: str | None = None) -> dict:
 # probe can never reach a model; it reads an EMPTY temporary config dir whose
 # only content is a `skills` symlink to the real provider skills dir. Nothing
 # outside the temp dir is written.
-# Machine-wide (managed) Claude settings are read regardless of HOME,
-# CLAUDE_CONFIG_DIR and --setting-sources; they could supply an apiKeyHelper or
-# hooks. Discovery refuses to run Claude when any of them exists.
-CLAUDE_MANAGED_PATHS = ("/etc/claude-code", "/Library/Application Support/ClaudeCode")
+# The Claude probe prompt is `/cost`, a LOCAL command: Claude emits its init
+# event (with the skills list) and answers without any model request (verified
+# with real credentials: num_turns 0, 0 tokens, duration_api_ms 0). Defence in
+# depth: machine-wide (managed) Claude policy is read regardless of HOME,
+# CLAUDE_CONFIG_DIR and --setting-sources, so discovery refuses to start Claude
+# when any managed policy file or macOS MDM profile for Claude exists.
+CLAUDE_PROBE_PROMPT = "/cost"
+CLAUDE_MANAGED_PATHS = ("/etc/claude-code", "/Library/Application Support/ClaudeCode",
+                        "/Library/Managed Preferences/com.anthropic.claudecode.plist")
+CLAUDE_MANAGED_GLOBS = ("/Library/Managed Preferences/*/com.anthropic.claudecode.plist",)
 _ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "TZ")
 _CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`\s*$")
 _CODEX_SKILL = re.compile(r"^- ([^:\s][^:]*): .*\(file: (r\d+)/([^)]+)\)\s*$")
@@ -798,15 +804,14 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
     expected = {s: f"{OWNED_PREFIX}{s}" for s in (manifest or {}).get("skills", [])}
     if not expected:
         return {**out, "ok": False, "problem": "no current release installed"}
-    try:
-        st = _state(current.parent)
-        exp = _expected_for(st, st["current"]) if st["current"] else None
-    except HomeRepoError:
-        exp = None
-    if exp is None or not verify_release(current.parent / "releases" / str(st["current"]), exp)["ok"]:
+    # node_status checks that `current` IS the recorded release and that release
+    # verifies against its recorded full digest; links and manifest use `current`.
+    if not node_status(current.parent).get("verified"):
         return {**out, "ok": False, "problem": "installed release not verified against its recorded digest"}
     if provider == "claude":
+        import glob
         managed = [p for p in CLAUDE_MANAGED_PATHS if os.path.lexists(p)]
+        managed += [m for g in CLAUDE_MANAGED_GLOBS for m in glob.glob(g)]
         if managed:
             return {**out, "ok": False, "problem": "managed Claude settings present (cannot isolate): "
                     + ", ".join(managed)}
@@ -826,7 +831,7 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
         try:
             if provider == "claude":
                 env["CLAUDE_CONFIG_DIR"] = str(cfg)
-                proc = subprocess.Popen([exe, "-p", "pfhome discovery probe", "--output-format", "stream-json",
+                proc = subprocess.Popen([exe, "-p", CLAUDE_PROBE_PROMPT, "--output-format", "stream-json",
                                          "--verbose", "--max-turns", "1", "--setting-sources", "user",
                                          "--strict-mcp-config"], cwd=work, env=env, text=True,
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
