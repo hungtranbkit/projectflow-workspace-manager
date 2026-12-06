@@ -85,6 +85,10 @@ _DEFAULT_POLICY = {"enabled": False, "max_concurrent_builders": 1, "auto_start_r
 _SUPERVISOR_LEASE_OWNER: ContextVar[str | None] = ContextVar("projectflow_supervisor_lease_owner", default=None)
 
 
+# Serializes the lazy creation of the process's holder (Codex review of #148, P2).
+_HOLDER_INIT_LOCK = threading.Lock()
+
+
 class SupervisorHolder:
     """The stable, per-process holder of the durable supervisor lease (opt-in).
 
@@ -418,9 +422,10 @@ class AutonomousExecutionService:
                 or interval <= 0 or isinstance(ttl, bool) or not isinstance(ttl, (int, float))
                 or not math.isfinite(ttl) or not 2 * interval < ttl):
             return None
-        if getattr(self, "_supervisor_holder_state", None) is None:
-            self._supervisor_holder_state = SupervisorHolder()
-        return self._supervisor_holder_state
+        with _HOLDER_INIT_LOCK:  # one holder per service, also when two first ticks race
+            if getattr(self, "_supervisor_holder_state", None) is None:
+                self._supervisor_holder_state = SupervisorHolder()
+            return self._supervisor_holder_state
 
     def _hold_supervisor_lease(self, holder: SupervisorHolder) -> tuple[str | None, str | None]:
         """Renew the held generation (the heartbeat) or acquire one.

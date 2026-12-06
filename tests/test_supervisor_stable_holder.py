@@ -254,3 +254,55 @@ def test_unsafe_heartbeat_configuration_fails_closed(db, interval):
     assert svc.scheduled_reconcile_tick() == {"outcome": "BLOCKED", "code": "LEASE_HEARTBEAT_UNSAFE"}
     assert svc.tick() == {"outcome": "BLOCKED", "code": "LEASE_HEARTBEAT_UNSAFE", "launched": False}
     assert lease_row(db) is None and svc.dispatches == []
+
+
+# -- Codex review of #148 at 93fd95f -------------------------------------------------------
+
+def test_p2_concurrent_first_ticks_share_one_holder(db, monkeypatch):
+    """Two first entries (operator + scheduled) must not create two holders."""
+    import app.services.autonomous_execution_service as aes
+    svc = service(db)
+    original = aes.SupervisorHolder.__init__
+
+    def slow_init(self, *args, **kwargs):
+        time.sleep(0.2)  # widen the check-then-create window
+        original(self, *args, **kwargs)
+
+    monkeypatch.setattr(aes.SupervisorHolder, "__init__", slow_init)
+    barrier, seen = threading.Barrier(2), []
+
+    def first():
+        barrier.wait()
+        seen.append(svc._stable_holder())
+
+    threads = [threading.Thread(target=first) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    assert len(seen) == 2 and seen[0] is seen[1] is svc._supervisor_holder_state
+
+
+def test_p1_app_wiring_default_off_and_shutdown_hook(client):
+    svc = client.app.state.autonomous_execution_service
+    assert svc.supervisor_stable_holder is False and svc.supervisor_tick_interval_seconds is None
+    hooks = client.app.router.on_shutdown
+    assert any(getattr(h, "__func__", None) is AutonomousExecutionService.release_supervisor_holder
+               and h.__self__ is svc for h in hooks)
+
+
+def test_p1_app_wiring_env_on_uses_the_worker_interval(git_repo, tmp_path, monkeypatch):
+    from app.config import Settings
+    from tests.conftest import build_client
+    from tests.pfs_test_helpers import cleanup_test_client
+    monkeypatch.setenv("PROJECTFLOW_SUPERVISOR_STABLE_HOLDER", "1")
+    root, _ = git_repo
+    settings = Settings(root, "127.0.0.1", 8765, tmp_path / "on.db", 30, configured_state_dir=tmp_path / "state")
+    test_client = build_client(settings)
+    try:
+        svc = test_client.app.state.autonomous_execution_service
+        assert svc.supervisor_stable_holder is True
+        assert svc.supervisor_tick_interval_seconds == float(settings.cleanup_poll_seconds)
+        assert svc._stable_holder() is not None  # 2 * 60 < 180: a real heartbeat
+    finally:
+        cleanup_test_client(test_client)

@@ -5001,6 +5001,12 @@ def create_app(settings=None):
         _resolve_project_policy_for_change,settings,test_case_specs=test_case_specs_store,
         worktree_manager=worktree_manager,dispatch_gate=task_dispatch_gate)
     app.state.autonomous_execution_service=autonomous_execution_service
+    # Stable supervisor lease holder (PF #148). Opt-in, default OFF: OFF keeps
+    # one owner per tick (the unchanged local-PTY path). ON renews one
+    # generation per process at every cleanup-worker tick (the heartbeat).
+    if os.getenv("PROJECTFLOW_SUPERVISOR_STABLE_HOLDER","0")=="1":
+        autonomous_execution_service.supervisor_stable_holder=True
+        autonomous_execution_service.supervisor_tick_interval_seconds=float(settings.cleanup_poll_seconds)
     def _provider_available_for_recovery(agent):
         launcher=agent_sessions.launchers.get(agent)
         executable=agent_sessions.which(launcher.executable) if launcher else None
@@ -6234,6 +6240,9 @@ def create_app(settings=None):
     # graceful shutdown so startup reconciliation can mark them FAILED
     # without also losing completion evidence emitted before the restart.
     app.router.on_shutdown.append(agent_sessions.persist_all_live_tails)
+    # Release the held supervisor generation on graceful shutdown (no-op when
+    # the stable holder is OFF or never acquired; never under a running tick).
+    app.router.on_shutdown.append(autonomous_execution_service.release_supervisor_holder)
     return app
 
 app=create_app()
