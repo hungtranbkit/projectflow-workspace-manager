@@ -413,6 +413,11 @@ class TmcpDispatchBridge:
             # The receiver ignored the fence once; it is not trusted to have
             # honoured persist-first either. Human decision only.
             return {"outcome": row["state"], "code": "FENCE_NOT_ACKNOWLEDGED", "request_key": key}
+        if row["reason"] == "DISPATCH_UNCERTAIN" or row.get("tmcp_task_id"):
+            # The receiver once held a durable task for this key, and the input
+            # may have reached the pane: an unknown key now means its record
+            # was lost, not that nothing was sent. Human decision only.
+            return {"outcome": row["state"], "code": "RESEND_REFUSED_POSSIBLY_DISPATCHED", "request_key": key}
         # TMCP persists the dt_ row before it observes or sends, and a stale
         # fence is rejected before persist, so an unknown key means nothing
         # reached the pane. Same key, current fence: not a blind resend.
