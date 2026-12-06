@@ -1,0 +1,57 @@
+{% extends 'base.html' %}{% block title %}Agentic Factory (DEV){% endblock %}{% block content %}
+<div class="warning"><b>DEV preview</b> — isolated DB/ledger/worktree/tmux socket/port/token. Private access only (loopback / tailnet + sign-in). Not production.
+Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON' if snap.bridge_flag_autonomous else 'OFF' }}</b>.</div>
+
+<section class="panel"><h3>Receiver</h3>
+<table><tbody>
+<tr><th>Node</th><td>{{ snap.node }}</td></tr>
+<tr><th>Receiver</th><td><code>{{ snap.receiver_url }}</code> (TMCP /pf/mcp, scoped staging bearer token)</td></tr>
+<tr><th>Health</th><td>{% if health.ok %}<span class="badge done">OK</span> capabilities: <code>{{ health.capabilities|join(', ') }}</code>{% else %}<span class="badge blocked">DOWN</span> <code>{{ health.error }}</code>{% endif %}</td></tr>
+<tr><th>tmux socket</th><td><code>{{ snap.socket }}</code></td></tr>
+<tr><th>Fence</th><td>authority <code>{{ snap.authority }}</code>, holder <code>{{ snap.holder }}</code>: {% if snap.fence %}generation <b>{{ snap.fence.generation }}</b>{% else %}<i>no live lease (acquired on next run)</i>{% endif %}</td></tr>
+</tbody></table>
+<div class="af-actions">
+<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="agent" value="claude"><button type="submit">Run test agent task · Claude</button></form>
+<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="agent" value="codex"><button type="submit">Run test agent task · Codex</button></form>
+<form method="post" action="/agentic-factory/run-test"><input type="hidden" name="nonce" value="{{ nonce }}"><input type="hidden" name="agent" value="shell"><button type="submit" class="ghost">Run shell fallback task</button></form>
+</div>
+<p><small><b>Real agent mode</b> (<code>DEV_REAL_AGENT</code>): a real Claude Code / Codex CLI session (existing CLI login) in a private DEV tmux session, fixed prompt (no free text), Claude with accept-edits + git-only Bash allowlist, Codex with <code>-a never -s workspace-write</code> (sandbox ON). <b>Shell fallback</b> (<code>DEV_SHELL_EXECUTOR</code>) stays separate. One run at a time. Cancel: not offered — <code>/pf/mcp</code> has no cancel contract. Reconcile re-observes the same key (no resend).</small></p>
+<p><small>Creates a disposable ProjectFlow task → dispatch via TmcpDispatchBridge → DONE only with exact attributed commit → same-key re-dispatch must not send twice. <a href="/agentic-factory.json">JSON</a> · page auto-refreshes every 5 s.</small></p>
+</section>
+
+<section class="panel"><h3>Tasks</h3>
+{% if not snap["items"] %}<div class="empty-state"><h4>No DEV tasks yet</h4><p>Press “Run test task”.</p></div>{% endif %}
+{% for it in snap["items"] %}{% set t = it.task %}{% set l = it.ledger %}
+<details id="task-{{ t.id }}" class="panel" {{ 'open' if loop.first else '' }}>
+<summary><b>#{{ t.id }}</b> <b>{{ it.agent }}</b> {{ t.slug }} — <span class="badge {{ t.status|lower }}">{{ t.status }}</span>{% if it.running %} <small>(runner active)</small>{% endif %}
+{% if l %} · ledger <span class="badge {{ l.state|lower }}">{{ l.state }}</span>{% endif %}
+{% if it.live and it.live.state %} · TMCP <span class="badge {{ it.live.state|lower }}">{{ it.live.state }}</span>{% endif %}</summary>
+<table><tbody>
+<tr><th>Node / agent</th><td>{{ snap.node }} / <b>{{ it.agent }}</b> in <code>{{ it.session }}</code> (<code>{{ it.mode }}</code>)</td></tr>
+<tr><th>Context / usage</th><td>{% if it.observed %}{% for k, v in it.observed.items() %}<code>{{ k }}={{ v }}</code> {% endfor %}<small>(observed in the agent's own pane)</small>{% elif it.agent == 'shell' %}<i>not applicable (shell fallback)</i>{% else %}<i>not observed</i>{% endif %}</td></tr>
+{% if it.runner_lost or (l and l.state in ('PREPARED','DISPATCHED','UNCERTAIN','BLOCKED')) %}<tr><th>Recovery</th><td>{% if it.runner_lost %}<span class="warn">runner not active (PF restarted?)</span> {% endif %}<form method="post" action="/agentic-factory/tasks/{{ t.id }}/reconcile" style="display:inline"><input type="hidden" name="nonce" value="{{ nonce }}"><button type="submit" class="ghost">Reconcile (same key)</button></form></td></tr>{% endif %}
+{% if l %}
+<tr><th>Request key</th><td><code>{{ l.request_key }}</code> · TMCP task <code>{{ l.tmcp_task_id or '—' }}</code> · fence gen {{ l.fence_generation or '—' }}</td></tr>
+<tr><th>Base commit</th><td><code>{{ l.base_commit }}</code> on <code>{{ l.branch }}</code></td></tr>
+<tr><th>Completed commit</th><td>{% if l.completed_commit %}<code>{{ l.completed_commit }}</code>{% else %}—{% endif %} · attributed commits for key: <b>{{ it.attributed_commits if it.attributed_commits is not none else '?' }}</b></td></tr>
+<tr><th>Reason</th><td><code>{{ l.reason or '—' }}</code></td></tr>
+{% endif %}
+{% if it.blocker %}<tr><th>Blocker</th><td class="warn"><code>{{ it.blocker }}</code></td></tr>{% endif %}
+{% if it.live %}<tr><th>TMCP live</th><td><code>{{ it.live|tojson }}</code></td></tr>{% endif %}
+</tbody></table>
+<h4>Evidence (ProjectFlow events)</h4>
+<div class="table-scroll"><table><thead><tr><th>At</th><th>Event</th><th>Detail</th></tr></thead><tbody>
+{% for e in it.events %}<tr><td><small>{{ e.created_at }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.details }}</code></td></tr>{% endfor %}
+</tbody></table></div>
+<h4>Bridge ledger events</h4>
+<div class="table-scroll"><table><tbody>
+{% for e in it.ledger_events %}<tr><td><code>{{ e.event }}</code></td><td><code>{{ e.detail }}</code></td></tr>{% endfor %}
+</tbody></table></div>
+<h4>Log (pane tail)</h4>
+<pre>{{ it.pane or '(no pane)' }}</pre>
+</details>
+{% endfor %}
+</section>
+<style>.af-actions{display:flex;flex-wrap:wrap;gap:8px}.af-actions form{flex:1 1 220px}.af-actions button{width:100%}pre{white-space:pre-wrap;word-break:break-all}</style>
+<script>setTimeout(function(){ if(!document.querySelector('form:focus-within')) location.reload(); }, 5000);</script>
+{% endblock %}

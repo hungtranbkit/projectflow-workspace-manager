@@ -2959,6 +2959,71 @@ def create_app(settings=None):
         return JSONResponse({"ok":True,"policy":pr_governance.POLICY_VERSION,"summary":ledger.summary(),
                              "queue":ledger.queue(include_waiting=show=="all")},headers={"Cache-Control":"no-store"})
 
+    # ---- Agentic Factory DEV preview (OFF unless PROJECTFLOW_AGENTIC_FACTORY_DEV=1) ----
+    # Read model + one disposable "run test task" action over the existing
+    # TmcpDispatchBridge -> TMCP /pf/mcp. See app/services/agentic_factory_dev.py.
+    from app.services import agentic_factory_dev as _afdev
+    _af = _afdev.AgenticFactoryDev(db) if _afdev.enabled() else None
+    app.state.agentic_factory_dev = _af
+    _af_nonce = secrets.token_urlsafe(24)
+    templates.env.globals["agentic_factory_dev_enabled"] = _af is not None
+    if _af is not None and settings.auth_mode == "required":
+        # DEV: sign-in links are minted by scripts/agentic_factory_dev/pf_login_link.py
+        # into a 0600 file; never written to the journal.
+        class _NoLogLinkSender:
+            configured = False
+            def send(self, to_addr, subject, body_text):
+                logging.getLogger("projectflow.email").warning(
+                    "LOGIN_LINK_SUPPRESSED (DEV): use scripts/agentic_factory_dev/dev.sh login-link")
+        auth_service.email_sender = _NoLogLinkSender()
+    def _af_user(request: Request):
+        """Under AUTH_MODE=required every Agentic Factory route needs a signed-in session."""
+        if settings.auth_mode != "required":
+            return None
+        user = current_user(request)
+        if not user:
+            raise HTTPException(401)
+        return user
+    # Registered ONLY when the DEV flag is on: with it off the routes do not exist
+    # (404), so the B0.3 authz completeness sweep sees no unguarded mutating route.
+    # With it on they carry their own sign-in + CSRF + nonce checks (below).
+    if _af is not None:
+        @app.get("/agentic-factory",response_class=HTMLResponse)
+        def agentic_factory(request:Request):
+            if _af is None: raise HTTPException(404)
+            if settings.auth_mode == "required" and not current_user(request):
+                return RedirectResponse("/auth/login", 303)
+            return render(request,"agentic_factory.html",snap=_af.snapshot(),health=_af.receiver_health(),nonce=_af_nonce)
+        @app.get("/agentic-factory.json")
+        def agentic_factory_json(request:Request):
+            if _af is None: raise HTTPException(404)
+            _af_user(request)
+            return JSONResponse({"health":_af.receiver_health(),**_af.snapshot()},headers={"Cache-Control":"no-store"})
+        @app.post("/agentic-factory/run-test")
+        async def agentic_factory_run(request:Request):
+            if _af is None: raise HTTPException(404)
+            _af_user(request)
+            if settings.auth_mode == "required":
+                await require_csrf(request)
+            form = await request.form()
+            if not secrets.compare_digest(str(form.get("nonce") or ""), _af_nonce): raise HTTPException(403, "bad nonce")
+            kind = str(form.get("agent") or "shell")
+            if kind not in ("shell", *_afdev.AGENT_KINDS): raise HTTPException(400, "unknown agent")
+            tid = await asyncio.to_thread(_af.start, None, kind)
+            return RedirectResponse(f"/agentic-factory#task-{tid}",303)
+        @app.post("/agentic-factory/tasks/{tid}/reconcile")
+        async def agentic_factory_reconcile(request:Request, tid:int):
+            """Existing bridge contract only: same key, reconcile/observe, never a blind resend."""
+            if _af is None: raise HTTPException(404)
+            _af_user(request)
+            if settings.auth_mode == "required":
+                await require_csrf(request)
+            form = await request.form()
+            if not secrets.compare_digest(str(form.get("nonce") or ""), _af_nonce): raise HTTPException(403, "bad nonce")
+            if not db.one("SELECT id FROM tasks WHERE id=? AND slug LIKE 'af-dev-%'", (tid,)): raise HTTPException(404)
+            await asyncio.to_thread(_af.start, tid)
+            return RedirectResponse(f"/agentic-factory#task-{tid}",303)
+
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
         rows=_filter_rows(db.all("SELECT s.*,w.agent workspace_agent,w.role,w.repository_id,r.repo_name,w.task_id tid,t.title task_title FROM agent_sessions s "
