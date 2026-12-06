@@ -1,6 +1,8 @@
 from __future__ import annotations
 import json
 import math
+import os
+import socket
 import sqlite3
 import threading
 import time
@@ -81,6 +83,34 @@ _DEFAULT_POLICY = {"enabled": False, "max_concurrent_builders": 1, "auto_start_r
                    "goal_reconciliation_enabled": False}
 
 _SUPERVISOR_LEASE_OWNER: ContextVar[str | None] = ContextVar("projectflow_supervisor_lease_owner", default=None)
+
+
+# Serializes the lazy creation of the process's holder (Codex review of #148, P2).
+_HOLDER_INIT_LOCK = threading.Lock()
+
+
+class SupervisorHolder:
+    """The stable, per-process holder of the durable supervisor lease (opt-in).
+
+    Owner FIX_REQUIRED (PF #138 comment 7435185925): a new uuid owner per tick
+    makes every tick a new D1 generation, so every in-flight TMCP task becomes
+    FENCE_SUPERSEDED, and with pf-fence-v2 the next tick cannot re-acquire for
+    not_after + G. One holder id per process acquires a generation ONCE, renews
+    it as the tick heartbeat, and releases it only on shutdown or handover. A
+    restarted process is a new holder: takeover happens only on real failure.
+    Not a second scheduler: the existing cleanup worker still drives the ticks.
+    """
+
+    def __init__(self, holder_id: str | None = None):
+        self.holder_id = holder_id or (
+            f"pf-supervisor:{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:12]}")
+        self.generation: int | None = None
+        self.closed = False                  # released for shutdown/handover: never re-acquires
+        self.last_tick_started = time.monotonic()
+        self.state_lock = threading.Lock()   # guards generation/closed
+        self.tick_lock = threading.Lock()    # one tick at a time per process
+        self.heartbeat_stop = threading.Event()
+        self.heartbeat_thread: threading.Thread | None = None
 _RECOVERY_SKIPPED_CHANGES: ContextVar[frozenset[int]] = ContextVar("projectflow_recovery_skipped_changes", default=frozenset())
 _RECOVERY_SKIPPED_TASKS: ContextVar[frozenset[int]] = ContextVar("projectflow_recovery_skipped_tasks", default=frozenset())
 
@@ -278,6 +308,17 @@ class AutonomousExecutionService:
         # fence needs takeover grace >= 2*skew + send_budget, else none is issued.
         self.supervisor_receiver_skew_seconds = 5.0
         self.supervisor_receiver_send_budget_seconds = 25.0
+        # Stable per-process lease holder (OFF: one uuid owner per tick, the
+        # unchanged local-PTY behaviour). ON requires the worker interval so
+        # the per-tick renewal is a real heartbeat (2 * interval < lease TTL).
+        self.supervisor_stable_holder = False
+        self.supervisor_tick_interval_seconds = None
+        # The lease heartbeat renews between and during ticks (Codex review of
+        # #148: other cleanup work must not let the lease lapse). It stops
+        # renewing when no tick has started for this long -- a stuck worker
+        # then loses the lease and a successor takes over (real failure).
+        self.supervisor_heartbeat_stall_seconds = 600.0
+        self._supervisor_holder_state: SupervisorHolder | None = None
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -381,6 +422,154 @@ class AutonomousExecutionService:
             return float("nan")
         return 2.0 * skew + budget
 
+    def _stable_holder(self) -> SupervisorHolder | None:
+        """The process's holder, or None when the heartbeat cannot keep the
+        lease alive between ticks (fail closed: LEASE_HEARTBEAT_UNSAFE)."""
+        ttl = self._supervisor_lease_seconds
+        interval = getattr(self, "supervisor_tick_interval_seconds", None)
+        if (isinstance(interval, bool) or not isinstance(interval, (int, float)) or not math.isfinite(interval)
+                or interval <= 0 or isinstance(ttl, bool) or not isinstance(ttl, (int, float))
+                or not math.isfinite(ttl) or not 2 * interval < ttl):
+            return None
+        stall = getattr(self, "supervisor_heartbeat_stall_seconds", 600.0)
+        if (isinstance(stall, bool) or not isinstance(stall, (int, float)) or not math.isfinite(stall)
+                or not stall > interval):
+            return None
+        with _HOLDER_INIT_LOCK:  # one holder per service, also when two first ticks race
+            if getattr(self, "_supervisor_shutdown", False):
+                return None
+            if getattr(self, "_supervisor_holder_state", None) is None:
+                self._supervisor_holder_state = SupervisorHolder()
+            return self._supervisor_holder_state
+
+    def _hold_supervisor_lease(self, holder: SupervisorHolder) -> tuple[str | None, str | None]:
+        """Renew the held generation (the heartbeat) or acquire one.
+
+        Returns (owner_id, None) to act, or (None, "LEASE_LOST" | "LEASE_HELD").
+        A failed renewal never re-acquires in the same tick: the generation is
+        gone (paused past the TTL, or taken over), so this tick must not act."""
+        key, ttl = "projectflow-supervisor", self._supervisor_lease_seconds
+        with holder.state_lock:
+            if holder.closed:
+                return None, "LEASE_RELEASED"
+            if holder.generation is not None:
+                if self.db.renew_lease(key, holder.holder_id, holder.generation, ttl):
+                    self._start_lease_heartbeat(holder)  # restarts a heartbeat that died
+                    return holder.holder_id, None
+                lost, holder.generation = holder.generation, None
+                self.db.event("system", 0, "SUPERVISOR_LEASE_LOST", f"generation={lost}")
+                return None, "LEASE_LOST"
+            generation = self.db.acquire_lease_generation(
+                key, holder.holder_id, ttl,
+                takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
+            if not isinstance(generation, int) or isinstance(generation, bool) or generation < 1:
+                return None, "LEASE_HELD"
+            holder.generation = generation
+            self.db.event("system", 0, "SUPERVISOR_LEASE_ACQUIRED", f"generation={generation}")
+            self._start_lease_heartbeat(holder)
+            return holder.holder_id, None
+
+    def _start_lease_heartbeat(self, holder: SupervisorHolder) -> None:
+        """Renew the held generation every interval/2, independent of how long
+        ticks or other cleanup work take. It only renews the lease: it never
+        ticks, claims or dispatches (not a second scheduler)."""
+        if holder.heartbeat_thread is not None and holder.heartbeat_thread.is_alive():
+            return
+        if holder.closed:
+            return
+        holder.heartbeat_stop.clear()
+        period = float(self.supervisor_tick_interval_seconds) / 2.0
+
+        def beat():
+            while not holder.heartbeat_stop.wait(period):
+                try:
+                    self._lease_heartbeat_once(holder)
+                except Exception as exc:  # a transient DB error must not end the heartbeat
+                    try:
+                        self.db.event("system", 0, "SUPERVISOR_HEARTBEAT_ERROR", "error=" + type(exc).__name__)
+                    except Exception:  # noqa: BLE001 -- the DB itself may be the problem
+                        pass
+
+        holder.heartbeat_thread = threading.Thread(target=beat, name="pf-supervisor-lease-heartbeat",
+                                                   daemon=True)
+        holder.heartbeat_thread.start()
+
+    def _lease_heartbeat_once(self, holder: SupervisorHolder) -> str:
+        key, ttl = "projectflow-supervisor", self._supervisor_lease_seconds
+        stall = float(getattr(self, "supervisor_heartbeat_stall_seconds", 600.0))
+        with holder.state_lock:
+            if holder.closed or holder.generation is None:
+                return "IDLE"
+            if time.monotonic() - holder.last_tick_started > stall:
+                return "STALLED"  # stop renewing: the lease lapses, a successor may take over
+            if self.db.renew_lease(key, holder.holder_id, holder.generation, ttl):
+                return "RENEWED"
+            lost, holder.generation = holder.generation, None
+        self.db.event("system", 0, "SUPERVISOR_LEASE_LOST", f"generation={lost} source=heartbeat")
+        return "LOST"
+
+    def release_supervisor_holder(self, timeout: float = 30.0) -> bool:
+        """Shutdown / handover: release the held generation once no tick runs.
+
+        Never releases under a running tick (it waits for the tick lock); if
+        the tick does not finish in time the lease is left to expire (TTL +
+        grace), which is the safe direction. A no-op when the holder is OFF."""
+        with _HOLDER_INIT_LOCK:
+            # Also before any holder exists: no tick may create one after
+            # shutdown began (Codex re-review of #148 at 4bedb41, P2).
+            self._supervisor_shutdown = True
+            holder = getattr(self, "_supervisor_holder_state", None)
+        if holder is None:
+            return False
+        if not holder.tick_lock.acquire(timeout=timeout):
+            # A tick is still running: never release under it, but stop
+            # renewing, so the lease lapses after its TTL (+ grace) as the
+            # shutdown contract promises, and never re-acquire.
+            with holder.state_lock:
+                holder.closed = True
+                holder.heartbeat_stop.set()
+            self.db.event("system", 0, "SUPERVISOR_LEASE_RELEASE_DEFERRED", "reason=TICK_RUNNING")
+            return False
+        try:
+            with holder.state_lock:
+                holder.closed = True  # this process never re-acquires (shutdown/handover)
+                holder.heartbeat_stop.set()
+                generation, holder.generation = holder.generation, None
+                if generation is None:
+                    return False
+                released = self.db.release_lease("projectflow-supervisor", holder.holder_id, generation)
+                self.db.event("system", 0, "SUPERVISOR_LEASE_RELEASED",
+                              f"generation={generation} released={released}")
+                return released
+        finally:
+            holder.tick_lock.release()
+
+    def _held_tick(self, run) -> dict:
+        """Run `run(owner_id)` under the stable holder (no per-tick release)."""
+        if getattr(self, "_supervisor_shutdown", False):
+            return {"outcome": "LEASE_RELEASED"}
+        holder = self._stable_holder()
+        if holder is None:
+            if getattr(self, "_supervisor_shutdown", False):
+                return {"outcome": "LEASE_RELEASED"}
+            self.db.event("system", 0, "SUPERVISOR_TICK_SKIPPED", "reason=LEASE_HEARTBEAT_UNSAFE")
+            return {"outcome": "BLOCKED", "code": "LEASE_HEARTBEAT_UNSAFE"}
+        if not holder.tick_lock.acquire(blocking=False):
+            return {"outcome": "LEASE_HELD", "code": "TICK_IN_PROGRESS"}
+        try:
+            holder.last_tick_started = time.monotonic()
+            owner_id, code = self._hold_supervisor_lease(holder)
+            if owner_id is None:
+                self.db.event("system", 0, "SUPERVISOR_TICK_SKIPPED", "reason=" + code)
+                return {"outcome": code}
+            lease_token = _SUPERVISOR_LEASE_OWNER.set(owner_id)
+            try:
+                return run(owner_id)
+            finally:
+                _SUPERVISOR_LEASE_OWNER.reset(lease_token)
+        finally:
+            holder.tick_lock.release()
+
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id
         if owner_id is None:
@@ -409,11 +598,20 @@ class AutonomousExecutionService:
         TaskDecision/SpecGate-backed DAG tick only when recovery found no
         action. At most one Builder is launched by tick() per invocation.
         """
+        if getattr(self, "supervisor_stable_holder", False):
+            return self._held_tick(self._supervisor_tick_body)
         owner_id = uuid.uuid4().hex
         if not self._acquire_supervisor_lease(owner_id):
             self.db.event("system", 0, "SUPERVISOR_TICK_SKIPPED", "reason=LEASE_HELD")
             return {"outcome": "LEASE_HELD"}
         lease_token = _SUPERVISOR_LEASE_OWNER.set(owner_id)
+        try:
+            return self._supervisor_tick_body(owner_id)
+        finally:
+            self._release_supervisor_lease(owner_id)
+            _SUPERVISOR_LEASE_OWNER.reset(lease_token)
+
+    def _supervisor_tick_body(self, owner_id: str) -> dict:
         self.db.event("system", 0, "SUPERVISOR_TICK_STARTED", "source=cleanup_worker")
         try:
             recovery = self.reconcile_exited_goals()
@@ -446,9 +644,6 @@ class AutonomousExecutionService:
         except Exception as exc:
             self.db.event("system", 0, "SUPERVISOR_TICK_FAILED", "error=" + type(exc).__name__)
             return {"outcome": "FAILED", "reason": type(exc).__name__}
-        finally:
-            self._release_supervisor_lease(owner_id)
-            _SUPERVISOR_LEASE_OWNER.reset(lease_token)
 
     def reconcile_change(self, change_id: int) -> list[dict]:
         change=self.changes.get(change_id)
@@ -820,6 +1015,9 @@ class AutonomousExecutionService:
             if not self._supervisor_lease_is_current(inherited_owner):
                 return {"outcome": "LEASE_LOST", "launched": False}
             return self._tick_actions(change_id)
+        if getattr(self, "supervisor_stable_holder", False):
+            result = self._held_tick(lambda _owner: self._tick_actions(change_id))
+            return result if "launched" in result else {**result, "launched": False}
         owner_id = uuid.uuid4().hex
         if not self._acquire_supervisor_lease(owner_id):
             return {"outcome": "LEASE_HELD", "launched": False}
