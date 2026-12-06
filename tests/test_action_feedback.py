@@ -115,6 +115,18 @@ def wait_for(fn, timeout=5.0, interval=0.05):
     return fn()
 
 
+def wait_integration_tests_done(client, iid, timeout=60.0):
+    """Wait until the integration's background test runs have finished.
+    `ready-for-main` requires every required stage PASSed at HEAD, and the
+    integration row can already read TESTING while a stage is still
+    QUEUED/RUNNING -- waiting on that status raced on slow CI runners."""
+    db = client.app.state.db
+    def done():
+        rows = db.all("SELECT status FROM test_runs WHERE workspace_type='integration' AND workspace_id=?", (iid,))
+        return bool(rows) and all(r["status"] not in ("QUEUED", "RUNNING") for r in rows)
+    assert wait_for(done, timeout=timeout), "integration test runs did not finish"
+
+
 # ---------------------------------------------------------------- unit ----
 def test_operation_service_begin_succeed_and_latest():
     db = _FakeOpsDb()
@@ -234,7 +246,7 @@ def test_create_pr_cannot_double_submit(client, git_repo):
     i = client.app.state.db.one("SELECT * FROM integration_workspaces WHERE id=?", (iid,))
     client.post(f"/api/integrations/{iid}/push", follow_redirects=False)
     client.post(f"/api/integrations/{iid}/test", follow_redirects=False)
-    wait_for(lambda: client.app.state.db.one("SELECT status FROM integration_workspaces WHERE id=?", (iid,))["status"] in ("TESTING", "READY_FOR_MAIN", "FAILED"))
+    wait_integration_tests_done(client, iid)
     client.post(f"/api/integrations/{iid}/ready-for-main", follow_redirects=False)
     mr = client.app.state.db.one("SELECT * FROM merge_records WHERE task_id=? AND repository_id=?", (tid, rid))
     client.app.state.db.execute(
@@ -288,7 +300,7 @@ def test_create_pr_success_records_pr_number_in_result(client, git_repo):
     tid, rid, iid = ready_normal_risk_task_with_integration(client, git_repo, "Create PR ok")
     client.post(f"/api/integrations/{iid}/push", follow_redirects=False)
     client.post(f"/api/integrations/{iid}/test", follow_redirects=False)
-    wait_for(lambda: client.app.state.db.one("SELECT status FROM integration_workspaces WHERE id=?", (iid,))["status"] in ("TESTING", "READY_FOR_MAIN", "FAILED"))
+    wait_integration_tests_done(client, iid)
     client.post(f"/api/integrations/{iid}/ready-for-main", follow_redirects=False)
     r = client.post(f"/api/tasks/{tid}/merges/{rid}/create-pr", follow_redirects=False)
     assert r.status_code == 303
@@ -296,6 +308,18 @@ def test_create_pr_success_records_pr_number_in_result(client, git_repo):
     op = client.app.state.ops.latest("merge_record", mr["id"], "CREATE_PR")
     assert op["status"] == "SUCCEEDED" and "#1" in op["result_summary"] and "created" in op["result_summary"]
 
+
+
+def test_create_pr_after_slow_integration_tests(client, git_repo):
+    """Regression (hosted CI run 47609162783): a slow background test run
+    must not make Mark Ready for Main -> Create PR race into a 409."""
+    inner = client.app.state.runner.runner
+    class SlowRunner:
+        def __getattr__(self, name): return getattr(inner, name)
+        def run(self, *a, **k):
+            time.sleep(0.5); return inner.run(*a, **k)
+    client.app.state.runner.runner = SlowRunner()
+    test_create_pr_success_records_pr_number_in_result(client, git_repo)
 
 # ------------------------------------------------ sandbox background work -
 def test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning(client, sandboxable_repo_factory, git_repo):
