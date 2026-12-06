@@ -2984,41 +2984,45 @@ def create_app(settings=None):
         if not user:
             raise HTTPException(401)
         return user
-    @app.get("/agentic-factory",response_class=HTMLResponse)
-    def agentic_factory(request:Request):
-        if _af is None: raise HTTPException(404)
-        if settings.auth_mode == "required" and not current_user(request):
-            return RedirectResponse("/auth/login", 303)
-        return render(request,"agentic_factory.html",snap=_af.snapshot(),health=_af.receiver_health(),nonce=_af_nonce)
-    @app.get("/agentic-factory.json")
-    def agentic_factory_json(request:Request):
-        if _af is None: raise HTTPException(404)
-        _af_user(request)
-        return JSONResponse({"health":_af.receiver_health(),**_af.snapshot()},headers={"Cache-Control":"no-store"})
-    @app.post("/agentic-factory/run-test")
-    async def agentic_factory_run(request:Request):
-        if _af is None: raise HTTPException(404)
-        _af_user(request)
-        if settings.auth_mode == "required":
-            await require_csrf(request)
-        form = await request.form()
-        if not secrets.compare_digest(str(form.get("nonce") or ""), _af_nonce): raise HTTPException(403, "bad nonce")
-        kind = str(form.get("agent") or "shell")
-        if kind not in ("shell", *_afdev.AGENT_KINDS): raise HTTPException(400, "unknown agent")
-        tid = await asyncio.to_thread(_af.start, None, kind)
-        return RedirectResponse(f"/agentic-factory#task-{tid}",303)
-    @app.post("/agentic-factory/tasks/{tid}/reconcile")
-    async def agentic_factory_reconcile(request:Request, tid:int):
-        """Existing bridge contract only: same key, reconcile/observe, never a blind resend."""
-        if _af is None: raise HTTPException(404)
-        _af_user(request)
-        if settings.auth_mode == "required":
-            await require_csrf(request)
-        form = await request.form()
-        if not secrets.compare_digest(str(form.get("nonce") or ""), _af_nonce): raise HTTPException(403, "bad nonce")
-        if not db.one("SELECT id FROM tasks WHERE id=? AND slug LIKE 'af-dev-%'", (tid,)): raise HTTPException(404)
-        await asyncio.to_thread(_af.start, tid)
-        return RedirectResponse(f"/agentic-factory#task-{tid}",303)
+    # Registered ONLY when the DEV flag is on: with it off the routes do not exist
+    # (404), so the B0.3 authz completeness sweep sees no unguarded mutating route.
+    # With it on they carry their own sign-in + CSRF + nonce checks (below).
+    if _af is not None:
+        @app.get("/agentic-factory",response_class=HTMLResponse)
+        def agentic_factory(request:Request):
+            if _af is None: raise HTTPException(404)
+            if settings.auth_mode == "required" and not current_user(request):
+                return RedirectResponse("/auth/login", 303)
+            return render(request,"agentic_factory.html",snap=_af.snapshot(),health=_af.receiver_health(),nonce=_af_nonce)
+        @app.get("/agentic-factory.json")
+        def agentic_factory_json(request:Request):
+            if _af is None: raise HTTPException(404)
+            _af_user(request)
+            return JSONResponse({"health":_af.receiver_health(),**_af.snapshot()},headers={"Cache-Control":"no-store"})
+        @app.post("/agentic-factory/run-test")
+        async def agentic_factory_run(request:Request):
+            if _af is None: raise HTTPException(404)
+            _af_user(request)
+            if settings.auth_mode == "required":
+                await require_csrf(request)
+            form = await request.form()
+            if not secrets.compare_digest(str(form.get("nonce") or ""), _af_nonce): raise HTTPException(403, "bad nonce")
+            kind = str(form.get("agent") or "shell")
+            if kind not in ("shell", *_afdev.AGENT_KINDS): raise HTTPException(400, "unknown agent")
+            tid = await asyncio.to_thread(_af.start, None, kind)
+            return RedirectResponse(f"/agentic-factory#task-{tid}",303)
+        @app.post("/agentic-factory/tasks/{tid}/reconcile")
+        async def agentic_factory_reconcile(request:Request, tid:int):
+            """Existing bridge contract only: same key, reconcile/observe, never a blind resend."""
+            if _af is None: raise HTTPException(404)
+            _af_user(request)
+            if settings.auth_mode == "required":
+                await require_csrf(request)
+            form = await request.form()
+            if not secrets.compare_digest(str(form.get("nonce") or ""), _af_nonce): raise HTTPException(403, "bad nonce")
+            if not db.one("SELECT id FROM tasks WHERE id=? AND slug LIKE 'af-dev-%'", (tid,)): raise HTTPException(404)
+            await asyncio.to_thread(_af.start, tid)
+            return RedirectResponse(f"/agentic-factory#task-{tid}",303)
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
