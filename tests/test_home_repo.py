@@ -386,9 +386,29 @@ def test_r2_codex_nonzero_exit_and_missing_hidden_link_fail(tmp_path, monkeypatc
     assert not res["ok"] and "exited 1" in res["problem"]
     rc.write_text("0")
     assert hr.native_discovery("codex", home, state_dir=state)["ok"]
+    skill_md = state / "current/.agents/skills/wayfinder/SKILL.md"
+    real_md = skill_md.resolve()
+    saved = real_md.read_bytes()
+    real_md.unlink()  # policy-hidden skill without SKILL.md: release no longer verifies -> refused
+    res = hr.native_discovery("codex", home, state_dir=state)
+    assert not res["ok"] and "not verified" in res["problem"]
+    real_md.write_bytes(saved)
+    assert hr.native_discovery("codex", home, state_dir=state)["ok"]
     (home / "pfhome-wayfinder").unlink()  # policy-hidden skill whose link is gone: missing, not hidden
     res = hr.native_discovery("codex", home, state_dir=state)
     assert not res["ok"] and res["missing"] == ["pfhome-wayfinder"] and res["hidden_by_policy"] == []
+
+
+def test_r3_managed_claude_settings_refuse_discovery(tmp_path, monkeypatch):
+    state, home = _installed(tmp_path, "claude", FAKE_CLAUDE, monkeypatch)
+    managed = tmp_path / "etc-claude-code"
+    managed.mkdir()
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_PATHS", (str(managed),))
+    res = hr.native_discovery("claude", home, state_dir=state)
+    assert not res["ok"] and "managed Claude settings" in res["problem"]
+    assert not (tmp_path / "fake.log").exists()  # the CLI was never started
+    monkeypatch.setattr(hr, "CLAUDE_MANAGED_PATHS", (str(tmp_path / "absent"),))
+    assert hr.native_discovery("claude", home, state_dir=state)["ok"]
 
 
 def test_r2_history_without_full_digest_is_not_trusted(tmp_path):

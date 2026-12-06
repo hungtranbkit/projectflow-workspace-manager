@@ -712,6 +712,10 @@ def canary(source_root: Path, state_dir: Path, node: str | None = None) -> dict:
 # probe can never reach a model; it reads an EMPTY temporary config dir whose
 # only content is a `skills` symlink to the real provider skills dir. Nothing
 # outside the temp dir is written.
+# Machine-wide (managed) Claude settings are read regardless of HOME,
+# CLAUDE_CONFIG_DIR and --setting-sources; they could supply an apiKeyHelper or
+# hooks. Discovery refuses to run Claude when any of them exists.
+CLAUDE_MANAGED_PATHS = ("/etc/claude-code", "/Library/Application Support/ClaudeCode")
 _ENV_ALLOW = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "TZ")
 _CODEX_ROOT = re.compile(r"^- `(r\d+)` = `([^`]+)`\s*$")
 _CODEX_SKILL = re.compile(r"^- ([^:\s][^:]*): .*\(file: (r\d+)/([^)]+)\)\s*$")
@@ -794,6 +798,18 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
     expected = {s: f"{OWNED_PREFIX}{s}" for s in (manifest or {}).get("skills", [])}
     if not expected:
         return {**out, "ok": False, "problem": "no current release installed"}
+    try:
+        st = _state(current.parent)
+        exp = _expected_for(st, st["current"]) if st["current"] else None
+    except HomeRepoError:
+        exp = None
+    if exp is None or not verify_release(current.parent / "releases" / str(st["current"]), exp)["ok"]:
+        return {**out, "ok": False, "problem": "installed release not verified against its recorded digest"}
+    if provider == "claude":
+        managed = [p for p in CLAUDE_MANAGED_PATHS if os.path.lexists(p)]
+        if managed:
+            return {**out, "ok": False, "problem": "managed Claude settings present (cannot isolate): "
+                    + ", ".join(managed)}
     import signal
     import subprocess  # local: keeps module import cheap for the web app
     with tempfile.TemporaryDirectory(prefix="pfhome-discover-") as tmp:
@@ -844,6 +860,8 @@ def native_discovery(provider: str, provider_home: Path, *, state_dir: Path | No
                 hidden = [s for s, link in expected.items() if not seen[s]
                           and (provider_home / link).is_symlink()
                           and Path(os.readlink(provider_home / link)) == current / ".agents/skills" / s
+                          and (current / ".agents/skills" / s / "SKILL.md").is_file()
+                          and not (current / ".agents/skills" / s / "SKILL.md").is_symlink()
                           and _skill_policy_hidden(current / ".agents/skills" / s)]
                 out["hidden_by_policy"] = hidden
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
