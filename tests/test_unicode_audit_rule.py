@@ -115,10 +115,14 @@ def test_green_non_bmp_and_mojibake_are_not_silently_changed(green):
     assert green.decode_payload(LABEL.encode("utf-8")) == LABEL  # no double decode
 
 
-def test_green_oversize_scan_rejected_by_bytes(green):
+def test_green_oversize_scan_dropped_by_bytes_not_code_points(green):
     asm = green.LineAssembler()
-    with pytest.raises(green.ScanError):
-        asm.feed(("Ế" * 90).encode() + b"\n")  # 90 code points = 270 bytes > 256
+    assert asm.feed(("Ế" * 90).encode() + b"\n") == [] and asm.rejected == 1  # 90 cp = 270 B > 256
+    assert asm.feed(("Ế" * 85).encode() + b"\n") == [("Ế" * 85).encode()]  # 255 B fits
+    # overflow across chunks: the tail of an oversized scan is never emitted
+    big = ("Ế" * 100).encode()
+    assert asm.feed(big[:200]) == [] and asm.feed(big[200:]) == []
+    assert asm.feed(b"\r\n" + QR + b"\n") == [QR] and asm.rejected == 2
 
 
 # ------------------------------------- negative control (RED must FAIL)
