@@ -14,6 +14,17 @@ This file and `PROJECT.yaml` are the standalone repository contract.
 - Read each managed repository's `PROJECT.yaml`; do not hard-code its tests.
 - Managed repositories are independent and may live anywhere below the configured allowed root.
 
+## Home Repo (shared agent bundle)
+
+- `home/` + `config/home_repo/` are the versioned shared rules/policies/skills
+  for every registered repo (`docs/HOME_REPO_PATTERN.md`). Any change under
+  `home/`, a home skill or `scripts|app/services/home_repo.py` must regenerate
+  `home/home.lock.json` (`python scripts/home_repo.py lock --write`) and bump
+  `config/home_repo/pins.json` in the same PR; `validate` must pass.
+- Home policy is deny-only and grants nothing; repository instructions and
+  permissions always win. Never put private repo names, machine paths or
+  tokens in the public registry -- use the local overlay.
+
 ## PR Lifecycle Governance (#133)
 
 - PR created is not DONE. Use `templates/agent-task-contract.md`; completion is
