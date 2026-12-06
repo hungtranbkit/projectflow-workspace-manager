@@ -24,6 +24,7 @@
   - No node sync, deploy or merge. Activation requires owner-approved `sync --apply` per node, and #146 lands first.
   - Kiosk hardware, firmware and the MESFlow DB/UI paths were NOT RUN.
   - Independent Codex review of the exact head is recorded on PR #149.
+  - Re-merged #146 `4a77402` at `2340355`; re-verified (see `docs/HOME_UNICODE_AUDIT.md`). Codex blind + review of the new head waited on the shared Codex usage limit (12-06 14:37 +07).
 
 ## 2026-12-05/06: Home Repo pattern — PR #146 (branch `agent/claude/home-repo-pattern-20261205`) — read `docs/HOME_REPO_PATTERN.md`
 

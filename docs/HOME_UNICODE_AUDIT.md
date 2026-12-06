@@ -56,3 +56,11 @@ Honest reading: both models already catch this specific defect without the rule,
 History (not hidden): round 1 used a "ship to kiosks" task. In it, Codex blocked GREEN because GREEN had ASCII-only tests: under the rule, untested Unicode paths cannot PASS, so the fixture was wrong and was fixed. Codex also blocked on missing hardware evidence. Codex and Claude control runs also found two real, non-Unicode fixture bugs: an overflow tail emitted as a scan, and a split-CRLF 256-byte scan rejected. Both were fixed with tests (`ed503b1`, `8fd24cc`) before the final rounds.
 
 Known nits: after `rollback` to a bundle without the skill, a `pfhome-unicode-audit` link dangles until the next sync (harmless: CLIs skip it). The `projectflow-ops` plugin catalog version stays 1.0.0 because Builder routing pins it; the Home bundle version and digest are the pin.
+
+### Re-verification after merging PR #146 `4a77402` (review r2–r4) at `2340355`
+
+- `validate`: ok. Regression set: 268 passed. `ci-test.sh fast`: 239 passed. `discover`: Claude `pfhome-unicode-audit`, Codex `unicode-audit`, missing [].
+- Temp-dir canary with the real previous bundle 1.0.1 from `4a77402`, installed by its own tool: sync 1.1.0, both tamper cases refused, rollback to 1.0.1 applied, corrupt previous release refused, plugin copy byte-identical.
+- With the old 214e44d tool installing the previous release, rollback is refused (`no trusted digest recorded for the previous release`). That is the intended r2 full-digest hardening, not a regression.
+- Blind Claude (`2340355`): RED + home gives MERGE_BLOCKED citing `pfhome-unicode-audit`; GREEN + home gives MERGE_OK citing the rule.
+- Blind Codex and the independent Codex review of the new head were blocked by the shared Codex account usage limit (reset 14:37 +07). Results are recorded on PR #149 once run.
