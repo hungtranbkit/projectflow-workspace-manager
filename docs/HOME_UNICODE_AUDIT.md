@@ -63,4 +63,8 @@ Known nits: after `rollback` to a bundle without the skill, a `pfhome-unicode-au
 - Temp-dir canary with the real previous bundle 1.0.1 from `4a77402`, installed by its own tool: sync 1.1.0, both tamper cases refused, rollback to 1.0.1 applied, corrupt previous release refused, plugin copy byte-identical.
 - With the old 214e44d tool installing the previous release, rollback is refused (`no trusted digest recorded for the previous release`). That is the intended r2 full-digest hardening, not a regression.
 - Blind Claude (`2340355`): RED + home gives MERGE_BLOCKED citing `pfhome-unicode-audit`; GREEN + home gives MERGE_OK citing the rule.
-- Blind Codex and the independent Codex review of the new head were blocked by the shared Codex account usage limit (reset 14:37 +07). Results are recorded on PR #149 once run.
+- Blind Codex at `b4b78b8` (after the 14:37 limit reset): RED + home gives MERGE_BLOCKED citing UNICODE-001; GREEN + home gives MERGE_OK citing UNICODE-001 / `unicode-audit`.
+- Independent Codex review of `b4b78b8`: CHANGES_REQUESTED. The single P2: the mojibake test built a string but never scanned it.
+  - Fixed: the test now scans a CP1252 double-encoded payload and a U+FFFD payload.
+  - Both are kept as exact opaque bytes, detected as mojibake, and never match the true key.
+  - The re-review of the fixed head is posted on PR #149.

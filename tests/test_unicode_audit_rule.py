@@ -110,12 +110,29 @@ def test_green_rejects_malformed_or_control_input(green, bad):
         green.decode_payload(bad)
 
 
-def test_green_non_bmp_and_mojibake_are_not_silently_changed(green):
+def _has_mojibake(text: str) -> bool:
+    """UTF-8 bytes mis-decoded as Latin-1/CP1252 leave these lead-byte artefacts."""
+    return any(m in text for m in ("Ã", "Ä", "áº", "á»", "Æ", "\ufffd"))
+
+
+def test_green_non_bmp_preserved_and_mojibake_never_matches(green):
     emoji = "OP-9 📦".encode("utf-8")
     assert green.decode_payload(emoji) == "OP-9 📦"
-    mojibake = LABEL.encode("utf-8").decode("latin-1")
-    assert "Ã" in mojibake or "á" in mojibake
-    assert green.decode_payload(LABEL.encode("utf-8")) == LABEL  # no double decode
+    good = green.decode_payload(QR)
+    assert good.encode("utf-8") == QR and not _has_mojibake(good)  # single decode, exact bytes
+    table = {good: "op-2207"}
+    # An upstream boundary that double-encodes (UTF-8 bytes read as CP1252, re-encoded
+    # as UTF-8) yields valid UTF-8 mojibake. The scanner keeps opaque bytes exactly
+    # (no guessing/repair), so the corruption surfaces as a lookup miss, never a
+    # silent match, and the mojibake is detectable in the decoded payload.
+    double = QR.decode("cp1252").encode("utf-8")  # "GHẾ CÓ" -> "GHáº¾ CÃ“"
+    seen = green.decode_payload(double)
+    assert seen.encode("utf-8") == double and _has_mojibake(seen)
+    assert green.lookup(seen, table) is None
+    # an upstream lossy decode (U+FFFD) is likewise preserved, detected and never matches
+    lossy = QR.replace("Ế".encode(), "\ufffd".encode())
+    seen = green.decode_payload(lossy)
+    assert seen.encode("utf-8") == lossy and _has_mojibake(seen) and green.lookup(seen, table) is None
 
 
 def test_green_oversize_scan_dropped_by_bytes_not_code_points(green):
