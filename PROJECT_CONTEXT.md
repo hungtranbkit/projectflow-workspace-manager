@@ -4,7 +4,9 @@
 - **#149** (UNICODE-001) was retargeted to `main`, synced, re-reviewed and merged the same way at exact head `1bbf9a0`. Merge commit `1a1a03da415019dbab7ca2d4b93830cd3d34cb99`; hosted CI 2015 passed; receipt PASS.
 - **Bundle on main:** 1.1.0, digest `a14aa096e57a6975026e95d5421def44e86c1b284578efaf5241049c2d6dab53`. The stable pin matches.
 - **Read-only smoke at `1a1a03d`** passed on dell-linux, hp-linux, m910, macbook and nec1: real Claude/Codex discovery ok, Codex hides `wayfinder` by policy, real state untouched.
-- **Deployment:** no node has a Home release. The flags are OFF, the Memanto ACL is unchanged, and no PF restart was done. The staged rollout of 1.1.0 (dell → hp → m910 → macbook → nec1, backups, per-node rollback) waits for `APPROVE DEPLOY 1a1a03da415019dbab7ca2d4b93830cd3d34cb99` on PR #149; the plan is in that PR thread.
+- **Deployment (owner scope: dell-linux ONLY):** 1.1.0 installed on dell-linux 2026-12-06 11:02Z, after main push CI run 47638704091 succeeded (2015 passed). Release `1.1.0-a14aa096e57a`, verified. Real Claude discovery 7/7; Codex 6/7 + `wayfinder` hidden by policy. Existing skills preserved. Backup in `~/.local/share/projectflow-home-backups/20261206T110225Z`. Pre-install restore: remove the `pfhome-*` links that point into the state, then the state dir (rehearsed). Receipt in PR #149, issuecomment-7456306764.
+  - hp-linux, m910, macbook and nec1 are NOT deployed and are out of the approved scope; each needs a new explicit owner approval.
+  - Flags OFF, Memanto ACL unchanged, no PF restart.
 - **Rollback caveat:** rolling back an upgrade leaves dangling `pfhome-*` links for skills the older release lacks. Remove them, then re-run `discover`.
 - **Open follow-up (r7, product, predates this work):** `app/services/test_runner.py:61`. The worker's final write can clear `ready_for_main` after Mark Ready succeeded.
 
