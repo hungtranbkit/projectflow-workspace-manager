@@ -1,6 +1,6 @@
 # UNICODE-001 — Unicode integrity audit
 
-Status: proposed mandatory cross-project audit rule (2026-12-06); integrate into the versioned Home Repo audit instructions before declaring the rule active. Applies to Claude, Codex and human reviewers. P0 when corruption causes incorrect identity, data loss or a critical workflow failure; otherwise assess impact.
+Status: mandatory cross-project audit rule (2026-12-06), integrated into the versioned Home bundle **1.1.0** as home skill `unicode-audit` (`.agents/skills/unicode-audit/SKILL.md`, Claude alias `.claude/skills/unicode-audit`) and base rule 8 in `home/AGENTS.base.md`. Bundle integration is not node deployment: nodes receive it only through the pinned, approved `home_repo.py sync` path. Applies to Claude, Codex and human reviewers. P0 when corruption causes incorrect identity, data loss or a critical workflow failure; otherwise assess impact.
 
 ## Lesson: MESFlow ESP32 kiosk
 

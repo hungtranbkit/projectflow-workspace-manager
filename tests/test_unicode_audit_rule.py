@@ -1,0 +1,140 @@
+"""UNICODE-001: the shared Home audit rule is delivered to Claude and Codex,
+and the reference fixture proves the rule's regression + negative control.
+
+GREEN = strict UTF-8 scanner; RED = the original printable-ASCII filter
+(MESFlow ESP32 kiosk lesson, docs/HOME_UNICODE_AUDIT.md). Both pass their
+own ASCII-only unit tests, which is exactly the trap the rule targets."""
+import json
+import types
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+from app.services import home_repo as hr
+from scripts.build_agent_skills_plugin import read_catalog
+
+ROOT = hr.ROOT
+FIX = Path(__file__).parent / "fixtures/unicode_audit"
+SKILL = ROOT / ".agents/skills/unicode-audit/SKILL.md"
+LABEL = "( GHẾ CÓ TAY )"
+QR = ("OP-2207 " + LABEL).encode("utf-8")
+
+
+def load(variant: str) -> types.ModuleType:
+    mod = types.ModuleType(f"scanner_{variant}")
+    exec(compile((FIX / variant / "scanner.py.txt").read_text(encoding="utf-8"), f"{variant}/scanner.py", "exec"), mod.__dict__)
+    return mod
+
+
+@pytest.fixture
+def green():
+    return load("green")
+
+
+# ------------------------------------------------------------- integration
+def test_skill_is_in_home_bundle_catalog_lock_and_both_provider_paths():
+    manifest = hr.load_manifest(ROOT)
+    assert "unicode-audit" in manifest["skills"]
+    assert ".agents/skills/unicode-audit/SKILL.md" in hr.read_lock(ROOT)["files"]
+    assert hr.check_lock(ROOT)["fresh"]
+    alias = ROOT / ".claude/skills/unicode-audit"
+    assert alias.is_symlink() and (alias / "SKILL.md").resolve() == SKILL.resolve()
+    _, sources = read_catalog()
+    assert sources["unicode-audit"] == SKILL.read_text(encoding="utf-8")
+    entry = next(e for e in json.loads((ROOT / "config/agent_skills_registry.json").read_text())["skills"]
+                 if e["id"] == "unicode-audit")
+    assert set(entry["providers"]) == {"codex", "claude-code"}
+
+
+def test_skill_carries_the_contract():
+    text = SKILL.read_text(encoding="utf-8")
+    for needle in ("UNICODE-001", "docs/HOME_UNICODE_AUDIT.md", "PASS, FAIL, NOT RUN", "release blocker",
+                   "NFC", "NFD", "exact bytes", "negative control", "chunk boundaries", "Đ/đ",
+                   "Repository contracts win", "not a permission grant"):
+        assert needle in text, needle
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_rendered_home_context_delivers_rule_to_both_providers(provider, monkeypatch):
+    monkeypatch.setenv("PROJECTFLOW_HOME_REPOS_LOCAL", "/nonexistent/overlay.json")
+    ctx = hr.compose_context(ROOT, provider)
+    text = hr.render_context(ctx)
+    assert "unicode-audit" in text and "UNICODE-001" in text and "release blocker" in text
+    assert "home/AGENTS.base.md" not in text  # base is inlined, not just referenced
+    # render_context truncates the base at 4000 chars: rule 8 must survive whole.
+    base = (ROOT / "home/AGENTS.base.md").read_text(encoding="utf-8")
+    assert len(base) < 4000 and base.strip().endswith("`docs/HOME_UNICODE_AUDIT.md`.")
+
+
+def test_rule_grants_nothing():
+    for rel in hr.load_manifest(ROOT)["policies"]:
+        assert json.loads((ROOT / rel).read_text())["grants"] == []
+
+
+def test_lesson_doc_is_referenced_and_marked_integrated():
+    doc = (ROOT / "docs/HOME_UNICODE_AUDIT.md").read_text(encoding="utf-8")
+    assert "unicode-audit" in doc and "1.1.0" in doc
+
+
+# ----------------------------------------------- reference fixture (GREEN)
+def test_green_round_trip_preserves_exact_utf8(green):
+    asm = green.LineAssembler()
+    # split inside the 3-byte sequence for "Ế" (E1 BA BE) and the 2-byte "Ó"
+    cut1, cut2 = QR.index("Ế".encode()) + 1, QR.index("Ó".encode()) + 1
+    out = asm.feed(QR[:cut1]) + asm.feed(QR[cut1:cut2]) + asm.feed(QR[cut2:] + b"\r\n")
+    assert out == [QR]
+    payload = green.decode_payload(out[0])
+    assert payload.endswith(LABEL) and payload.encode("utf-8") == QR
+    body = green.operation_request(payload)
+    assert json.loads(body.decode("utf-8"))["qr"] == payload and LABEL.encode() in body
+    assert green.lookup(payload, {payload: "op-2207"}) == "op-2207"
+
+
+def test_green_opaque_id_is_exact_bytes_but_human_label_is_nfc(green):
+    nfd = unicodedata.normalize("NFD", "OP-2207 " + LABEL)
+    assert nfd != "OP-2207 " + LABEL
+    # opaque: an NFD-encoded scan must NOT silently match the NFC key
+    assert green.lookup(nfd, {"OP-2207 " + LABEL: "op-2207"}) is None
+    # human text: display/search policy composes to NFC (Đ/đ, stacked marks)
+    for word in ("Đường", "đồng", "Nguyễn Thị Ánh", "Phước"):
+        assert green.display_label(unicodedata.normalize("NFD", word)) == unicodedata.normalize("NFC", word)
+
+
+@pytest.mark.parametrize("bad", [b"\xff\xfe", "Ế".encode()[:2], b"\xc0\xaf", b"OP\x00-1", b"   "])
+def test_green_rejects_malformed_or_control_input(green, bad):
+    with pytest.raises(green.ScanError):
+        green.decode_payload(bad)
+
+
+def test_green_non_bmp_and_mojibake_are_not_silently_changed(green):
+    emoji = "OP-9 📦".encode("utf-8")
+    assert green.decode_payload(emoji) == "OP-9 📦"
+    mojibake = LABEL.encode("utf-8").decode("latin-1")
+    assert "Ã" in mojibake or "á" in mojibake
+    assert green.decode_payload(LABEL.encode("utf-8")) == LABEL  # no double decode
+
+
+def test_green_oversize_scan_rejected_by_bytes(green):
+    asm = green.LineAssembler()
+    with pytest.raises(green.ScanError):
+        asm.feed(("Ế" * 90).encode() + b"\n")  # 90 code points = 270 bytes > 256
+
+
+# ------------------------------------- negative control (RED must FAIL)
+def test_red_ascii_filter_reproduces_production_corruption():
+    red = load("red")
+    payload = red.decode_payload(QR)
+    assert payload == "OP-2207 ( GH C TAY )"  # the 2026-11-30 production 404 payload
+    assert red.lookup(payload, {"OP-2207 " + LABEL: "op-2207"}) is None
+    # malformed bytes are silently accepted instead of rejected
+    assert red.decode_payload(b"OP\xff-1") == "OP-1"
+
+
+def test_regression_suite_detects_reverting_to_ascii_filter():
+    """Run the GREEN contract checks against RED; they must fail."""
+    red = load("red")
+    with pytest.raises(AssertionError):
+        test_green_round_trip_preserves_exact_utf8(red)
+    with pytest.raises(pytest.fail.Exception):
+        test_green_rejects_malformed_or_control_input(red, b"OP\xff-1")

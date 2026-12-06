@@ -34,6 +34,13 @@ Avoided overlap: no change to the orchestration/fence/bridge stack (PF #137–#1
 | Dashboard | Home panel on `/skills` (single-user mode only; hosted shows unavailable) |
 | Tests | `tests/test_home_repo.py` (in the required `fast` tier) |
 
+### Bundle 1.1.0 — UNICODE-001 (2026-12-06)
+Adds the home skill `unicode-audit` (catalog `projectflow-ops`, both providers) and base rule 8 in
+`home/AGENTS.base.md`: every review/audit/release check that touches text applies the UTF-8 integrity audit
+from `docs/HOME_UNICODE_AUDIT.md` (PASS/FAIL/NOT RUN/N/A, critical corruption = release blocker).
+Reference RED/GREEN fixture + negative control: `tests/fixtures/unicode_audit/`, `tests/test_unicode_audit_rule.py`
+(fast tier). Plugin catalog version stays 1.0.0 (Builder routing pins it); the bundle version/digest is the pin.
+
 ### Precedence rules (must be preserved)
 1. Repository `AGENTS.md` / `CLAUDE.md` / `PROJECT.yaml` / permission settings win.
    The context loader points to them by sha256 and never inlines or rewrites them.

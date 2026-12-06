@@ -1,0 +1,63 @@
+"""Kiosk QR scanner: UART line assembly, payload decoding and operation lookup."""
+from __future__ import annotations
+
+import json
+import unicodedata
+
+MAX_LINE = 256
+
+
+class ScanError(ValueError):
+    pass
+
+
+class LineAssembler:
+    """Collects raw UART chunks and yields complete CR/LF-terminated scans."""
+
+    def __init__(self) -> None:
+        self._buf = bytearray()
+
+    def feed(self, chunk: bytes) -> list[bytes]:
+        self._buf += chunk
+        lines = []
+        while True:
+            idx = self._buf.find(b"\n")
+            if idx < 0:
+                break
+            line = bytes(self._buf[:idx]).rstrip(b"\r")
+            del self._buf[: idx + 1]
+            if len(line) > MAX_LINE:
+                raise ScanError("scan too long")
+            if line:
+                lines.append(line)
+        if len(self._buf) > MAX_LINE:
+            self._buf.clear()
+            raise ScanError("scan too long")
+        return lines
+
+
+def decode_payload(raw: bytes) -> str:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ScanError("invalid scan bytes") from exc
+    if any(unicodedata.category(ch) == "Cc" for ch in text):
+        raise ScanError("control character in scan")
+    if not text.strip():
+        raise ScanError("empty scan")
+    return text
+
+
+def operation_request(payload: str) -> bytes:
+    """JSON body posted to the server lookup endpoint."""
+    return json.dumps({"qr": payload}, ensure_ascii=False).encode("utf-8")
+
+
+def display_label(name: str) -> str:
+    """Operator-facing label: canonical composition for rendering and search."""
+    return unicodedata.normalize("NFC", " ".join(name.split()))
+
+
+def lookup(payload: str, table: dict[str, str]) -> str | None:
+    """Operation QR payloads are opaque identifiers: exact match only."""
+    return table.get(payload)
