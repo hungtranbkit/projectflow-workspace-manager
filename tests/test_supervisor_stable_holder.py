@@ -450,3 +450,13 @@ def test_p2_shutdown_timeout_stops_renewal_without_releasing(db):
     release.set()
     t.join(5)
     assert svc.scheduled_reconcile_tick() == {"outcome": "LEASE_RELEASED"}
+
+
+# -- Codex re-review of #148 at 4bedb41 ------------------------------------------------------
+
+def test_p2_shutdown_before_the_first_tick_prevents_any_acquisition(db):
+    svc = service(db)
+    assert svc.release_supervisor_holder() is False  # nothing held yet
+    assert svc.scheduled_reconcile_tick() == {"outcome": "LEASE_RELEASED"}
+    assert svc.tick() == {"outcome": "LEASE_RELEASED", "launched": False}
+    assert lease_row(db) is None and svc._supervisor_holder_state is None and svc.dispatches == []

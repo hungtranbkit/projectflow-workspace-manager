@@ -436,6 +436,8 @@ class AutonomousExecutionService:
                 or not stall > interval):
             return None
         with _HOLDER_INIT_LOCK:  # one holder per service, also when two first ticks race
+            if getattr(self, "_supervisor_shutdown", False):
+                return None
             if getattr(self, "_supervisor_holder_state", None) is None:
                 self._supervisor_holder_state = SupervisorHolder()
             return self._supervisor_holder_state
@@ -512,7 +514,11 @@ class AutonomousExecutionService:
         Never releases under a running tick (it waits for the tick lock); if
         the tick does not finish in time the lease is left to expire (TTL +
         grace), which is the safe direction. A no-op when the holder is OFF."""
-        holder = getattr(self, "_supervisor_holder_state", None)
+        with _HOLDER_INIT_LOCK:
+            # Also before any holder exists: no tick may create one after
+            # shutdown began (Codex re-review of #148 at 4bedb41, P2).
+            self._supervisor_shutdown = True
+            holder = getattr(self, "_supervisor_holder_state", None)
         if holder is None:
             return False
         if not holder.tick_lock.acquire(timeout=timeout):
@@ -540,8 +546,12 @@ class AutonomousExecutionService:
 
     def _held_tick(self, run) -> dict:
         """Run `run(owner_id)` under the stable holder (no per-tick release)."""
+        if getattr(self, "_supervisor_shutdown", False):
+            return {"outcome": "LEASE_RELEASED"}
         holder = self._stable_holder()
         if holder is None:
+            if getattr(self, "_supervisor_shutdown", False):
+                return {"outcome": "LEASE_RELEASED"}
             self.db.event("system", 0, "SUPERVISOR_TICK_SKIPPED", "reason=LEASE_HEARTBEAT_UNSAFE")
             return {"outcome": "BLOCKED", "code": "LEASE_HEARTBEAT_UNSAFE"}
         if not holder.tick_lock.acquire(blocking=False):
