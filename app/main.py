@@ -37,6 +37,7 @@ from app.services.sandboxed_exec import SandboxedCommandRunner
 from app.services.agent_session_manager import AgentSessionManager, SessionError
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
+from app.services.home_repo import builder_context_lines as home_context_lines, status_view as home_status_view
 from app.services import wayfinder_adapter
 from app.services import pr_governance
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
@@ -1806,6 +1807,9 @@ def create_app(settings=None):
                 except Exception: rules=None
             if workspace:
                 parts += builder_skill_lines(t["title"], workspace.get("agent"), receipt=skill_receipt)
+                # Home Repo context (OFF unless PROJECTFLOW_HOME_CONTEXT=1); the
+                # repository AGENTS.md below still follows and wins on conflict.
+                parts += home_context_lines(repo_row["repo_path"] if repo_row else None, workspace.get("agent"))
             parts.append("## RULES")
             parts.append("Read AGENTS.md and PROJECT.yaml before modifying code.")
             if rules: parts+=["",rules]
@@ -2885,6 +2889,7 @@ def create_app(settings=None):
             return RedirectResponse("/auth/login",303)
         response=render(request,"skills_center.html",catalog=catalog_view(),
                         deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)),
+                        home=home_status_view() if _visible_repo_ids(request) is None else {"available":False,"problem":"hosted"},
                         wayfinder_mode=wayfinder_adapter.mode() if _visible_repo_ids(request) is None else "off")
         response.headers["Cache-Control"]="no-store"
         return response

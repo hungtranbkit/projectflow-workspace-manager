@@ -1,0 +1,9 @@
+{
+  "$comment": "Pinned Home bundle per channel and node. A node syncs ONLY the exact version + bundle_sha256 of its channel; a source checkout whose lock differs is refused. Bump: change home/, run 'python scripts/home_repo.py lock --write', then copy the new digest here in the same PR (tests enforce default_channel == current lock). Rollback on a node: 'scripts/home_repo.py rollback --apply' (previous release kept on disk).",
+  "schema_version": 1,
+  "default_channel": "stable",
+  "channels": {
+    "stable": {"version": "1.0.3", "bundle_sha256": "4b9a1d4cbb81bc0f4a57e599396022e9916ed885d172a46ab592ffa69ea7c1d6"}
+  },
+  "nodes": {"dell-linux": "stable", "hp-linux": "stable", "m910": "stable", "macbook": "stable", "nec1": "stable"}
+}
