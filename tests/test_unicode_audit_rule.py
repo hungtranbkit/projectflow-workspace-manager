@@ -126,6 +126,9 @@ def test_green_oversize_scan_dropped_by_bytes_not_code_points(green):
     big = ("Ế" * 100).encode()
     assert asm.feed(big[:200]) == [] and asm.feed(big[200:]) == []
     assert asm.feed(b"\r\n" + QR + b"\n") == [QR] and asm.rejected == 2
+    # a full 256-byte scan whose CRLF is split across chunks is accepted
+    full = ("Ế" * 85).encode() + b"A"
+    assert len(full) == 256 and asm.feed(full + b"\r") == [] and asm.feed(b"\n") == [full]
 
 
 # ------------------------------------- negative control (RED must FAIL)

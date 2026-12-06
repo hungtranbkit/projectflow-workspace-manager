@@ -40,7 +40,7 @@ class LineAssembler:
                 continue
             if line:
                 lines.append(line)
-        if len(self._buf) > MAX_LINE:
+        if len(self._buf) > MAX_LINE + 1:  # + 1: a pending CR of a CRLF split across chunks
             self._buf.clear()
             self._discarding = True
         return lines
