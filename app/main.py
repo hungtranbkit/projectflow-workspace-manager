@@ -6242,7 +6242,16 @@ def create_app(settings=None):
     app.router.on_shutdown.append(agent_sessions.persist_all_live_tails)
     # Release the held supervisor generation on graceful shutdown (no-op when
     # the stable holder is OFF or never acquired; never under a running tick).
-    app.router.on_shutdown.append(autonomous_execution_service.release_supervisor_holder)
+    def _release_supervisor_holder_on_shutdown():
+        # Stable holder ON: stop the worker first so no tick runs after the
+        # release (the released holder also refuses to re-acquire).
+        if autonomous_execution_service.supervisor_stable_holder:
+            cleanup_worker.stop()
+            worker_thread=getattr(cleanup_worker,"_thread",None)
+            if worker_thread is not None:
+                worker_thread.join(timeout=30)
+        autonomous_execution_service.release_supervisor_holder()
+    app.router.on_shutdown.append(_release_supervisor_holder_on_shutdown)
     return app
 
 app=create_app()

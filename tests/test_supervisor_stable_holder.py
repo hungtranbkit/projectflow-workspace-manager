@@ -53,6 +53,14 @@ def service(db, *, stable=True, ttl=180, interval=60, v2=False, grace=0.0):
     return svc
 
 
+def freeze(svc):
+    """A process pause/crash freezes every thread, the lease heartbeat too."""
+    holder = svc._supervisor_holder_state
+    holder.heartbeat_stop.set()
+    if holder.heartbeat_thread is not None:
+        holder.heartbeat_thread.join(5)
+
+
 def lease_row(db):
     with db.connect() as conn:
         return conn.execute("SELECT owner_id, expires_at, fence_generation FROM orchestration_leases "
@@ -124,6 +132,7 @@ def test_operator_tick_shares_the_holder_and_generation(db):
 def test_renewal_failure_after_a_pause_stops_dispatch_then_reacquires(db):
     svc = service(db, ttl=0.5, interval=0.2)
     svc.scheduled_reconcile_tick()
+    freeze(svc)
     time.sleep(0.6)  # paused past the TTL
     assert svc.scheduled_reconcile_tick() == {"outcome": "LEASE_LOST"}
     assert len(svc.dispatches) == 1, "no dispatch in the tick that lost the lease"
@@ -134,6 +143,7 @@ def test_renewal_failure_after_a_pause_stops_dispatch_then_reacquires(db):
 def test_paused_holder_never_acts_after_a_takeover(db):
     a, b = service(db, ttl=0.5, interval=0.2), service(db, ttl=0.5, interval=0.2)
     a.scheduled_reconcile_tick()
+    freeze(a)
     time.sleep(0.6)
     assert b.scheduled_reconcile_tick()["outcome"] == "TICKED"  # takeover, generation 2
     assert a.scheduled_reconcile_tick() == {"outcome": "LEASE_LOST"}
@@ -147,7 +157,8 @@ def test_mid_tick_loss_stops_the_dag_action(db):
     svc = service(db, ttl=0.5, interval=0.2)
 
     def slow_recovery():
-        time.sleep(0.6)  # recovery outlives the TTL
+        freeze(svc)      # the process pauses inside recovery ...
+        time.sleep(0.6)  # ... past the TTL
         return []
 
     svc.reconcile_exited_goals = slow_recovery
@@ -211,13 +222,13 @@ def test_clean_shutdown_release_then_successor_waits_for_bound_plus_grace(db):
     time.sleep(max(0.0, not_after + 0.3 - time.time()) + 0.05)
     assert b.scheduled_reconcile_tick()["outcome"] == "TICKED"
     assert b.dispatches[0]["generation"] == 2
-    assert a.scheduled_reconcile_tick() == {"outcome": "LEASE_HELD"}, "the released holder re-acquires nothing"
+    assert a.scheduled_reconcile_tick() == {"outcome": "LEASE_RELEASED"}, "the released holder re-acquires nothing"
 
 
 def test_crash_without_release_successor_waits_for_expiry(db):
     a = service(db, ttl=0.5, interval=0.2)
     a.scheduled_reconcile_tick()
-    del a  # crashed: no release
+    freeze(a)  # crashed: no release, no heartbeat
     b = service(db, ttl=0.5, interval=0.2)
     assert b.scheduled_reconcile_tick() == {"outcome": "LEASE_HELD"}
     time.sleep(0.6)
@@ -287,8 +298,7 @@ def test_p1_app_wiring_default_off_and_shutdown_hook(client):
     svc = client.app.state.autonomous_execution_service
     assert svc.supervisor_stable_holder is False and svc.supervisor_tick_interval_seconds is None
     hooks = client.app.router.on_shutdown
-    assert any(getattr(h, "__func__", None) is AutonomousExecutionService.release_supervisor_holder
-               and h.__self__ is svc for h in hooks)
+    assert any(getattr(h, "__name__", "") == "_release_supervisor_holder_on_shutdown" for h in hooks)
 
 
 def test_p1_app_wiring_env_on_uses_the_worker_interval(git_repo, tmp_path, monkeypatch):
@@ -304,5 +314,83 @@ def test_p1_app_wiring_env_on_uses_the_worker_interval(git_repo, tmp_path, monke
         assert svc.supervisor_stable_holder is True
         assert svc.supervisor_tick_interval_seconds == float(settings.cleanup_poll_seconds)
         assert svc._stable_holder() is not None  # 2 * 60 < 180: a real heartbeat
+    finally:
+        cleanup_test_client(test_client)
+
+
+# -- Codex re-review of #148 at eef782b: renewal independent of work duration; shutdown --
+
+def test_p1_a_tick_longer_than_the_ttl_keeps_its_generation(db):
+    svc = service(db, ttl=0.6, interval=0.2)
+    original = svc._tick_actions
+
+    def long_action(change_id=None):
+        time.sleep(1.2)  # two TTLs of DAG work
+        return original(change_id)
+
+    svc._tick_actions = long_action
+    assert svc.scheduled_reconcile_tick()["outcome"] == "TICKED"
+    assert [f["generation"] for f in svc.dispatches] == [1]
+
+
+def test_p1_other_work_longer_than_the_ttl_between_ticks_keeps_the_generation(db):
+    svc = service(db, ttl=0.6, interval=0.2)
+    svc.scheduled_reconcile_tick()
+    time.sleep(1.3)  # sandbox cleanup, health checks, report ingestion ...
+    assert svc.scheduled_reconcile_tick()["outcome"] == "TICKED"
+    assert [f["generation"] for f in svc.dispatches] == [1, 1]
+
+
+def test_p1_a_stalled_worker_stops_renewing_and_is_taken_over(db):
+    a = service(db, ttl=0.6, interval=0.2)
+    a.supervisor_heartbeat_stall_seconds = 0.5
+    a.scheduled_reconcile_tick()
+    b = service(db, ttl=0.6, interval=0.2)
+    assert b.scheduled_reconcile_tick() == {"outcome": "LEASE_HELD"}
+    time.sleep(1.4)  # no tick starts on `a`: stall (0.5) + TTL (0.6)
+    assert b.scheduled_reconcile_tick()["outcome"] == "TICKED"
+    assert a.scheduled_reconcile_tick() == {"outcome": "LEASE_LOST"}
+    assert [f["generation"] for f in b.dispatches] == [2]
+    freeze(b)
+
+
+@pytest.mark.parametrize("stall", [0.1, 0, float("nan"), True])
+def test_p1_stall_limit_must_exceed_the_interval(db, stall):
+    svc = service(db, ttl=0.6, interval=0.2)
+    svc.supervisor_heartbeat_stall_seconds = stall
+    assert svc.scheduled_reconcile_tick()["code"] == "LEASE_HEARTBEAT_UNSAFE"
+
+
+def test_p1_a_released_holder_never_reacquires_and_its_heartbeat_stops(db):
+    svc = service(db, ttl=0.6, interval=0.2)
+    svc.scheduled_reconcile_tick()
+    holder = svc._supervisor_holder_state
+    assert svc.release_supervisor_holder() is True
+    holder.heartbeat_thread.join(2)
+    assert not holder.heartbeat_thread.is_alive()
+    assert svc.scheduled_reconcile_tick() == {"outcome": "LEASE_RELEASED"}
+    assert svc.tick() == {"outcome": "LEASE_RELEASED", "launched": False}
+    assert lease_row(db)["expires_at"] == 0 and len(svc.dispatches) == 1
+
+
+def test_p1_shutdown_stops_the_worker_before_releasing(git_repo, tmp_path, monkeypatch):
+    from app.config import Settings
+    from tests.conftest import build_client
+    from tests.pfs_test_helpers import cleanup_test_client
+    monkeypatch.setenv("PROJECTFLOW_SUPERVISOR_STABLE_HOLDER", "1")
+    root, _ = git_repo
+    settings = Settings(root, "127.0.0.1", 8765, tmp_path / "sd.db", 30, configured_state_dir=tmp_path / "state")
+    test_client = build_client(settings)
+    try:
+        app = test_client.app
+        svc, worker = app.state.autonomous_execution_service, app.state.cleanup_worker
+        order = []
+        real_stop = worker.stop
+        monkeypatch.setattr(worker, "stop", lambda: (order.append("worker_stopped"), real_stop()))
+        monkeypatch.setattr(svc, "release_supervisor_holder", lambda *a, **k: order.append("released"))
+        hook = next(h for h in app.router.on_shutdown if getattr(h, "__name__", "") ==
+                    "_release_supervisor_holder_on_shutdown")
+        hook()
+        assert order == ["worker_stopped", "released"]
     finally:
         cleanup_test_client(test_client)
