@@ -309,3 +309,21 @@ def test_task_done_under_the_old_generation_is_not_typed_superseded_on_takeover(
     assert out["outcome"] == DISPATCHED and out["code"] == "DONE", out
     assert new.ledger.get(KEY)["reason"] != "FENCE_SUPERSEDED"
     assert env["rx"].sends == [PROMPT]
+
+
+def test_adopt_refused_uncertain_then_unknown_key_is_never_resent(env):
+    """Codex review of #138 (P1), takeover variant: after
+    ADOPT_REFUSED_DISPATCH_UNCERTAIN the receiver loses its record; an
+    unknown key is not proof that nothing reached the pane."""
+    env["rx"].state_after_create = "DISPATCH_UNCERTAIN"
+    assert dispatch(bridge(env, 1, "owner-1"), env)["outcome"] == UNCERTAIN
+    env["rx"].depose(2)
+    new = bridge(env, 2, "owner-2")
+    assert run(new.adopt(KEY, prompt=PROMPT))["code"] == "ADOPT_REFUSED_DISPATCH_UNCERTAIN"
+    env["rx"].by_key.clear()
+    env["rx"].tasks.clear()
+    for b in (new, bridge(env, 2, "owner-2"), bridge(env, 3, "owner-3")):  # repeat, restart, next holder
+        for reply in (run(b.reconcile(KEY, prompt=PROMPT)), dispatch(b, env)):
+            assert env["rx"].sends == [PROMPT], f"resent: {env['rx'].sends}"
+            assert reply["outcome"] == UNCERTAIN and reply["code"] == "RESEND_REFUSED_POSSIBLY_DISPATCHED", reply
+    assert new.ledger.get(KEY)["state"] == UNCERTAIN
