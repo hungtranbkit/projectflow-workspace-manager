@@ -135,3 +135,107 @@ Both tasks:
 - `_launch_via_tmcp` (the Builder path in `app/main.py`) is still not wired. That needs admin review of the #150 stack.
 - The units run code from the worktree paths above, so keep those worktrees. Upgrade with `git pull` in the worktree, then `dev.sh restart`.
 - Agent quota: when a 5h limit runs out, the agent session stops and the task shows BLOCKED or not-ready. The UI keeps working.
+
+## New Project Task (task `dt_ea4a60ba643d46a7`, 2026-12-08)
+
+Module `app/services/agentic_factory_projects.py`. Routes are registered only with the DEV flag on, and need sign-in (404 under `AUTH_MODE=none`), CSRF, and the per-project org role: MEMBER to run, VIEWER to see.
+
+### Flow
+1. The form takes a project (registered DEV copies the user can see, live HEAD shown), a node (auto/manual), an agent (Claude/Codex), an intent (read-only / code change), a session (new isolated / continue an eligible one) and a Vietnamese multiline request.
+2. **Preview** shows the base SHA, branch, request sha256 and digest, plus node blockers.
+3. **Confirm** rechecks everything server-side from the stored preview. Drift returns `PREVIEW_STALE`, changed fields return `PREVIEW_PAYLOAD_MISMATCH`, and a replay returns the same task.
+4. The task is persisted before dispatch: a PF `tasks` row, then an immutable spec (SQLite trigger) in `runtime/pf/af-projects.db` (0600), with one request key `pf:<task>:<task>:0`.
+5. Dispatch goes through `TmcpDispatchBridge` (ledger PREPARED before the call, D1 fence, same-key reconcile). The existing run lock gives one run at a time. There is no new scheduler.
+
+### Request text is untrusted data
+- It is validated: NFC, at most 8000 chars / 24 KB, no C0/C1/DEL/bidi characters, no `TMCP-DONE`/`TMCP-BLOCKED` markers.
+- It is written to `out/<session>/task-N/request.md`. It is never typed into the terminal and never put on an argv.
+- TMCP only receives a fixed ASCII envelope built from generated ids and paths.
+
+### Permissions come from the intent, never from the request
+| Agent | Read-only | Code change |
+|---|---|---|
+| Claude | cwd = output dir; `Read/Glob/Grep(//<ws>/**)`; Bash, WebFetch and WebSearch disallowed | cwd = workspace; acceptEdits; Read/Edit/Write only for the output dir; git add/commit/rev-parse/status/diff/log, including `git -C <this ws>`; no push |
+| Codex | `-a never -s workspace-write`, cwd = output dir, no extra writable roots (the workspace cannot be written) | writable roots = the task git dir + output dir |
+
+- Codex folder trust is a per-invocation `-c projects."<cwd>".trust_level="trusted"` for exactly the DEV cwd. No global config is written.
+- There is no bypass flag and no network.
+
+### Workspaces and sessions
+- **Workspace:** `git clone --shared --separate-git-dir`, branch `agent/af-dev/p<N>` at the base SHA, origin removed so nothing can be pushed.
+- **Sessions** are pinned by owner, node, agent, project, workspace, intent **and** tmux identity (`session_id session_created pane_pid`).
+- Eligibility is rechecked at preview, at confirm and right before the send. It requires the session to be idle: no active task and the agent composer ready. An unregistered, foreign or replaced session is never adopted.
+
+### Completion
+- **Code change:** the bridge's exact attributed commit (`ProjectFlow-Dispatch: <key>`), plus a same-key re-dispatch that must answer DONE without a resend, plus exactly 1 attributed commit.
+- **Read-only:** the bridge has no commit-less contract, so the typed AF contract `AF_DEV_READ_ONLY_RECEIPT_V1` applies. It requires:
+  - TMCP DONE, with the input_sent and execution_accepted receipts;
+  - a report that matches key/task/attempt/TMCP task/branch/worktree, with `intent=read_only` and `commit=null`;
+  - branch head == base;
+  - a clean workspace;
+  - a result file between 1 byte and 200 KB;
+  - a same-key re-dispatch that names the same TMCP task.
+
+### Uncertain ACK
+A TMCP `DISPATCH_UNCERTAIN` reply is resolved only through `bridge.reconcile(key)` **without** a prompt. That is a status lookup, so it can never resend. It is bounded by `AF_DEV_RECONCILE_WINDOW` (120 s). The dashboard's Reconcile button uses the same key.
+
+### Remote nodes
+They are listed with `REMOTE_DEV_SURFACE_ABSENT`. The only authenticated DEV surface is loopback `/pf/mcp` (supervise, supervise_status, capabilities), so remote nodes can never be selected. No admin or production token is used. Proposal: a separately reviewed scoped `pf.inventory` / `pf.session.create` capability on the TMCP `/pf/mcp` surface, with a per-node principal.
+
+### Node blockers
+`NODE_OFFLINE` (receiver health; last healthy time shown, labelled STALE), `NODE_DISK_LOW` (`AF_DEV_MIN_FREE_GB`, default 5) and `NODE_OVERLOADED` (`AF_DEV_MAX_ACTIVE`, default 2).
+
+### Commands
+- `dev.sh register-project <name> <src> [branch]`: shallow local copy under `runtime/projects/`, no remote, linked to the DEV admin's org.
+- `dev.sh update-units`: repoints the units at this checkout and restarts TMCP + PF while keeping tmux sessions.
+- **Rollback:** `~/worktrees/pf-agentic-factory-dev-20261206/scripts/agentic_factory_dev/dev.sh update-units` (afa480f).
+
+### Live E2E (2026-12-08, through the dashboard with Playwright Chromium; evidence in `~/.local/share/agentic-factory-dev/evidence/p2/`, not committed)
+
+**Done**
+
+| Task | Agent / intent | Session | Result |
+|---|---|---|---|
+| 6 | Claude read-only | `agent-af-p6`, TMCP `dt_05f10d4ae5a24748` | **DONE** `READ_ONLY_RECEIPT_VERIFIED` (see below) |
+| 8 | Codex code change | `dt_98ffd7a419e14a20` | **DONE**, commit `cb2f8d1a105220782a1cc873200e9d055c0b6efa`, 1 file, 1 attributed commit; re-dispatch DONE with `reconciled=false` |
+| 11 | Claude code change | `dt_53f3c5b6add64fcc` | **DONE**, commit `33a5183a6eb5b87f30b4558e8a2a779e478df38b`, 1 file, 1 attributed commit; re-dispatch DONE with `reconciled=false` |
+| 13 | Codex read-only | `dt_f59348e921144508` | **DONE**, receipt verified; grounded Vietnamese review |
+| 14 | Claude read-only, **continuing session `agent-af-p6`** | `dt_87f62a3cb3e04c9e` | **DONE**, receipt verified. The whole form flow ran in iPhone 13 Pro Max emulation, and the pane got one envelope |
+
+Task 6 in detail:
+- The first reply was `DISPATCH_UNCERTAIN`.
+- `af-dev-pf` was then restarted, and the dashboard Reconcile adopted the same key and TMCP task.
+- The pane received the envelope exactly once.
+- Head == base `8cf138c`.
+
+**Honest blockers (left as is, never approved or resent)**
+
+| Task | What happened | Fix |
+|---|---|---|
+| 7 | Codex trust dialog after the envelope: `DISPATCH_UNCERTAIN` / `NO_EXECUTION_EVIDENCE`, no commit | scoped trust override |
+| 9 | Claude `--add-dir` confirmation: `AGENT_NOT_READY`, nothing sent | path rules |
+| 10 | Claude `git -C <ws> add` approval prompt: `WAITING_INPUT` | scoped `-C` allowlist |
+| 12 | Codex read-only verified, but it could not read the file (all commands were forbidden) | read-only commands allowed for Codex |
+
+**Live negatives (real service), all PASS**
+- Wrong or missing CSRF: 403.
+- Marker: 400 `PROMPT_COMPLETION_MARKER`.
+- Escape/OSC or bidi: 400 `PROMPT_CONTROL_CHARACTER`.
+- 8001 chars: 413.
+- Remote node: 409.
+- Unknown agent: 400.
+- Unregistered tmux session or old-lane name: 404 `SESSION_NOT_FOUND`.
+- Busy session: 409 `SESSION_TASK_ACTIVE`.
+- Wrong agent or intent: 409.
+- Unknown project: 404.
+- Unknown preview: 404.
+- Replaced same-name session: 409 `SESSION_IDENTITY_MISMATCH`.
+- Non-member user: 404 on preview, reuse and reconcile; empty project list.
+- Anonymous: 401.
+- Receiver stopped: `NODE_OFFLINE`, no Confirm button, STALE label, history still listed.
+- iPhone emulation: `scrollWidth` == 428.
+
+**Not done**
+- A real iPhone (admin).
+- Cancellation (no contract).
+- Remote nodes (above).
