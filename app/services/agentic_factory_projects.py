@@ -512,7 +512,10 @@ class ProjectTasks:
                 return ["claude", "--permission-mode", "acceptEdits", "--allowedTools",
                         f"Read(/{ws}/**)", f"Glob(/{ws}/**)", f"Grep(/{ws}/**)", "--disallowedTools", "Bash",
                         "WebFetch", "WebSearch"]
-            return ["claude", "--permission-mode", "acceptEdits", "--add-dir", sess_out, "--allowedTools",
+            # The output dir is granted by path rules, not --add-dir (which
+            # raises an interactive "new directory" confirmation; live task 9).
+            return ["claude", "--permission-mode", "acceptEdits", "--allowedTools",
+                    f"Read(/{sess_out}/**)", f"Edit(/{sess_out}/**)", f"Write(/{sess_out}/**)",
                     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git rev-parse:*)", "Bash(git status:*)",
                     "Bash(git diff:*)", "Bash(git log:*)", "--disallowedTools", "WebFetch", "WebSearch"]
         roots = [] if spec["intent"] == "read_only" else [gitdir, sess_out]

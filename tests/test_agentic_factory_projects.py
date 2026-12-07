@@ -250,6 +250,10 @@ def test_agent_argv_profiles(svc, agent, intent):
     if agent == "claude" and intent == "read_only":
         assert "Bash" in argv[argv.index("--disallowedTools") + 1:] and "Bash(" not in joined
         assert svc._cwd(spec) == spec["outdir"]
+    if agent == "claude" and intent == "code_change":
+        assert "--add-dir" not in argv and f"Edit(/{spec['outdir']}/**)" in argv
+        assert all(t.startswith(("Bash(git ", "Read(/", "Edit(/", "Write(/")) for t in
+                   argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")])
     if agent == "codex":
         roots = json.loads(next(x for x in argv if x.startswith("sandbox_workspace_write.writable_roots="))
                            .split("=", 1)[1])
