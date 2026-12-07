@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Agentic Factory DEV preview: install|uninstall|start|stop|restart|status|logs|mint|login-link
+# Agentic Factory DEV preview: install|uninstall|start|stop|restart|status|logs|mint|login-link|register-project|update-units
 #
 # Persistent systemd USER units (never the production terminal-mcp-http / PF 8765):
 #   af-dev-tmux : private tmux server, socket af-dev-agentic-factory (holds agent sessions)
@@ -154,6 +154,42 @@ status() {
   echo "receiver : http://127.0.0.1:$TMCP_PORT/pf/mcp (loopback only)"
 }
 
+# Register a DEV project COPY (allowlisted root $ROOT/projects): a shallow,
+# single-branch, local clone with no remote, so nothing can be pushed to the
+# real repository. Linked to the DEV admin's organization (RBAC applies).
+register_project() {
+  local name="${1:?usage: register-project <name> <source-repo> [branch]}" src="${2:?source repo}" branch="${3:-main}"
+  [[ "$name" =~ ^[a-z0-9][a-z0-9-]{0,40}$ ]] || { echo "REFUSED: name must be [a-z0-9-]" >&2; exit 2; }
+  local dest="$ROOT/projects/$name"
+  mkdir -p "$ROOT/projects"
+  if [[ ! -d "$dest/.git" ]]; then
+    git clone -q --depth 1 --single-branch -b "$branch" --no-local "file://$(cd "$src" && pwd)" "$dest"
+    git -C "$dest" remote remove origin
+  fi
+  (cd "$PF_SRC" && "$PF_PY" - "$ROOT/pf/projectflow-dev.db" "$ADMIN_EMAIL" "$name" "$dest" "$branch" <<'PY'
+import sys
+from pathlib import Path
+from app.db import Database
+db = Database(Path(sys.argv[1])); db.init()
+_, _, email, name, dest, branch = sys.argv
+org = db.one("SELECT m.org_id FROM organization_members m JOIN users u ON u.id=m.user_id WHERE u.email=? "
+             "AND m.role='OWNER' ORDER BY m.org_id LIMIT 1", (email,))
+if not org:
+    sys.exit("REFUSED: DEV admin has no organization (sign in once first)")
+if not db.one("SELECT id FROM repositories WHERE repo_path=?", (dest,)):
+    db.execute("INSERT INTO repositories(repo_name,repo_path,default_branch,organization_id) VALUES(?,?,?,?)",
+               (name, dest, branch, org["org_id"]))
+print("REGISTERED", dict(db.one("SELECT id,repo_name,default_branch,organization_id FROM repositories WHERE repo_path=?", (dest,))))
+PY
+  )
+  du -sh "$dest"
+}
+
+# Point the units at this checkout and restart TMCP + PF WITHOUT killing the
+# private tmux server (agent sessions survive). Rollback: run the previous
+# checkout's dev.sh update-units.
+update_units() { write_units; systemctl --user restart af-dev-tmcp af-dev-pf; status; }
+
 login_link() {
   local base="${1:-http://${TAILNET_IP:-127.0.0.1}:$PF_PORT}"
   (cd "$PF_SRC" && PYTHONPATH="$PF_SRC" "$PF_PY" scripts/agentic_factory_dev/pf_login_link.py --db "$ROOT/pf/projectflow-dev.db" \
@@ -163,6 +199,7 @@ login_link() {
 case "${1:-status}" in
   install) install;; uninstall) uninstall;; start) start;; stop) stop;; restart) restart;; status) status;;
   mint) secrets_init;; login-link) login_link "${2:-}";;
+  register-project) shift; register_project "$@";; update-units) update_units;;
   logs) journalctl --user -u af-dev-tmux -u af-dev-tmcp -u af-dev-pf -n "${2:-80}" --no-pager;;
-  *) echo "usage: $0 install|uninstall|start|stop|restart|status|logs [n]|mint|login-link [base-url]" >&2; exit 2;;
+  *) echo "usage: $0 install|uninstall|start|stop|restart|status|logs [n]|mint|login-link [base-url]|register-project <name> <src> [branch]|update-units" >&2; exit 2;;
 esac

@@ -2,6 +2,99 @@
 <div class="warning"><b>DEV preview</b> — isolated DB/ledger/worktree/tmux socket/port/token. Private access only (loopback / tailnet + sign-in). Not production.
 Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON' if snap.bridge_flag_autonomous else 'OFF' }}</b>.</div>
 
+{% if proj %}
+<section class="panel" id="new-project-task"><h3>New Project Task</h3>
+{% if proj_error %}<div class="warning" role="alert">Rejected: <code>{{ proj_error.code }}</code>{% if proj_error.detail %} — <small>{{ proj_error.detail }}</small>{% endif %}</div>{% endif %}
+{% set nd = proj.nodes[0] %}
+<p><small>Node <b>{{ nd.label }}</b>:
+{% if nd.health.ok %}<span class="badge done">receiver OK</span>{% elif nd.stale %}<span class="badge blocked">receiver DOWN</span> <i>last healthy {{ nd.health.observed_at|int }} (epoch s), status is STALE</i>{% else %}<span class="badge blocked">receiver DOWN</span>{% endif %}
+· free {{ nd.free_gb }} GiB (min {{ nd.min_free_gb }}) · active {{ nd.active }}/{{ nd.max_active }}
+{% for b in nd.blockers %} <span class="badge blocked">{{ b }}</span>{% endfor %}
+<br>{{ proj.nodes[1].label }}: <span class="badge blocked">{{ proj.nodes[1].blockers[0] }}</span> <i>{{ proj.nodes[1].detail }}</i></small></p>
+{% if not proj.projects %}<div class="empty-state"><h4>No registered project you can see</h4><p>Projects are registered DEV copies (<code>dev.sh register-project</code>) in an organization you belong to.</p></div>{% else %}
+{% set f = proj_form or {} %}
+<form method="post" action="/agentic-factory/projects/preview" class="afp-form" id="afp-form">
+<label>Project
+<select name="project_id" id="afp-project" required>
+{% for p in proj.projects %}<option value="{{ p.id }}" {{ 'selected' if f.project_id == p.id|string else '' }} {{ 'disabled' if p.blocker or p.role == 'VIEWER' else '' }}>#{{ p.id }} {{ p.name }} ({{ p.default_branch }} @ {{ (p.head or '?')[:10] }}, role {{ p.role }}){% if p.blocker %} — {{ p.blocker }}{% endif %}</option>{% endfor %}
+</select></label>
+<label>Node
+<select name="node_mode" id="afp-node-mode"><option value="auto" {{ 'selected' if f.node_mode != 'manual' else '' }}>auto ({{ nd.id }})</option><option value="manual" {{ 'selected' if f.node_mode == 'manual' else '' }}>manual</option></select>
+<select name="node_id" id="afp-node-id"><option value="{{ nd.id }}">{{ nd.id }}</option><option value="remote" disabled>remote — {{ proj.nodes[1].blockers[0] }}</option></select></label>
+<label>Agent
+<select name="agent" id="afp-agent">{% for a in proj.agents %}<option value="{{ a }}" {{ 'selected' if f.agent == a else '' }}>{{ a }}</option>{% endfor %}</select></label>
+<fieldset><legend>Intent</legend>
+<label><input type="radio" name="intent" value="read_only" {{ 'checked' if f.intent != 'code_change' else '' }}> Read-only (report, no writes)</label>
+<label><input type="radio" name="intent" value="code_change" {{ 'checked' if f.intent == 'code_change' else '' }}> Code change (one attributed commit on an isolated DEV branch, no push)</label>
+</fieldset>
+<label>Session
+<select name="session_mode" id="afp-session-mode"><option value="new">New isolated session</option><option value="reuse" {{ 'selected' if f.session_mode == 'reuse' else '' }}>Continue an eligible session</option></select>
+<select name="session_name" id="afp-session"><option value="">—</option>
+{% for se in proj.sessions %}<option value="{{ se.name }}" data-project="{{ se.repository_id }}" data-agent="{{ se.agent }}" data-intent="{{ se.intent }}" {{ '' if se.eligible else 'disabled' }} {{ 'selected' if f.session_name == se.name else '' }}>{{ se.name }} · {{ se.agent }} · {{ se.intent }} · project #{{ se.repository_id }}{% if not se.eligible %} — {{ se.reason }}{% endif %}</option>{% endfor %}
+</select></label>
+<label>Yêu cầu / Request (untrusted data, max {{ proj.max_chars }} chars)
+<textarea name="prompt" id="afp-prompt" rows="6" maxlength="{{ proj.max_chars }}" required>{{ f.prompt or '' }}</textarea></label>
+<button type="submit">Preview</button>
+</form>
+{% endif %}
+{% if proj_preview %}{% set pv = proj_preview %}{% set pl = pv.payload %}
+<div class="panel" id="afp-preview"><h4>Preflight preview</h4>
+<table><tbody>
+<tr><th>Project</th><td>#{{ pl.project_id }} {{ pl.project_name }} (role {{ pl.role }})</td></tr>
+<tr><th>Node</th><td>{{ pl.node_id }} ({{ pl.node_mode }})</td></tr>
+<tr><th>Agent / intent</th><td><b>{{ pl.agent }}</b> / <b>{{ pl.intent }}</b></td></tr>
+<tr><th>Session</th><td>{% if pl.session_mode == 'new' %}new isolated session{% else %}continue <code>{{ pl.session_name }}</code> (identity re-checked at send){% endif %}</td></tr>
+<tr><th>Base</th><td><code>{{ pl.base_sha }}</code>{% if pl.branch %} on <code>{{ pl.branch }}</code>{% else %} ({{ pl.default_branch }}){% endif %}</td></tr>
+<tr><th>Request</th><td>{{ pl.prompt_chars }} chars · sha256 <code>{{ pl.prompt_sha256[:16] }}…</code></td></tr>
+<tr><th>Digest</th><td><code>{{ pv.digest[:16] }}…</code></td></tr>
+</tbody></table>
+{% if pv.blockers %}<div class="warning">Cannot confirm: {% for b in pv.blockers %}<code>{{ b }}</code> {% endfor %}</div>
+{% else %}
+<form method="post" action="/agentic-factory/projects/confirm" id="afp-confirm">
+<input type="hidden" name="preview_id" value="{{ pv.preview_id }}"><input type="hidden" name="digest" value="{{ pv.digest }}">
+{% for k in ('project_id','node_mode','node_id','agent','intent','session_mode','session_name') %}<input type="hidden" name="{{ k }}" value="{{ pl[k] if pl[k] is not none else '' }}">{% endfor %}
+<button type="submit">Confirm and dispatch</button></form>{% endif %}
+</div>{% endif %}
+</section>
+
+<section class="panel"><h3>Project tasks</h3>
+{% if not proj.tasks %}<div class="empty-state"><h4>No project tasks yet</h4></div>{% endif %}
+{% for it in proj.tasks %}{% set sp = it.spec %}{% set l = it.ledger %}
+<details id="ptask-{{ sp.task_id }}" class="panel" {{ 'open' if loop.first else '' }}>
+<summary><b>#{{ sp.task_id }}</b> {{ sp.agent }} · {{ sp.intent }} — {{ it.task.title if it.task else '' }} — <span class="badge {{ (it.task.status if it.task else 'unknown')|lower }}">{{ it.task.status if it.task else '?' }}</span>{% if it.running %} <small>(runner active)</small>{% endif %}
+{% if l %} · ledger <span class="badge {{ l.state|lower }}">{{ l.state }}</span>{% endif %}{% if it.live and it.live.state %} · TMCP <span class="badge {{ it.live.state|lower }}">{{ it.live.state }}</span>{% endif %}</summary>
+<table><tbody>
+<tr><th>Project / node</th><td>#{{ sp.repository_id }} / {{ sp.node_id }} ({{ sp.node_mode }})</td></tr>
+<tr><th>Session</th><td><code>{{ sp.session_name }}</code> ({{ sp.session_mode }}) · workspace <code>{{ sp.workspace }}</code></td></tr>
+<tr><th>Branch / base</th><td><code>{{ sp.branch }}</code> @ <code>{{ sp.base_sha }}</code></td></tr>
+<tr><th>Request</th><td>{{ sp.prompt_chars }} chars · sha256 <code>{{ sp.prompt_sha256[:16] }}…</code> · key <code>{{ sp.request_key }}</code>{% if l %} · TMCP task <code>{{ l.tmcp_task_id or '—' }}</code>{% endif %}</td></tr>
+<tr><th>Context / usage</th><td>{% if it.observed %}{% for k, v in it.observed.items() %}<code>{{ k }}={{ v }}</code> {% endfor %}<small>(observed in the agent pane)</small>{% else %}<i>not observed</i>{% endif %}</td></tr>
+{% if it.result %}<tr><th>Result</th><td><span class="badge {{ it.result.outcome|lower }}">{{ it.result.outcome }}</span> <code>{{ it.result.code }}</code><br><code>{{ it.result.detail|tojson }}</code></td></tr>{% endif %}
+{% if l and l.reason %}<tr><th>Ledger reason</th><td><code>{{ l.reason }}</code></td></tr>{% endif %}
+{% if it.live_error %}<tr><th>Receiver</th><td class="warn">unreachable — showing stored state (STALE): <code>{{ it.live_error }}</code></td></tr>{% endif %}
+{% if it.runner_lost or (l and l.state in ('PREPARED','DISPATCHED','UNCERTAIN')) %}<tr><th>Recovery</th><td>{% if it.runner_lost %}<span class="warn">runner not active (PF restarted?)</span> {% endif %}<form method="post" action="/agentic-factory/projects/tasks/{{ sp.task_id }}/reconcile" style="display:inline"><button type="submit" class="ghost">Reconcile (same key)</button></form> <small>No cancel: /pf/mcp has no cancel contract.</small></td></tr>{% endif %}
+</tbody></table>
+{% if it.result_text %}<h4>Agent result (result.md)</h4><pre>{{ it.result_text }}</pre>{% endif %}
+<h4>History</h4><div class="table-scroll"><table class="afp-hist"><tbody>
+{% for e in it.events %}<tr><td><small>{{ e.created_at }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.details }}</code></td></tr>{% endfor %}
+{% for e in it.ledger_events %}<tr><td><small>ledger</small></td><td><code>{{ e.event }}</code></td><td><code>{{ e.detail }}</code></td></tr>{% endfor %}
+</tbody></table></div>
+<h4>Live log (pane tail, redacted)</h4><pre>{{ it.pane or '(session not present)' }}</pre>
+</details>
+{% endfor %}
+</section>
+<script>
+(function(){
+  var p=document.getElementById('afp-project'), a=document.getElementById('afp-agent'), s=document.getElementById('afp-session');
+  if(!p||!a||!s) return;
+  function intent(){ var r=document.querySelector('input[name=intent]:checked'); return r?r.value:''; }
+  function filt(){ for(var i=0;i<s.options.length;i++){ var o=s.options[i]; if(!o.value) continue;
+    o.hidden = !(o.dataset.project===p.value && o.dataset.agent===a.value && o.dataset.intent===intent()); } }
+  p.onchange=a.onchange=filt; document.querySelectorAll('input[name=intent]').forEach(function(r){r.onchange=filt;}); filt();
+})();
+</script>
+{% endif %}
+
 <section class="panel"><h3>Receiver</h3>
 <table><tbody>
 <tr><th>Node</th><td>{{ snap.node }}</td></tr>
@@ -52,6 +145,8 @@ Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON
 </details>
 {% endfor %}
 </section>
-<style>.af-actions{display:flex;flex-wrap:wrap;gap:8px}.af-actions form{flex:1 1 220px}.af-actions button{width:100%}pre{white-space:pre-wrap;word-break:break-all}</style>
-<script>setTimeout(function(){ if(!document.querySelector('form:focus-within')) location.reload(); }, 5000);</script>
+<style>.af-actions{display:flex;flex-wrap:wrap;gap:8px}.af-actions form{flex:1 1 220px}.af-actions button{width:100%}.afp-form{display:grid;gap:10px}.afp-form label{display:grid;gap:4px}.afp-form select,.afp-form textarea{width:100%;max-width:100%;box-sizing:border-box}.afp-form fieldset label{display:block}.afp-hist td:nth-child(2) code{white-space:nowrap}.afp-hist td:nth-child(3) code{word-break:break-word}pre{white-space:pre-wrap;word-break:break-all}</style>
+<script>setTimeout(function(){ var t=document.getElementById('afp-prompt');
+  if(document.querySelector('form:focus-within') || document.getElementById('afp-preview') || {{ 'true' if proj_error else 'false' }} || (t && t.value)) return;
+  location.replace(location.pathname + location.hash); }, 5000);</script>
 {% endblock %}

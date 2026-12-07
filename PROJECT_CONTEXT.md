@@ -1,3 +1,41 @@
+## 2026-12-08 (latest): Agentic Factory DEV "New Project Task", P0-P2 local slice (task dt_ea4a60ba643d46a7)
+
+- **Branch** `agent/claude/af-dev-project-dispatch-20261208`, stacked on #151 `afa480f`, worktree `~/worktrees/pf-af-project-dispatch-20261208`.
+  - The DEV units (`af-dev-tmux/tmcp/pf`) now run from this worktree.
+  - **Rollback:** run the old worktree's `dev.sh update-units` (afa480f).
+  - The #150 (`9f769b9`), #151 and TMCP #174 (`03031d1`) heads are unchanged. #151 was NOT restacked onto #150's newer head: it is the owner's lane, and GitHub shows #151 CONFLICTING only on PROJECT_CONTEXT.md.
+- **Added:**
+  - `app/services/agentic_factory_projects.py`: preview/confirm, RBAC per project, pinned sessions, trusted envelope, read-only receipt contract;
+  - routes in `app/main.py` under `/agentic-factory/projects/*`, registered only with the DEV flag;
+  - the form and task list in `agentic_factory.html`;
+  - `dev.sh register-project | update-units`;
+  - `tests/test_agentic_factory_projects.py` (36 tests).
+  - Docs: `docs/AGENTIC_FACTORY_DEV.md` § New Project Task.
+- **Preserve these invariants:**
+  - The request text is data. It goes to a request file and never to the terminal or an argv.
+  - Permissions come from the intent profile.
+  - The spec is immutable (trigger).
+  - One key per confirmed task.
+  - An uncertain ACK is resolved only via `bridge.reconcile(key)` without a prompt.
+  - A session is reused only with a matching owner/node/agent/project/workspace/intent and tmux identity, and only when idle.
+  - The bridge module is untouched. Read-only completion uses the AF contract `AF_DEV_READ_ONLY_RECEIPT_V1`, because the bridge has no commit-less contract.
+- **New state:** `runtime/pf/af-projects.db` (0600), `runtime/projects/projectflow-dev-copy` (repo id 1, shallow copy of main `8cf138c`, no remote), `runtime/work/proj/`.
+  - No PF schema migration.
+  - No production config or credential was touched.
+- **Live E2E:**
+  - Claude read-only #6 and #14 (session reuse, iPhone emulation), Codex code change #8 (`cb2f8d1`), Claude code change #11 (`33a5183`) and Codex read-only #13 reached DONE.
+  - #7, #9 and #10 are honest BLOCKED tasks that led to fixes.
+  - All live negative checks pass (see doc).
+- **Tests:** a superset of the old 308 scoped files.
+  - On afa480f: 372/372.
+  - On this head: 408/408, exit 0.
+  - `git diff --check` is clean.
+- **Blockers / next:**
+  - Remote nodes need a separately reviewed scoped `/pf/mcp` inventory/session capability (`REMOTE_DEV_SURFACE_ABSENT`).
+  - A real iPhone test needs the admin.
+  - There is no cancel contract.
+  - The Dell Claude CLI sign-in expires 2026-12-10..13: run `claude auth login`.
+
 ## 2026-12-06 (latest): Agentic Factory DEV hardened for daily use (task dt_75495c7cbd63494a, PR #151)
 
 - **Persistent user units**, enabled, linger=yes: `af-dev-tmux` (private tmux server), `af-dev-tmcp` (127.0.0.1:18871 /pf/mcp), `af-dev-pf` (127.0.0.1 + tailnet 100.81.85.120 :18872, `AUTH_MODE=required`). They are written and managed by `scripts/agentic_factory_dev/dev.sh install|status|restart|uninstall|login-link`. State and 0600 secrets live under `~/.local/share/agentic-factory-dev/runtime`.
