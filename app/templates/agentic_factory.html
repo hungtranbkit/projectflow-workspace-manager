@@ -75,7 +75,7 @@ Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON
 {% if it.runner_lost or (l and l.state in ('PREPARED','DISPATCHED','UNCERTAIN')) %}<tr><th>Recovery</th><td>{% if it.runner_lost %}<span class="warn">runner not active (PF restarted?)</span> {% endif %}<form method="post" action="/agentic-factory/projects/tasks/{{ sp.task_id }}/reconcile" style="display:inline"><button type="submit" class="ghost">Reconcile (same key)</button></form> <small>No cancel: /pf/mcp has no cancel contract.</small></td></tr>{% endif %}
 </tbody></table>
 {% if it.result_text %}<h4>Agent result (result.md)</h4><pre>{{ it.result_text }}</pre>{% endif %}
-<h4>History</h4><div class="table-scroll"><table><tbody>
+<h4>History</h4><div class="table-scroll"><table class="afp-hist"><tbody>
 {% for e in it.events %}<tr><td><small>{{ e.created_at }}</small></td><td><code>{{ e.action }}</code></td><td><code>{{ e.details }}</code></td></tr>{% endfor %}
 {% for e in it.ledger_events %}<tr><td><small>ledger</small></td><td><code>{{ e.event }}</code></td><td><code>{{ e.detail }}</code></td></tr>{% endfor %}
 </tbody></table></div>
@@ -145,7 +145,7 @@ Autonomous Builder bridge flag (<code>PROJECTFLOW_TMCP_BRIDGE</code>): <b>{{ 'ON
 </details>
 {% endfor %}
 </section>
-<style>.af-actions{display:flex;flex-wrap:wrap;gap:8px}.af-actions form{flex:1 1 220px}.af-actions button{width:100%}.afp-form{display:grid;gap:10px}.afp-form label{display:grid;gap:4px}.afp-form select,.afp-form textarea{width:100%;max-width:100%;box-sizing:border-box}.afp-form fieldset label{display:block}pre{white-space:pre-wrap;word-break:break-all}</style>
+<style>.af-actions{display:flex;flex-wrap:wrap;gap:8px}.af-actions form{flex:1 1 220px}.af-actions button{width:100%}.afp-form{display:grid;gap:10px}.afp-form label{display:grid;gap:4px}.afp-form select,.afp-form textarea{width:100%;max-width:100%;box-sizing:border-box}.afp-form fieldset label{display:block}.afp-hist td:nth-child(2) code{white-space:nowrap}.afp-hist td:nth-child(3) code{word-break:break-word}pre{white-space:pre-wrap;word-break:break-all}</style>
 <script>setTimeout(function(){ var t=document.getElementById('afp-prompt');
   if(document.querySelector('form:focus-within') || document.getElementById('afp-preview') || {{ 'true' if proj_error else 'false' }} || (t && t.value)) return;
   location.replace(location.pathname + location.hash); }, 5000);</script>
