@@ -69,6 +69,7 @@ REMOTE_DETAIL = ("No authenticated DEV management surface for remote nodes: /pf/
                  "A separately reviewed scoped interface is required; no admin or production token is used.")
 
 _MARKER = re.compile(r"TMCP\s*[-‐-―]\s*(DONE|BLOCKED)", re.I)
+_DIALOG = re.compile(r"Trust this folder|trust this folder|Do you want to proceed|Allow command|Approve")
 _BIDI = set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A)) | {0x2028, 0x2029, 0x200E, 0x200F, 0xFEFF}
 
 
@@ -515,8 +516,13 @@ class ProjectTasks:
                     "Bash(git add:*)", "Bash(git commit:*)", "Bash(git rev-parse:*)", "Bash(git status:*)",
                     "Bash(git diff:*)", "Bash(git log:*)", "--disallowedTools", "WebFetch", "WebSearch"]
         roots = [] if spec["intent"] == "read_only" else [gitdir, sess_out]
+        # Codex 0.171 asks folder trust for every new folder, and the dialog
+        # can appear AFTER the composer first renders (live task 7). Trust is
+        # granted per invocation for exactly the DEV-created cwd; no global
+        # config is written and no other folder is trusted.
         return ["codex", "-a", "never", "-s", "workspace-write", "-c", "check_for_update_on_startup=false",
-                "-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}"]
+                "-c", f"sandbox_workspace_write.writable_roots={json.dumps(roots)}",
+                "-c", f"projects.{json.dumps(self._cwd(spec))}.trust_level=\"trusted\""]
 
     def _cwd(self, spec: dict) -> str:
         return spec["outdir"] if spec["intent"] == "read_only" else spec["workspace"]
@@ -572,7 +578,7 @@ class ProjectTasks:
 
     def _wait_ready(self, spec: dict) -> str | None:
         from app.services.agentic_factory_dev import READY_MARKERS
-        name, kind, answered = spec["session_name"], spec["agent"], False
+        name, kind, answered, ready_once = spec["session_name"], spec["agent"], False, False
         deadline = time.time() + self.af.agent_ready_timeout
         while time.time() < deadline:
             time.sleep(2.0)
@@ -585,8 +591,14 @@ class ProjectTasks:
             if kind == "codex" and "Trust this folder?" in pane and "Trust and continue" in pane and not answered:
                 self.af._tmux("send-keys", "-t", f"={name}:", "Enter"); answered = True
                 continue
-            if READY_MARKERS[kind] in pane:
-                return None
+            # Ready only when the composer marker is shown twice in a row and
+            # no trust/approval dialog is on screen.
+            if READY_MARKERS[kind] in pane and not _DIALOG.search(pane):
+                if ready_once:
+                    return None
+                ready_once = True
+                continue
+            ready_once = False
             if self._tmux_identity(name) is None:
                 return "AGENT_EXITED_BEFORE_READY"
         return "AGENT_NOT_READY"

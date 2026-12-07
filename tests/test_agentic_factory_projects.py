@@ -251,8 +251,11 @@ def test_agent_argv_profiles(svc, agent, intent):
         assert "Bash" in argv[argv.index("--disallowedTools") + 1:] and "Bash(" not in joined
         assert svc._cwd(spec) == spec["outdir"]
     if agent == "codex":
-        roots = json.loads(argv[-1].split("=", 1)[1])
+        roots = json.loads(next(x for x in argv if x.startswith("sandbox_workspace_write.writable_roots="))
+                           .split("=", 1)[1])
         assert roots == ([] if intent == "read_only" else [spec["gitdir"], spec["outdir"]])
+        trust = [x for x in argv if "trust_level" in x]
+        assert trust == [f'projects.{json.dumps(svc._cwd(spec))}.trust_level="trusted"']  # only the DEV cwd
         assert argv[:5] == ["codex", "-a", "never", "-s", "workspace-write"]
 
 
