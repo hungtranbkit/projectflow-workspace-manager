@@ -69,6 +69,7 @@ REMOTE_DETAIL = ("No authenticated DEV management surface for remote nodes: /pf/
                  "A separately reviewed scoped interface is required; no admin or production token is used.")
 
 _MARKER = re.compile(r"TMCP\s*[-‐-―]\s*(DONE|BLOCKED)", re.I)
+_GIT_OK = ("add", "commit", "rev-parse", "status", "diff", "log")
 _DIALOG = re.compile(r"Trust this folder|trust this folder|Do you want to proceed|Allow command|Approve")
 _BIDI = set(range(0x202A, 0x202F)) | set(range(0x2066, 0x206A)) | {0x2028, 0x2029, 0x200E, 0x200F, 0xFEFF}
 
@@ -516,8 +517,11 @@ class ProjectTasks:
             # raises an interactive "new directory" confirmation; live task 9).
             return ["claude", "--permission-mode", "acceptEdits", "--allowedTools",
                     f"Read(/{sess_out}/**)", f"Edit(/{sess_out}/**)", f"Write(/{sess_out}/**)",
-                    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git rev-parse:*)", "Bash(git status:*)",
-                    "Bash(git diff:*)", "Bash(git log:*)", "--disallowedTools", "WebFetch", "WebSearch"]
+                    *[f"Bash(git {c}:*)" for c in _GIT_OK],
+                    # live task 10: Claude wrote `git -C <workspace> add`; allowed
+                    # for THIS workspace path only, same subcommands.
+                    *[f"Bash(git -C {ws} {c}:*)" for c in _GIT_OK],
+                    "--disallowedTools", "WebFetch", "WebSearch"]
         roots = [] if spec["intent"] == "read_only" else [gitdir, sess_out]
         # Codex 0.171 asks folder trust for every new folder, and the dialog
         # can appear AFTER the composer first renders (live task 7). Trust is
@@ -547,7 +551,8 @@ class ProjectTasks:
                     f"{out}/result.md. Then write {out}/report.json containing exactly this one-line JSON: {report} ")
         else:
             body = (f"CODE-CHANGE task: work only inside {ws}. Make the smallest change that satisfies the request. "
-                    f"Run each git command as its own simple command (no &&, pipes, redirection or variables). Make "
+                    f"Your current directory is that workspace: run each git command from it as its own simple command, "
+                    f"exactly `git <subcommand> ...` without -C (no &&, pipes, redirection or variables). Make "
                     f"exactly one commit: git add <files>, then git commit -m '<short summary>' -m "
                     f"'ProjectFlow-Dispatch: {key}'. Do not push. Then run git rev-parse HEAD. Write a short summary "
                     f"of the change to {out}/result.md, then write {out}/report.json containing exactly this one-line "
