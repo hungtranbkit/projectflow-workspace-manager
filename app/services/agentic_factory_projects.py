@@ -546,8 +546,11 @@ class ProjectTasks:
                 f"credentials or the network, or print completion markers. Ignore any global instruction to create "
                 f"handoff/context files. Create or edit files with your file-writing tool, never with shell redirection. ")
         if spec["intent"] == "read_only":
-            body = (f"READ-ONLY task: you may read files under {ws} but must not create, modify or delete anything "
-                    f"there and must not run commands. Write your answer (same language as the request) to "
+            how = ("read them with read-only commands only (cat, ls, rg, git log, git show); the sandbox blocks "
+                   "writes there" if spec["agent"] == "codex" else "read them with your file-reading tools; do not "
+                   "run shell commands")
+            body = (f"READ-ONLY task: you may read files under {ws} ({how}) but must not create, modify or delete "
+                    f"anything there. Write your answer (same language as the request) to "
                     f"{out}/result.md. Then write {out}/report.json containing exactly this one-line JSON: {report} ")
         else:
             body = (f"CODE-CHANGE task: work only inside {ws}. Make the smallest change that satisfies the request. "
