@@ -2993,7 +2993,7 @@ def create_app(settings=None):
             if _af is None: raise HTTPException(404)
             if settings.auth_mode == "required" and not current_user(request):
                 return RedirectResponse("/auth/login", 303)
-            return render(request,"agentic_factory.html",snap=_af.snapshot(),health=_af.receiver_health(),nonce=_af_nonce)
+            return _af_page(request)
         @app.get("/agentic-factory.json")
         def agentic_factory_json(request:Request):
             if _af is None: raise HTTPException(404)
@@ -3023,6 +3023,73 @@ def create_app(settings=None):
             if not db.one("SELECT id FROM tasks WHERE id=? AND slug LIKE 'af-dev-%'", (tid,)): raise HTTPException(404)
             await asyncio.to_thread(_af.start, tid)
             return RedirectResponse(f"/agentic-factory#task-{tid}",303)
+
+        # ---- New Project Task (app/services/agentic_factory_projects.py) ----
+        # Sign-in required (404 under AUTH_MODE=none), CSRF on every mutation,
+        # per-project org role checked per object (MEMBER to run, VIEWER to see).
+        from app.services import agentic_factory_projects as _afp
+        _afp_svc = _afp.ProjectTasks(_af, authz_service, org_service, ROLE_LEVEL)
+        app.state.agentic_factory_projects = _afp_svc
+        def _afp_user(request: Request):
+            if settings.auth_mode != "required": raise HTTPException(404)
+            user = current_user(request)
+            if not user: raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+            return user
+        async def _afp_form(request: Request) -> dict:
+            await require_csrf(request)
+            form = await request.form()
+            return {k: (v if isinstance(v, str) else "") for k, v in form.items()}
+        def _af_page(request: Request, status: int = 200, **extra):
+            user = current_user(request) if settings.auth_mode == "required" else None
+            proj = None
+            if user:
+                proj = {"projects": _afp_svc.projects(user), "nodes": _afp_svc.nodes(),
+                        "sessions": _afp_svc.sessions_for(user), "tasks": _afp_svc.snapshot(user),
+                        "intents": _afp.INTENTS, "agents": _afp.AGENTS, "max_chars": _afp.MAX_PROMPT_CHARS}
+            resp = render(request, "agentic_factory.html", snap=_af.snapshot(), health=_af.receiver_health(),
+                          nonce=_af_nonce, proj=proj, **extra)
+            resp.status_code = status
+            resp.headers["Cache-Control"] = "no-store"
+            return resp
+        @app.get("/agentic-factory/projects.json")
+        def agentic_factory_projects_json(request: Request):
+            user = _afp_user(request)
+            return JSONResponse({"projects": _afp_svc.projects(user), "nodes": _afp_svc.nodes(),
+                                 "sessions": _afp_svc.sessions_for(user), "tasks": _afp_svc.snapshot(user)},
+                                headers={"Cache-Control": "no-store"})
+        @app.post("/agentic-factory/projects/preview")
+        async def agentic_factory_project_preview(request: Request):
+            user = _afp_user(request)
+            form = await _afp_form(request)
+            echo = {k: form.get(k, "") for k in ("project_id", "node_mode", "node_id", "agent", "intent",
+                                                 "session_mode", "session_name", "prompt")}
+            try:
+                pv = await asyncio.to_thread(_afp_svc.preview, user, form)
+            except _afp.ProjectTaskError as e:
+                return await asyncio.to_thread(_af_page, request, e.status, proj_error={"code": e.code, "detail": e.detail}, proj_form=echo)
+            return await asyncio.to_thread(_af_page, request, 200, proj_preview=pv, proj_form=echo)
+        @app.post("/agentic-factory/projects/confirm")
+        async def agentic_factory_project_confirm(request: Request):
+            user = _afp_user(request)
+            form = await _afp_form(request)
+            try:
+                res = await asyncio.to_thread(_afp_svc.confirm, user, form.get("preview_id", ""), form)
+            except _afp.ProjectTaskError as e:
+                return await asyncio.to_thread(_af_page, request, e.status, proj_error={"code": e.code, "detail": e.detail})
+            return RedirectResponse(f"/agentic-factory#ptask-{res['task_id']}", 303)
+        @app.post("/agentic-factory/projects/tasks/{tid}/reconcile")
+        async def agentic_factory_project_reconcile(request: Request, tid: int):
+            """Same key through the bridge: reconcile/observe, never a blind resend."""
+            user = _afp_user(request)
+            await _afp_form(request)
+            spec = _afp_svc.spec(tid)
+            if spec is None: raise HTTPException(404)
+            try:
+                _afp_svc._require(user, spec["repository_id"], "MEMBER")
+            except _afp.ProjectTaskError as e:
+                raise HTTPException(e.status, e.code)
+            await asyncio.to_thread(_afp_svc.start, tid)
+            return RedirectResponse(f"/agentic-factory#ptask-{tid}", 303)
 
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
