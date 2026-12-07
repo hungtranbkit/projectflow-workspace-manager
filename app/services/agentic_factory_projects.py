@@ -177,6 +177,7 @@ class ProjectTasks:
         self.store = ProjectStore(af.root / "pf" / "af-projects.db")
         self.max_active = int(env.get("AF_DEV_MAX_ACTIVE", "2"))
         self.min_free_gb = float(env.get("AF_DEV_MIN_FREE_GB", "5"))
+        self.reconcile_window = float(env.get("AF_DEV_RECONCILE_WINDOW", "120"))
         self._health: dict[str, Any] = {"ok": None, "observed_at": None}
         self._lock = threading.Lock()
         self._running: set[int] = set()
@@ -682,6 +683,8 @@ class ProjectTasks:
         # reconciled from TMCP's durable record, never blindly resent.
         first = asyncio.run(bridge.dispatch(**kwargs))
         self.af._event(tid, "AF_PROJ_DISPATCH", json.dumps(first, sort_keys=True))
+        if first.get("outcome") == "UNCERTAIN":
+            first = self._reconcile_uncertain(bridge, key, tid)
         if first.get("outcome") not in ("DISPATCHED", "DONE"):
             return self._block(tid, str(first.get("code") or first.get("outcome")), first,
                                "FAILED" if first.get("outcome") == "FAILED" else "BLOCKED")
@@ -702,7 +705,18 @@ class ProjectTasks:
             if row.get("tmcp_state") != "DONE":
                 return self._block(tid, str(last.get("code") or last.get("outcome") or "NOT_DONE"), last,
                                    "FAILED" if last.get("outcome") == "FAILED" else "BLOCKED")
-            return self._verify_read_only(spec, row)
+            verdict = self._verify_read_only(spec, row)
+            if verdict.get("outcome") != "DONE":
+                return verdict
+            again = asyncio.run(bridge.dispatch(**kwargs))
+            same = (again.get("tmcp_task_id") in (None, row["tmcp_task_id"])
+                    and again.get("outcome") not in ("UNCERTAIN", "FAILED"))
+            detail = {**{k: v for k, v in verdict.items() if k != "outcome"}, "redispatch": again}
+            if not same:
+                return self._block(tid, "DEDUP_CHECK_FAILED", detail)
+            self._result(tid, "DONE", "READ_ONLY_RECEIPT_VERIFIED", detail)
+            self.af._event(tid, "AF_PROJ_DEDUP_CHECK", json.dumps(again, sort_keys=True))
+            return {"outcome": "DONE", **detail}
         if last.get("outcome") != "DONE":
             return self._block(tid, str(last.get("code") or last.get("outcome") or "NOT_DONE"), last,
                                "FAILED" if last.get("outcome") == "FAILED" else "BLOCKED")
@@ -720,6 +734,23 @@ class ProjectTasks:
             self.af._set_status(tid, "DONE")
             return {"outcome": "DONE", **detail}
         return self._block(tid, "DEDUP_CHECK_FAILED", detail)
+
+    def _reconcile_uncertain(self, bridge, key: str, tid: int) -> dict[str, Any]:
+        """An uncertain ACK (e.g. TMCP DISPATCH_UNCERTAIN: no submit receipt
+        yet) is resolved ONLY from the receiver's durable record by key:
+        bridge.reconcile(key) without a prompt is a status lookup and can
+        never resend. Bounded; still uncertain -> typed blocker."""
+        deadline, res, last = time.time() + self.reconcile_window, {"outcome": "UNCERTAIN"}, None
+        while time.time() < deadline:
+            time.sleep(3.0)
+            res = asyncio.run(bridge.reconcile(key))
+            sig = (res.get("outcome"), res.get("code"))
+            if sig != last:
+                self.af._event(tid, "AF_PROJ_RECONCILE", json.dumps(res, sort_keys=True))
+                last = sig
+            if res.get("outcome") != "UNCERTAIN":
+                break
+        return res
 
     def _verify_read_only(self, spec: dict, row: dict) -> dict[str, Any]:
         """The bridge's completion contract needs a commit; a read-only task

@@ -469,3 +469,37 @@ def test_http_rejects_control_chars_and_markers(web):
 def test_project_routes_absent_when_flag_off(client):
     assert client.post("/agentic-factory/projects/preview", data={}).status_code == 404
     assert client.get("/agentic-factory/projects.json").status_code == 404
+
+
+# ---- uncertain ACK: receiver status/reconcile by key, never a resend ----------------------
+
+class _FakeBridge:
+    def __init__(self, outcomes):
+        self.outcomes, self.reconciles, self.dispatches = list(outcomes), [], 0
+
+    async def reconcile(self, key, *, prompt=None):
+        self.reconciles.append((key, prompt))
+        return self.outcomes.pop(0) if self.outcomes else {"outcome": "UNCERTAIN"}
+
+    async def dispatch(self, **kw):
+        self.dispatches += 1
+        raise AssertionError("uncertain ACK must never be resent")
+
+
+def test_uncertain_ack_is_reconciled_by_key_without_resend(svc, monkeypatch):
+    monkeypatch.setattr(afp.time, "sleep", lambda s: None)
+    spec = _confirmed(svc)
+    fb = _FakeBridge([{"outcome": "UNCERTAIN", "code": "DISPATCH_UNCERTAIN"},
+                      {"outcome": "DISPATCHED", "code": "RUNNING", "tmcp_task_id": "dt_x"}])
+    res = svc._reconcile_uncertain(fb, spec["request_key"], spec["task_id"])
+    assert res["outcome"] == "DISPATCHED" and fb.dispatches == 0
+    assert all(p is None for _, p in fb.reconciles)  # no prompt -> lookup only, cannot resend
+
+
+def test_uncertain_ack_stays_typed_when_receiver_never_confirms(svc, monkeypatch):
+    monkeypatch.setattr(afp.time, "sleep", lambda s: None)
+    svc.reconcile_window = 0.05
+    spec = _confirmed(svc)
+    fb = _FakeBridge([])
+    assert svc._reconcile_uncertain(fb, spec["request_key"], spec["task_id"])["outcome"] == "UNCERTAIN"
+    assert fb.dispatches == 0
