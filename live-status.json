@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-12-03T03:49:18+00:00",
+  "observed_at": "2026-12-09T15:13:02+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
-    "total": 9,
+    "total": 10,
     "online": 5,
-    "offline": 4,
+    "offline": 5,
     "unknown": 0,
     "items": [
       {
@@ -19,13 +19,19 @@
       {
         "label": "dell-linux",
         "status": "online",
-        "open_sessions": 20,
-        "recent_activity_signals": 0
+        "open_sessions": 10,
+        "recent_activity_signals": 1
       },
       {
         "label": "hp-linux",
         "status": "online",
-        "open_sessions": 10,
+        "open_sessions": 9,
+        "recent_activity_signals": 0
+      },
+      {
+        "label": "Node 04",
+        "status": "offline",
+        "open_sessions": 0,
         "recent_activity_signals": 0
       },
       {
@@ -49,13 +55,13 @@
       {
         "label": "macbook",
         "status": "online",
-        "open_sessions": 20,
+        "open_sessions": 1,
         "recent_activity_signals": 0
       },
       {
         "label": "nec1",
         "status": "online",
-        "open_sessions": 7,
+        "open_sessions": 0,
         "recent_activity_signals": 0
       },
       {
@@ -67,8 +73,8 @@
     ]
   },
   "sessions": {
-    "open": 67,
-    "recent_activity_signals": 0,
+    "open": 30,
+    "recent_activity_signals": 1,
     "running_verified": null
   },
   "acceptance": {
