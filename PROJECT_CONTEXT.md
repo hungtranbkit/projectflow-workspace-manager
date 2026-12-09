@@ -1,4 +1,4 @@
-## 2026-12-06: Home Repo merged (bundle 1.1.0 on main); NOT deployed
+## 2026-12-06: Home Repo merged (bundle 1.1.0 on main); Dell-only canary deployed; other nodes NOT deployed
 
 - **#146** was merged by `pr_governance.py reconcile --apply-merge` at exact head `0f9e275`. Merge commit `9a0c9391ccb121e84b327d42d27f092fffd4066a`; hosted CI 1997 passed; r7 PASS.
 - **#149** (UNICODE-001) was retargeted to `main`, synced, re-reviewed and merged the same way at exact head `1bbf9a0`. Merge commit `1a1a03da415019dbab7ca2d4b93830cd3d34cb99`; hosted CI 2015 passed; receipt PASS.
