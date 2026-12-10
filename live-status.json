@@ -1,13 +1,13 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-12-10T23:42:11+00:00",
+  "observed_at": "2026-12-10T23:52:18+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
     "total": 10,
-    "online": 5,
-    "offline": 5,
+    "online": 4,
+    "offline": 6,
     "unknown": 0,
     "items": [
       {
@@ -60,7 +60,7 @@
       },
       {
         "label": "nec1",
-        "status": "online",
+        "status": "offline",
         "open_sessions": 0,
         "recent_activity_signals": 0
       },
