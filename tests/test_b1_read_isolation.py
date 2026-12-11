@@ -45,6 +45,10 @@ KNOWN_LIST_ROUTES = {
     ("GET", "/changes"), ("GET", "/api/changes"),
     ("GET", "/incidents"), ("GET", "/api/incidents"),
     ("GET", "/sandboxes"), ("GET", "/api/sandboxes"), ("GET", "/api/releases"),
+    # Memanto pilot dashboard (flag OFF by default): _memory_guard = AUTH_MODE=required needs login
+    # AND the PROJECTFLOW_MEMORY_DASHBOARD_USERS allowlist (cross-org data), none-mode uses
+    # _visible_repo_ids; covered by tests/test_memory_dashboard.py + test_qa_memory_auth_probe.py.
+    ("GET", "/memory"), ("GET", "/api/memory/overview"),
 }
 
 

@@ -49,6 +49,16 @@
 
 # Project Context
 
+## 2026-12-04: Memory Dashboard (memanto-pilot), branch `feat/memory-dashboard-20261204`, flag OFF, dev only
+- New: `app/services/memory_dashboard.py`, `app/templates/memory.html`, and routes `/memory`, `/api/memory/overview`, `POST /memory/conflicts/{id}/resolve`, `POST /memory/quarantine/{id}/{release|reject}` in `app/main.py`.
+- Flag `PROJECTFLOW_MEMORY_DASHBOARD` must be exactly `on`; otherwise every route returns 404 (that is also the rollback). It is single-user only, like Wayfinder (404 when `_visible_repo_ids` is restricted).
+- Access (QA probe 20a8e8b resolved, secure by default): with `AUTH_MODE=none`, it is the single-user view (like Wayfinder). With `AUTH_MODE=required`, the user must be logged in AND listed in `PROJECTFLOW_MEMORY_DASHBOARD_USERS` (comma-separated emails, case-insensitive). Unset means nobody gets in; everyone else gets 404. Memory is cross-org, so repo/org visibility is deliberately not used. Review forms render only when the client is eligible (fixes QA P3).
+- Admin review (QA G6 fix): enabled only with `AUTH_MODE=required`, or with the dev override `PROJECTFLOW_MEMORY_ADMIN_NOAUTH_DEV=loopback`, which also requires a loopback client. POSTs need a same-origin Origin or Referer header. The typed-id confirmation is not access control.
+- Env: `PROJECTFLOW_MEMORY_GATEWAY_URL`, `PROJECTFLOW_MEMORY_READ_TOKEN_FILE` (read principal), optional `PROJECTFLOW_MEMORY_ADMIN_TOKEN_FILE`. Review forms appear only when that file is set; mutations need `_mutating_csrf` plus typed-id confirmation, and the gateway re-checks the admin role.
+- Shows health, project filter, current decisions, history (superseded/rejected/expired), conflicts, quarantine, checkpoints with handoff, provenance and source evidence, task/PR link (GitHub https only) and audit. Responsive on PC and mobile. 3 s timeout with a degraded banner.
+- Verified: `tests/test_memory_dashboard.py` 7 + `tests/test_qa_memory_auth_probe.py` 3 + `tests/test_wayfinder.py` 23 + `tests/test_b01_authn.py` 24 = 57 passed. A live dev instance (memanto-pilot `scripts/pf-dev.sh`, 127.0.0.1:18865) rendered against the real gateway; PC and iPhone screenshots are in memanto-pilot `evidence/item6/`. Not deployed and the flag is not set on any service.
+- 2026-12-04 baseline fix: GitHub CI `verify` on PR #135 (run 47344096043) failed 2/1874. The B0.3/B1 route-completeness sweeps (`tests/test_b03_authz.py`, `tests/test_b1_read_isolation.py`) did not account for the 4 memory routes, which are guarded inline (`_memory_guard`/`_memory_admin_ok`), not via Depends. Added them to the manual/list allowlists with the reason. Local: sweeps + memory tests 41 passed. Use `../projectflow-workspace-manager/.venv/bin/python -m pytest` (this worktree has no .venv).
+
 ## #133 PR lifecycle governance (2026-12-04) — read this first for PR/merge/release rules
 
 - Branch `agent/claude/pr-lifecycle-governance-133` (merged; handoff follow-up `agent/claude/governance-133-handoff`), worktree `~/workspace/.worktrees/projectflow-governance-133`, base main `541370f`. Policy context #104 (AUTONOMY_FIRST) and #97 (no second task store / no duplicate dispatch) were read; this adds no dispatcher and does not touch `TaskDecisionService`, `TaskDispatchGate` or Terminal MCP.
