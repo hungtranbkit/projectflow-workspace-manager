@@ -39,6 +39,7 @@ KNOWN_LIST_ROUTES = {
     ("GET", "/"), ("GET", "/repositories"), ("GET", "/api/repositories"),
     ("GET", "/workspaces"), ("GET", "/api/workspaces"), ("GET", "/agents/live"),
     ("GET", "/skills"), ("GET", "/skills/wayfinder"), ("GET", "/api/wayfinder/dry-run"),
+    ("GET", "/governance"), ("GET", "/api/governance/queue"),
     ("GET", "/integrations"), ("GET", "/api/integrations"), ("GET", "/test-runs"),
     ("GET", "/tasks"), ("GET", "/kanban"), ("GET", "/api/tasks"),
     ("GET", "/changes"), ("GET", "/api/changes"),
@@ -164,6 +165,25 @@ def test_wayfinder_routes_are_not_served_in_hosted_mode(two_org_fixture, monkeyp
             assert r.status_code == 404, (who, path, r.status_code)
             assert "B01" not in r.text and "frontier" not in r.text
         assert "/skills/wayfinder" not in f[who].get("/skills").text
+
+
+def test_governance_queue_is_not_served_in_hosted_mode(two_org_fixture, monkeypatch, tmp_path):
+    """The PR lifecycle ledger (#133) is fleet-wide and bound to no
+    ProjectFlow repository: in AUTH_MODE=required nobody gets it."""
+    from app.services import pr_governance as gov
+
+    f = two_org_fixture
+    db = tmp_path / "gov.sqlite3"
+    monkeypatch.setenv("PROJECTFLOW_GOVERNANCE_DB", str(db))
+    gov.Ledger(db).init().reconcile("hungtranbkit/mesflow", [{
+        "number": 34, "title": "secret-ish title", "headRefOid": "a" * 40, "baseRefName": "main",
+        "createdAt": "2026-10-10T00:00:00Z", "mergeable": "CONFLICTING", "mergeStateStatus": "DIRTY"}],
+        protection=None, now=1796000000)
+    for who in ("owner", "member", "viewer", "outsider"):
+        for path in ("/governance", "/api/governance/queue"):
+            r = f[who].get(path)
+            assert r.status_code == 404, (who, path, r.status_code)
+            assert "secret-ish" not in r.text and "RESOLVE_CONFLICT" not in r.text
 
 
 # ================================================================ B1.1(a): per-id GET routes

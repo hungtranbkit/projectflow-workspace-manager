@@ -19,7 +19,7 @@ from app.services.agent_skill_routing import (
 EVENT = "BUILDER_SKILL_GUIDANCE_DELIVERED"
 KNOWN = {
     "fix-blocker", "session-cleanup", "merge-deploy",
-    "esp32-acceptance", "knowledge-save", "wayfinder",
+    "esp32-acceptance", "knowledge-save", "wayfinder", "unicode-audit",
 }
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 

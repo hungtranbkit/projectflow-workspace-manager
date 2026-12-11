@@ -1,0 +1,21 @@
+from scanner import LineAssembler, ScanError, decode_payload, lookup, operation_request
+
+
+def test_assembles_split_chunks():
+    asm = LineAssembler()
+    assert asm.feed(b"OP-10") == []
+    assert asm.feed(b"42\r\nOP-") == [b"OP-1042"]
+
+
+def test_decode_and_lookup():
+    table = {"OP-1042 ( CUT LEG )": "op-1042"}
+    assert lookup(decode_payload(b"OP-1042 ( CUT LEG )"), table) == "op-1042"
+    assert operation_request("OP-1042") == b'{"qr": "OP-1042"}'
+
+
+def test_rejects_empty():
+    try:
+        decode_payload(b"   ")
+    except ScanError:
+        return
+    raise AssertionError("expected ScanError")

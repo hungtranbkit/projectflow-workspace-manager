@@ -1,0 +1,44 @@
+[
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-10-20T06:25:35Z",
+  "headRefName": "agent/codex/b-d57d88e3fc",
+  "headRefOid": "8e7f8f44853c316f4e380fca7d832df7c7609f66",
+  "isDraft": true,
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "number": 5,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "CI foundation unit tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "Validate workflow YAML",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "Registry sanity (informational)",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "summary",
+    "status": "COMPLETED"
+   }
+  ],
+  "title": "mesflow-workspace PR #5",
+  "updatedAt": "2026-10-20T06:25:35Z",
+  "url": "https://github.com/hungtranbkit/mesflow-workspace/pull/5"
+ }
+]
