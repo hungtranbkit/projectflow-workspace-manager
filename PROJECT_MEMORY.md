@@ -1,5 +1,14 @@
 # projectflow-workspace-manager · Bộ nhớ dự án
 
+## Nguyên tắc chung cho ChatGPT, Claude và Codex
+
+Một phiên mới có quyền truy cập phải có thể tiếp tục công việc mà không cần đọc chat cũ hay nhờ người dùng kể lại. Mọi phiên dùng chung một bản tổng quan dự án và mỗi task có một điểm tiếp tục riêng.
+
+- **Đọc trước khi làm.** Đọc hướng dẫn repo và bản mới nhất của PROJECT_MEMORY.md trên remote. Xác định mục tiêu, mốc hiện tại, phần đã xong, việc song song, phụ thuộc và phạm vi từng owner. Đối chiếu Git, PR và registry trước khi ghi.
+- **Kế thừa thiết kế.** Mỗi task dẫn tới bản thiết kế hoặc SPEC bằng đường dẫn, phiên bản và commit. Ghi rõ nháp, đã duyệt hoặc đã thay thế, lý do quyết định và câu hỏi còn mở. Lưu cả bản nháp đang làm dở. Tiếp tục đúng bản và phạm vi đã duyệt. Khi đổi hướng, liên kết hai phiên bản và giữ lý do.
+- **Bàn giao ngay tại từng mốc.** Cập nhật tổng quan và checkpoint theo ID task khi có kết luận, thay đổi hoặc chuyển phiên. Ghi mục tiêu, tiêu chí hoàn tất, owner, nhánh/worktree, SHA, nơi lưu WIP mà phiên sau truy cập được, kết quả đã kiểm chứng, phần chưa thử và hành động kế tiếp cụ thể. Nếu WIP chỉ còn trên máy cũ, đánh dấu chưa bàn giao đủ. Không sao chép dữ liệu nhạy cảm lên repo công khai.
+- **Kiểm tra khả năng tiếp tục.** Từ hồ sơ chung, phiên mới phải chỉ ra được dự án đang ở đâu, ai đang làm phần nào, thiết kế nào còn hiệu lực, bằng chứng gần nhất là gì và bước nào có thể làm ngay mà không trùng việc. Đọc được checkpoint không tự chuyển quyền sở hữu task.
+
 ## Điểm tiếp tục · 2026-12-12
 
 Nhánh main khi khởi tạo hồ sơ ở [1a1a03da415019dbab7ca2d4b93830cd3d34cb99](https://github.com/hungtranbkit/projectflow-workspace-manager/commit/1a1a03da415019dbab7ca2d4b93830cd3d34cb99).
@@ -55,6 +64,8 @@ Kiểm tra [PR hiện tại](https://github.com/hungtranbkit/projectflow-workspa
 Nối thêm vào lịch sử theo ngày. Tóm tắt phát hiện, căn cứ, quyết định, lý do, SHA/PR và kết quả kiểm tra. Với task hủy, xóa hoặc thay thế, giữ ID, lý do và liên kết kế nhiệm nếu có. Sửa sai bằng bản ghi mới. Không ghi bí mật, dữ liệu cá nhân hoặc thông tin nội bộ vào tài liệu công khai. Khi thiếu quyền ghi, báo rõ phần chưa đồng bộ.
 
 ## Lịch sử
+
+- 2026-12-12 · Chốt yêu cầu chuyển phiên giữa các agent, kế thừa thiết kế dở dang và dùng chung tổng quan dự án. Cần kiểm chứng bằng phiên mới không có lịch sử chat.
 
 - 2026-12-12 · Khởi tạo hồ sơ Git để tiếp tục công việc qua nhiều cuộc trò chuyện. Nguồn ban đầu gồm commit và mẫu PR mở trên GitHub. Cần đối chiếu tiến độ ngoài Git trước khi giao lại việc.
 
