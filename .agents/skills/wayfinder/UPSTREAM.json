@@ -1,0 +1,16 @@
+{
+  "repository": "https://github.com/mattpocock/skills",
+  "commit": "fe3b143d813e0d9f0b22531e4e4c5f239745d643",
+  "path": "skills/engineering/wayfinder/SKILL.md",
+  "package": "mattpocock-skills",
+  "package_version": "1.3.2",
+  "last_skill_change_commit": "7739eaed7f8f",
+  "license": "MIT",
+  "license_sha256": "0e7ac423bf2c6e223b7c5b156f8cf72da49d748e56a1641402c31f22ad07dbb5",
+  "file_sha256": "0c9fa96791aebf3b7d654cf35c6aadde97d81f57c17b07d13b27c14d9c46561f",
+  "front_matter": "name: wayfinder\ndescription: Plan a huge chunk of work (more than one agent session can hold) as a shared map of decision tickets on your issue tracker, and resolve them one at a time until the way to the destination is clear.\ndisable-model-invocation: true\n",
+  "body_sha256": "81f50f74c71b6f9e4cc2237722f163aca03a9fddf66bc58f2810b36f94dbcc3d",
+  "agents_openai_yaml_sha256": "88bc81a11a6d52ac67aeaa76b8b619e387020d47c5133a4dd4927fd15c4ad073",
+  "verified_at": "2026-12-02",
+  "verified_by": "gh api repos/mattpocock/skills/contents?ref=<commit>"
+}

@@ -1,0 +1,61 @@
+import json
+import unicodedata
+
+import pytest
+
+from scanner import LineAssembler, ScanError, decode_payload, display_label, lookup, operation_request
+
+
+def test_assembles_split_chunks():
+    asm = LineAssembler()
+    assert asm.feed(b"OP-10") == []
+    assert asm.feed(b"42\r\nOP-") == [b"OP-1042"]
+
+
+def test_decode_and_lookup():
+    table = {"OP-1042 ( CUT LEG )": "op-1042"}
+    assert lookup(decode_payload(b"OP-1042 ( CUT LEG )"), table) == "op-1042"
+    assert operation_request("OP-1042") == b'{"qr": "OP-1042"}'
+
+
+def test_rejects_empty():
+    try:
+        decode_payload(b"   ")
+    except ScanError:
+        return
+    raise AssertionError("expected ScanError")
+
+
+LABEL = "OP-2207 ( GHẾ CÓ TAY )"
+RAW = LABEL.encode("utf-8")
+
+
+def test_vietnamese_operation_qr_round_trip_split_inside_multibyte():
+    asm = LineAssembler()
+    cut = RAW.index("Ế".encode()) + 1
+    assert asm.feed(RAW[:cut]) == [] and asm.feed(RAW[cut:] + b"\r\n") == [RAW]
+    payload = decode_payload(RAW)
+    assert payload == LABEL and lookup(payload, {LABEL: "op-2207"}) == "op-2207"
+    assert json.loads(operation_request(payload))["qr"] == LABEL
+
+
+def test_opaque_qr_is_exact_bytes_human_label_is_nfc():
+    assert lookup(unicodedata.normalize("NFD", LABEL), {LABEL: "op-2207"}) is None
+    for word in ("Đường", "đồng", "Nguyễn Thị Ánh"):
+        assert display_label(unicodedata.normalize("NFD", word)) == unicodedata.normalize("NFC", word)
+
+
+@pytest.mark.parametrize("bad", [b"OP\xff-1", "Ế".encode()[:2], b"OP\x00-1", b"OP-1\r\r"])
+def test_rejects_malformed_or_control_bytes(bad):
+    with pytest.raises(ScanError):
+        decode_payload(bad)
+
+
+def test_oversize_counted_in_bytes():
+    asm = LineAssembler()
+    assert asm.feed(("Ế" * 90).encode() + b"\n") == [] and asm.rejected == 1
+
+
+def test_negative_control_ascii_filter_breaks_lookup():
+    filtered = bytes(b for b in RAW if 0x20 <= b <= 0x7E).decode("ascii")
+    assert filtered == "OP-2207 ( GH C TAY )" != decode_payload(RAW)

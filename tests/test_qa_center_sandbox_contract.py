@@ -18,6 +18,7 @@ import subprocess
 import pytest
 
 from tests.conftest import make_repo, run, NGINX_SANDBOX_CONTRACT, NGINX_COMPOSE
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name):
@@ -32,7 +33,9 @@ def decision(client, tid):
 def new_task(client, title, risk="LOW"):
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    configure_backlog_task(client, tid, title)
+    return tid
 
 
 @pytest.fixture

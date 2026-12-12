@@ -9,7 +9,6 @@ E8/E8.5 already solved."""
 from __future__ import annotations
 import dataclasses
 import json
-import shutil
 import subprocess
 import sys
 import time
@@ -20,7 +19,7 @@ import pytest
 from tests.test_autonomous_execution import register, new_change
 from tests.test_autonomous_execution_real import _trust_claude_dir, _restore_claude_dir
 
-pytestmark = pytest.mark.skipif(shutil.which("claude") is None, reason="real `claude` CLI not installed on this host")
+pytestmark = pytest.mark.native_acceptance
 
 
 def _pytest_passes(cwd) -> bool:

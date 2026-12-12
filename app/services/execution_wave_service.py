@@ -162,12 +162,18 @@ class ExecutionWaveService:
         # E13.8: parallel disabled -> exactly the legacy single-Task cap,
         # byte-identical selection outcome to run_change()'s own choice
         # (first Task in the SAME dependency-depth order).
-        effective_project_cap = autonomous_policy["max_concurrent_builders"] if parallel_policy["enabled"] else 1
+        # ORCH-STD SPEC: at most one active coding session may exist for a
+        # Change, and only the next eligible DAG Task may launch. Parallel
+        # execution therefore applies across Changes, never inside one:
+        # the per-Change cap is 1 whatever the project's parallel policy,
+        # and later Tasks wait with an explicit reason instead of being
+        # selected and then refused at launch.
+        effective_project_cap = 1
         already_running = self._change_live_count(change_id)
         project_capacity_left = max(0, effective_project_cap - already_running)
         if project_capacity_left <= 0:
             for r in ready:
-                result["deferred"].append({"task_id": r["task_id"], "reason": "PROJECT_CAPACITY_REACHED"})
+                result["deferred"].append({"task_id": r["task_id"], "reason": "CHANGE_SINGLE_EXECUTOR"})
             return result
 
         # E13.12/E13.21: repository_serial (or an already-serial repo
@@ -191,7 +197,7 @@ class ExecutionWaveService:
         used_per_provider: dict[str, int] = {}
         for tid in safety["selected"]:
             if len(selected_out) >= project_capacity_left:
-                result["deferred"].append({"task_id": tid, "reason": "PROJECT_CAPACITY_REACHED"})
+                result["deferred"].append({"task_id": tid, "reason": "CHANGE_SINGLE_EXECUTOR"})
                 continue
             provider = ready_by_id[tid]["provider"]
             cap = provider_caps.get(provider)

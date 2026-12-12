@@ -1,0 +1,74 @@
+# Local CI pilot manifest: MESFlow ESP32 kiosk firmware.
+# Gates replay jobs from the tested tree's own .github/workflows, so this file
+# never copies test commands. See docs/LOCAL_CI_PILOT.md.
+schema_version: 1
+project: mesflow-esp32-kiosk
+repository:
+  url: https://github.com/hungtranbkit/mesflow-esp32-kiosk
+  remote: origin
+  default_branch: main
+python:
+  # Same pin the workflow's own `pip install pytest==9.2.0` asks for; the
+  # cached venv makes that step a no-op without network.
+  requirements: ["pytest==9.2.0"]
+toolchain:
+  gxx: g++ --version
+  python3: python3 --version
+  pytest: python3 -m pytest --version
+  arduino_cli: arduino-cli version
+limits:
+  memory_mb: 3072
+  nice: 10
+gates:
+  - id: host-tests
+    kind: github_job
+    workflow: .github/workflows/esp-ota-ci.yml
+    job: host-tests
+    required: true
+    requires: [g++, python3]
+    timeout_seconds: 900
+  - id: cache-tests
+    kind: github_job
+    workflow: .github/workflows/operation-cache-ci.yml
+    job: cache-tests
+    required: true
+    requires: [g++, python3]
+    timeout_seconds: 300
+  # The firmware image jobs need arduino-cli + esp32 core 3.3.11 and several GB
+  # of RAM/disk. Without them they are NOT_RUN and the run is INCOMPLETE: a
+  # host-test PASS is never reported as equivalent to the hosted build.
+  - id: build-release
+    kind: github_job
+    workflow: .github/workflows/esp-ota-ci.yml
+    job: build-release
+    required: true
+    requires: [arduino-cli, "env:LOCAL_CI_ALLOW_FIRMWARE_BUILD"]
+    not_run_note: "firmware profile build (VERIFIED profiles) not run locally; rely on hosted build-release"
+    timeout_seconds: 2400
+  - id: jc4827-display-proof
+    kind: github_job
+    workflow: .github/workflows/esp-ota-ci.yml
+    job: jc4827-display-proof
+    required: true
+    requires: [arduino-cli, "env:LOCAL_CI_ALLOW_FIRMWARE_BUILD"]
+    not_run_note: "JC4827 display proof compile not run locally"
+    timeout_seconds: 1500
+  - id: jc4827-full-app-compile
+    kind: github_job
+    workflow: .github/workflows/esp-ota-ci.yml
+    job: jc4827-full-app-compile
+    required: true
+    requires: [arduino-cli, "env:LOCAL_CI_ALLOW_FIRMWARE_BUILD"]
+    not_run_note: "JC4827 full-app compile not run locally"
+    timeout_seconds: 2400
+  # Informational evidence, never required: the independent QR responsiveness
+  # harness from PR #47 review (issuecomment-7346439636), pinned by sha256. It
+  # characterises #47 catalog-hold behaviour, so a later responsiveness fix is
+  # EXPECTED to flip some of its assertions.
+  - id: qr-responsiveness-evidence
+    kind: evidence
+    source: ~/.local/state/local-ci/evidence/mesflow-esp32-kiosk/qa_catalog_responsiveness_harness.cpp
+    sha256: 5e18fcf1d924fbc6bb3d46fb361e6d0895e5d70ee84239898adaa4e8ba98fe15
+    command: g++ -std=c++17 -Wall -Wextra -Werror -I esp "{source}" -o "$TMPDIR/qa_cat" && "$TMPDIR/qa_cat"
+    requires: [g++]
+    timeout_seconds: 120

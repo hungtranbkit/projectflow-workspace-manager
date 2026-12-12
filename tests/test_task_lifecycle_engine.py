@@ -14,6 +14,8 @@ import subprocess
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -28,10 +30,17 @@ def decision(client, tid):
     return client.get(f"/api/tasks/{tid}/decision").json()
 
 
-def new_task(client, title, risk="NORMAL"):
+def new_task(client, title, risk="NORMAL", contract=True):
+    """A BACKLOG Task. By default it carries a complete V2 task contract
+    (seven-section Implementation Prompt + approved Spec link) so the
+    dispatch gate is satisfied and the lifecycle under test is reachable;
+    contract=False leaves it title-only (dispatch must be refused)."""
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    if contract:
+        configure_backlog_task(client, tid, title)
+    return tid
 
 
 def add_workspace(client, tid, rid, agent="codex", role="Backend"):
@@ -65,20 +74,41 @@ def test_01_backlog_no_workspace(client, git_repo):
     assert d["builders"] == [] and d["ready_for_main"] is False
 
 
-def test_02_selected_no_brief_no_workspace(client, git_repo):
-    """Task Title fallback: intent is always resolvable (title is
-    mandatory at creation), so there is no COMPLETE_BRIEF gate anymore --
-    Selected + no Builder Workspace goes straight to CREATE_BUILDER_WORKSPACE
-    even with an empty Implementation Prompt."""
+def test_02_selected_title_only_task_is_refused_dispatch(client, git_repo):
+    """ORCH-STD: the former Task Title fallback is gone -- a title-only
+    Task (empty Implementation Prompt, no Spec link) is never dispatchable.
+    Selected + no Builder Workspace points at COMPLETE_TASK_CONTRACT, and
+    creating a Builder Workspace is refused before any worktree exists."""
     root, repo = git_repo
     register(client, repo, "demo")
-    tid = new_task(client, "Case 2")
+    rid = client.get("/api/repositories").json()[0]["id"]
+    tid = new_task(client, "Case 2", contract=False)
+    client.post(f"/api/tasks/{tid}/select")
+    d = decision(client, tid)
+    assert d["status"] == "ACTIVE" and d["stage"] == "PLANNING"
+    assert d["next_action"]["action"] == "COMPLETE_TASK_CONTRACT"
+    assert d["dispatch_readiness"]["ready"] is False
+    assert d["prompt_source"] == "TITLE"
+    r = client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
+    assert r.status_code == 409
+    assert r.json()["code"] in ("SPEC_REQUIRED", "TASK_CONTRACT_INCOMPLETE")
+    assert client.get(f"/api/tasks/{tid}").json()["workspaces"] == []
+
+
+def test_02b_selected_contract_task_no_workspace(client, git_repo):
+    """Compliant variant: with a complete task contract, Selected + no
+    Builder Workspace goes straight to CREATE_BUILDER_WORKSPACE and the
+    effective prompt is the Implementation Prompt, not the title."""
+    root, repo = git_repo
+    register(client, repo, "demo")
+    tid = new_task(client, "Case 2b")
     client.post(f"/api/tasks/{tid}/select")
     d = decision(client, tid)
     assert d["status"] == "ACTIVE" and d["stage"] == "PLANNING"
     assert d["next_action"]["action"] == "CREATE_BUILDER_WORKSPACE"
-    assert d["prompt_source"] == "TITLE"
-    assert d["effective_task_prompt"] == "Case 2"
+    assert d["dispatch_readiness"]["ready"] is True
+    assert d["prompt_source"] == "IMPLEMENTATION_PROMPT"
+    assert d["effective_task_prompt"].startswith("## OBJECTIVE\nFor Case 2b,")
 
 
 def test_03_brief_complete_no_workspace(client, git_repo):

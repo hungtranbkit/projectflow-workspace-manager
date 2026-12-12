@@ -1,0 +1,392 @@
+[
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-12-04T12:31:18Z",
+  "headRefName": "b-2a2dc2da52",
+  "headRefOid": "455682e0b7cd305b8dca458b951947a6824786ef",
+  "isDraft": true,
+  "mergeStateStatus": "UNSTABLE",
+  "mergeable": "MERGEABLE",
+  "number": 73,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-display-proof",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-display-proof",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-full-app-compile",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-full-app-compile",
+    "status": "COMPLETED"
+   }
+  ],
+  "title": "mesflow-esp32-kiosk PR #73",
+  "updatedAt": "2026-12-04T12:31:18Z",
+  "url": "https://github.com/hungtranbkit/mesflow-esp32-kiosk/pull/73"
+ },
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-12-03T16:49:39Z",
+  "headRefName": "b-0b25b99c60",
+  "headRefOid": "cc85e5e1f6f84d35421069925375441675cf1a37",
+  "isDraft": true,
+  "mergeStateStatus": "UNSTABLE",
+  "mergeable": "MERGEABLE",
+  "number": 70,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-display-proof",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-display-proof",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-full-app-compile",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-full-app-compile",
+    "status": "IN_PROGRESS"
+   }
+  ],
+  "title": "mesflow-esp32-kiosk PR #70",
+  "updatedAt": "2026-12-04T12:32:35Z",
+  "url": "https://github.com/hungtranbkit/mesflow-esp32-kiosk/pull/70"
+ },
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-12-03T09:27:39Z",
+  "headRefName": "b-f3e2435475",
+  "headRefOid": "5ed45a3cfe1f8b26d1259800b1e465f636282f77",
+  "isDraft": true,
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "number": 68,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-display-proof",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-display-proof",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-full-app-compile",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-full-app-compile",
+    "status": "COMPLETED"
+   }
+  ],
+  "title": "mesflow-esp32-kiosk PR #68",
+  "updatedAt": "2026-12-04T12:29:53Z",
+  "url": "https://github.com/hungtranbkit/mesflow-esp32-kiosk/pull/68"
+ },
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-12-03T07:46:18Z",
+  "headRefName": "b-f116bf0ccd",
+  "headRefOid": "b3e2e81728ebcc4f8406495e79e36c4a4ff7b544",
+  "isDraft": true,
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "number": 67,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-display-proof",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-display-proof",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-full-app-compile",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "jc4827-full-app-compile",
+    "status": "COMPLETED"
+   }
+  ],
+  "title": "mesflow-esp32-kiosk PR #67",
+  "updatedAt": "2026-12-04T12:29:56Z",
+  "url": "https://github.com/hungtranbkit/mesflow-esp32-kiosk/pull/67"
+ },
+ {
+  "assignees": [],
+  "baseRefName": "main",
+  "body": "",
+  "createdAt": "2026-12-02T23:30:59Z",
+  "headRefName": "agent/claude/b-f8bed6dc16",
+  "headRefOid": "cb5e5f8726df09a094f22d2e43756e54395722c7",
+  "isDraft": true,
+  "mergeStateStatus": "UNSTABLE",
+  "mergeable": "MERGEABLE",
+  "number": 52,
+  "reviewDecision": "",
+  "statusCheckRollup": [
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "host-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "cache-tests",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "SUCCESS",
+    "name": "build-release",
+    "status": "COMPLETED"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-display-proof",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-display-proof",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-full-app-compile",
+    "status": "IN_PROGRESS"
+   },
+   {
+    "__typename": "CheckRun",
+    "conclusion": "",
+    "name": "jc4827-full-app-compile",
+    "status": "IN_PROGRESS"
+   }
+  ],
+  "title": "mesflow-esp32-kiosk PR #52",
+  "updatedAt": "2026-12-04T12:33:43Z",
+  "url": "https://github.com/hungtranbkit/mesflow-esp32-kiosk/pull/52"
+ }
+]

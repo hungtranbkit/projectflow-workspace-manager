@@ -1,0 +1,13 @@
+{
+ "captured_at": "2026-12-04T12:41:38Z",
+ "method": "gh pr list --state open (read-only) + gh api branches/main/protection",
+ "open_prs": {
+  "mesflow-agent": 1,
+  "mesflow-esp32-kiosk": 5,
+  "mesflow-qa-center": 1,
+  "mesflow-workspace": 1,
+  "mesflow": 13
+ },
+ "protection": "HTTP 404 Branch not protected for all five repositories (stored as {})",
+ "sanitized": "titles replaced, branch names and head SHAs pseudonymized with SHA-256 (stable, preserves stacking), bodies reduced to any 'Superseded by #N' phrase"
+}

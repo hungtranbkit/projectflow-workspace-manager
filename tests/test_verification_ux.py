@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task
+
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
 
@@ -192,6 +194,7 @@ def test_ready_never_implies_ready_for_main(client, git_repo, sandboxable_repo_f
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": "Ready is not verified"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Ready is not verified")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "backend"})
     w = client.get("/api/workspaces").json()[0]
@@ -218,6 +221,7 @@ def test_task_detail_and_sandbox_detail_show_identical_runtime_identity(client, 
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": "Identity check"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Identity check")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "backend"})
     sb = client.get("/api/sandboxes").json()[0]

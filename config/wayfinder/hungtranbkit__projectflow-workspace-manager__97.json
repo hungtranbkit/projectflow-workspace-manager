@@ -1,0 +1,21 @@
+{
+  "repository": "hungtranbkit/projectflow-workspace-manager",
+  "issue": 97,
+  "reviewed": "2026-12-02 against issue #97 body; each quote must still occur or the edge is rejected",
+  "destination": "All 27 blockers B01-B27 accepted on evidence per their own #97 criteria, using the existing owner lanes; no second task store.",
+  "expected_ids": ["B01","B02","B03","B04","B05","B06","B07","B08","B09","B10","B11","B12","B13","B14","B15","B16","B17","B18","B19","B20","B21","B22","B23","B24","B25","B26","B27"],
+  "edges": [
+    {"ticket": "B24", "blocked_by": "B22", "scope": "ticket", "quote": "#95 after contract/manifest review",
+     "rationale": "B22 is the R1-01 module contract (schema) review that the mapper waits on."},
+    {"ticket": "B24", "blocked_by": "B23", "scope": "ticket", "quote": "#95 after contract/manifest review",
+     "rationale": "B23 is the R1-02 private manifest review that the mapper waits on."},
+    {"ticket": "B11", "blocked_by": "B10", "scope": "ticket", "quote": "fulfill review + genuine CI",
+     "rationale": "Release requires the independent review tracked by B10."},
+    {"ticket": "B11", "blocked_by": "B09", "scope": "ticket", "quote": "fulfill review + genuine CI",
+     "rationale": "Release requires genuine full-suite CI, which B09 says scoped green CI does not satisfy."},
+    {"ticket": "B27", "blocked_by": "B25", "scope": "ticket", "quote": "Integrate verified module data",
+     "rationale": "Verified module data comes from the R1-04 native Architecture adapter (B25)."},
+    {"ticket": "B27", "blocked_by": "B26", "scope": "body", "quote": "B26 privacy/ACL remains mandatory before its release",
+     "rationale": "The UI release cannot ship before the private API boundary proof."}
+  ]
+}

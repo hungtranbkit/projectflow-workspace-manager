@@ -12,6 +12,7 @@ from app.launchers import AgentLauncher
 from app.services.workflow_engine import (
     GATES, PROFILES, PROFILE_STAGES, STAGE_ORDER, TASK_TYPES, WorkflowError,
 )
+from tests.workspace_contract import configure_backlog_task, workspace_contract
 
 
 def register(client, repo, name="demo"):
@@ -20,10 +21,16 @@ def register(client, repo, name="demo"):
     return client.get("/api/repositories").json()[0]["id"]
 
 
-def new_task(client, title, risk="LOW"):
+def new_task(client, title, risk="LOW", contract=False):
+    """A BACKLOG Task. contract=True also saves a complete V2 task
+    contract (seven-section prompt + approved Spec link), which the
+    dispatch gate requires before any Builder Workspace/session."""
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    if contract:
+        configure_backlog_task(client, tid, title)
+    return tid
 
 
 def add_workspace(client, tid, rid, agent="codex", role="Backend"):
@@ -354,17 +361,30 @@ def test_spec_gate_reused_never_reimplemented(client, git_repo):
 
 def test_spec_compliance_gate_reuses_spec_compliance_verifier(client, git_repo):
     """SPEC_COMPLIANCE_PASS must never PASS on a Change with zero
-    spec-linked Tasks (missing evidence never becomes PASS)."""
+    spec-linked Tasks (missing evidence never becomes PASS). Under the
+    ORCH-STD dispatch gate an unlinked, title-only Task can no longer be
+    built or reviewed at all, so the unlinked Task stays undispatched: its
+    Builder Workspace is refused, and the gate is still UNMET. Linking the
+    same Task to its approved Spec (the verifier's real evidence) and
+    carrying it through Review then satisfies the gate."""
     root, repo = git_repo
     rid = register(client, repo, "demo")
     cid = new_change(client, "Compliance change", project_id=rid)
     create_workflow(client, cid, "AGENTIC_STANDARD")
     tid = new_task(client, "Unlinked task")
     client.app.state.changes.attach_task_to_change(cid, tid)
-    full_review_pass(client, tid, rid)
+    client.post(f"/api/tasks/{tid}/select")
+    r = client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
+    assert r.status_code == 409
+    assert client.get(f"/api/tasks/{tid}").json()["workspaces"] == []
 
     state = client.get(f"/api/changes/{cid}/workflow/state").json()
     assert "SPEC_COMPLIANCE_PASS" in state["unmet_gates"]  # no spec linkage at all -> never silently PASS
+
+    configure_backlog_task(client, tid, "Unlinked task")
+    full_review_pass(client, tid, rid)
+    state2 = client.get(f"/api/changes/{cid}/workflow/state").json()
+    assert "SPEC_COMPLIANCE_PASS" not in state2["unmet_gates"]  # verdict comes from SpecComplianceVerifier
 
 
 def test_review_pass_gate_reuses_task_decision_service(client, git_repo):
@@ -372,7 +392,7 @@ def test_review_pass_gate_reuses_task_decision_service(client, git_repo):
     rid = register(client, repo, "demo")
     cid = new_change(client, "Review gate change", project_id=rid)
     create_workflow(client, cid, "AGENTIC_STANDARD")
-    tid = new_task(client, "Reviewed task")
+    tid = new_task(client, "Reviewed task", contract=True)
     client.app.state.changes.attach_task_to_change(cid, tid)
 
     state_before = client.get(f"/api/changes/{cid}/workflow/state").json()
@@ -388,7 +408,7 @@ def test_tests_pass_gate_never_becomes_true_without_real_test_evidence(client, g
     rid = register(client, repo, "demo")
     cid = new_change(client, "Tests gate change", project_id=rid)
     create_workflow(client, cid, "VIBE")
-    tid = new_task(client, "Untested task")
+    tid = new_task(client, "Untested task", contract=True)
     client.app.state.changes.attach_task_to_change(cid, tid)
     full_review_pass(client, tid, rid)
 
@@ -462,7 +482,7 @@ def test_blocked_when_a_task_is_blocked(client, git_repo):
     rid = register(client, repo, "demo")
     cid = new_change(client, "Blocked change", project_id=rid)
     create_workflow(client, cid, "VIBE")
-    tid = new_task(client, "Will be blocked")
+    tid = new_task(client, "Will be blocked", contract=True)
     client.app.state.changes.attach_task_to_change(cid, tid)
     setup_fast_ready_launcher(client, "codex")
     client.post(f"/api/tasks/{tid}/select")
@@ -497,6 +517,12 @@ def test_waiting_human_when_only_human_acceptance_remains(client, git_repo):
         "classification": "BUG_FIX_TO_EXISTING_SPEC", "feature_id": "FEAT-SPEC-LAYER",
         "requirement_ids": "REQ-001", "acceptance_ids": "AC-001",
     })
+    # The dispatch gate also requires a complete seven-section task
+    # contract before the Builder Workspace in full_review_pass.
+    r = client.post(f"/api/tasks/{tid}/prompt", data={
+        "implementation_prompt": workspace_contract("Controlled task")["implementation_prompt"],
+    }, follow_redirects=False)
+    assert r.status_code == 303, r.text
 
     # REVIEW_PASS + SECURITY_PASS (same evidence)
     w = full_review_pass(client, tid, rid)
@@ -546,7 +572,7 @@ def test_complete_only_when_every_required_gate_is_met(client, git_repo):
     rid = register(client, repo, "demo")
     cid = new_change(client, "Complete VIBE change", project_id=rid)
     create_workflow(client, cid, "VIBE")
-    tid = new_task(client, "Complete task")
+    tid = new_task(client, "Complete task", contract=True)
     client.app.state.changes.attach_task_to_change(cid, tid)
     full_review_pass(client, tid, rid)
     state = client.get(f"/api/changes/{cid}/workflow/state").json()
@@ -560,7 +586,7 @@ def test_existing_task_launch_unaffected_by_workflow_engine(client, git_repo):
     root, repo = git_repo
     rid = register(client, repo, "demo")
     setup_fast_ready_launcher(client, "codex")
-    tid = new_task(client, "Plain task, no workflow")
+    tid = new_task(client, "Plain task, no workflow", contract=True)
     client.post(f"/api/tasks/{tid}/select")
     w = add_workspace(client, tid, rid, agent="codex")
     r = client.post(f"/api/workspaces/{w['id']}/sessions", follow_redirects=False)

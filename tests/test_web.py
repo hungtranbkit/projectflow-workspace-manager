@@ -39,16 +39,42 @@ def test_launcher_ui_help_and_settings(client):
     assert "Agent Launchers" in settings and "--dangerously-skip-permissions" in settings
 
 def test_launch_api_known_workspace_uses_owner_service(client,git_repo,monkeypatch):
+    """PR #110: launch-agent no longer opens an untracked desktop terminal.
+    An unbound workspace is refused, and a Task-bound workspace whose Task
+    passes TaskDispatchGate gets a tracked AgentSession from the owner
+    (AgentSessionManager) instead of the desktop launcher."""
+    from app.launchers import AgentLauncher
+    from tests.workspace_contract import workspace_contract
     _,repo=git_repo; register(client,repo); rid=client.get("/api/repositories").json()[0]["id"]
-    client.post("/api/workspaces",data={"repository_id":rid,"agent":"codex","task_name":"launcher-api","base_branch":"main"})
-    workspace=client.get("/api/workspaces").json()[0]
     called={}
     def fake_launch(path,agent): called.update(path=path,agent=agent); return {"terminal":"ptyxis","worktree":path,"agent":"Codex","result":"requested"}
     monkeypatch.setattr(client.app.state.launcher,"launch_agent",fake_launch)
-    response=client.post(f"/api/workspaces/{workspace['id']}/launch-agent")
-    assert response.status_code==200 and response.json()["ok"] is True
-    assert called=={"path":workspace["worktree_path"],"agent":"codex"}
-    assert client.app.state.db.one("SELECT action FROM workspace_events WHERE action='AGENT_LAUNCHED'")
+
+    client.post("/api/workspaces",data={"repository_id":rid,"agent":"codex","task_name":"launcher-api","base_branch":"main"})
+    unbound=client.get("/api/workspaces").json()[0]
+    response=client.post(f"/api/workspaces/{unbound['id']}/launch-agent")
+    assert response.status_code==409
+    assert client.app.state.db.one("SELECT id FROM agent_sessions WHERE workspace_id=?",(unbound["id"],)) is None
+
+    title="Launcher API owner service"
+    created=client.post("/api/tasks/create",data={**workspace_contract(title),"title":title,"repository_id":rid,"agent":"codex","sandbox_profile":"NONE","risk_profile":"LOW"},follow_redirects=False)
+    assert created.status_code==303, created.text
+    tid=int(created.headers["location"].split("/")[-1])
+    workspace=client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    client.app.state.agent_sessions.launchers={"codex":AgentLauncher("Codex","bash",("-c","echo READY; cat"))}
+    client.app.state.agent_sessions.prompt_ready_timeout=3.0
+    client.app.state.agent_sessions.prompt_quiet_window=0.1
+    try:
+        response=client.post(f"/api/workspaces/{workspace['id']}/launch-agent")
+        assert response.status_code==200 and response.json()["ok"] is True, response.text
+        sid=response.json()["session_id"]
+        session=client.app.state.db.one("SELECT * FROM agent_sessions WHERE id=?",(sid,))
+        assert session["workspace_id"]==workspace["id"] and session["cwd"]==workspace["worktree_path"]
+        assert called=={}  # never an untracked desktop process
+    finally:
+        for row in client.app.state.db.all("SELECT id FROM agent_sessions WHERE status IN ('STARTING','RUNNING','WAITING_FOR_INPUT')"):
+            try: client.app.state.agent_sessions.stop(row["id"])
+            except Exception: pass
 
 def test_launch_api_rejects_invalid_workspace_and_outside_path(client,tmp_path):
     assert client.post("/api/workspaces/99999/launch-agent").status_code==404

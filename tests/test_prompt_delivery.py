@@ -8,6 +8,7 @@ from __future__ import annotations
 import time
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import configure_backlog_task, workspace_contract
 
 
 def register(client, repo, name):
@@ -15,9 +16,19 @@ def register(client, repo, name):
     assert r.status_code in (200, 303), r.text
 
 
-def create_task(client, title, rid, agent="claude", prompt=""):
+def create_task(client, title, rid, agent="claude", prompt="", contract=True):
+    """New Tasks are V2: TaskDispatchGate refuses dispatch without an
+    approved FeatureSpec link and a complete seven-section contract, so
+    the delivery tests use the same contract fixture as the other
+    dispatch tests and put their specific intent inside OBJECTIVE."""
     data = {"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": "LOW"}
-    if prompt:
+    if contract:
+        fields = workspace_contract(title)
+        if prompt:
+            fields["implementation_prompt"] = fields["implementation_prompt"].replace(
+                "\n\n## BASELINE", f"\n{prompt}\n\n## BASELINE", 1)
+        data.update(fields)
+    elif prompt:
         data["implementation_prompt"] = prompt
     r = client.post("/api/tasks/create", data=data, follow_redirects=False)
     assert r.status_code == 303, r.text
@@ -65,21 +76,45 @@ def test_start_builder_delivers_prompt_automatically(client, git_repo):
 
 
 def test_title_fallback_prompt_is_delivered_when_no_implementation_prompt(client, git_repo):
-    """Task Title fallback: an empty Implementation Prompt still resolves
-    to real, delivered intent -- never a blocked/blank Start."""
+    """Title-only intent is no longer dispatchable (ORCH-STD rejects
+    title-only and incomplete legacy content): a new Task without a
+    contract and a historical V1 Task with an empty prompt are both refused
+    before any session exists. Once the legacy Task is upgraded with a
+    complete contract, the delivered prompt carries the Task's intent."""
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     setup_fast_ready_launcher(client)
-    tid = create_task(client, "Create demo marker file", rid, agent="claude")
-    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    # A new (V2) Task with no contract is refused by TaskDispatchGate:
+    # no Task, no session, nothing launched.
+    tasks_before = client.app.state.db.one("SELECT COUNT(*) n FROM tasks")["n"]
+    r = client.post("/api/tasks/create", data={"title": "Create demo marker file", "repository_id": rid, "agent": "claude",
+                                               "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "SPEC_REQUIRED"
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM tasks")["n"] == tasks_before
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions")["n"] == 0
 
-    client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"})
+    # A historical V1 Task with an empty prompt (title fallback) is never
+    # dispatched: it must be upgraded first.
+    tid = create_task(client, "Create demo marker file", rid, agent="claude")
+    client.app.state.db.execute("UPDATE tasks SET task_contract_version='V1', implementation_prompt='' WHERE id=?", (tid,))
+    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    r = client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"}, follow_redirects=False)
+    assert r.status_code == 409, r.text
+    assert r.json()["code"] == "LEGACY_UPGRADE_REQUIRED"
+    assert client.app.state.db.one("SELECT COUNT(*) n FROM agent_sessions WHERE workspace_id=?", (w["id"],))["n"] == 0
+
+    # Upgrading the legacy Task with a complete contract makes it dispatchable.
+    configure_backlog_task(client, tid, "Create demo marker file")
+    r = client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"}, follow_redirects=False)
+    assert r.status_code == 303, r.text
     session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     session = wait_prompt_status(client, session["id"], ("DELIVERED", "FAILED"))
     assert session["prompt_status"] == "DELIVERED"
     prompt_row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     assert "Create demo marker file" in prompt_row["content"]
+    assert "## OBJECTIVE" in prompt_row["content"]  # the upgraded contract, never a bare title
 
 
 def test_delivery_failure_then_manual_retry_succeeds(client, git_repo):
@@ -161,3 +196,90 @@ def test_return_to_builder_delivers_repair_prompt_with_review_findings(client, g
     prompt_row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
     assert "Add missing null check." in prompt_row["content"]
     assert "Needs fixes" in prompt_row["content"]
+
+
+def test_opt_in_skill_guidance_is_in_actual_delivery_snapshot(client, git_repo, monkeypatch):
+    """Real Builder path with existing fake CLI; not a native model canary."""
+    import hashlib
+    monkeypatch.setenv("PROJECTFLOW_BUILDER_SKILLS", "1")
+    root, repo = git_repo
+    register(client, repo, "demo")
+    rid = client.get("/api/repositories").json()[0]["id"]
+    setup_fast_ready_launcher(client)
+    intent = "Investigate the synthetic failure. Preserve all other work."
+    tid = create_task(client, "Sửa lỗi ESP32 GM65", rid, agent="claude", prompt=intent)
+    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "claude"})
+    session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
+    session = wait_prompt_status(client, session["id"], ("DELIVERED", "FAILED"))
+    assert session["prompt_status"] == "DELIVERED"
+    row = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
+    prompt = row["content"]
+    assert intent in prompt
+    assert "Skill: esp32-acceptance v1.0.0" in prompt
+    assert prompt.index("## PROJECTFLOW WORKFLOW GUIDANCE") < prompt.index("## RULES")
+    assert session["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()
+    # Receipt is written immediately after confirmed delivery. This is a
+    # fake CLI integration test, not native model execution evidence.
+    deadline = time.time() + 3
+    receipt = None
+    while time.time() < deadline:
+        receipt = client.app.state.db.one(
+            "SELECT details FROM workspace_events WHERE entity_type='agent_session' AND entity_id=? AND action='BUILDER_SKILL_GUIDANCE_DELIVERED'",
+            (session["id"],),
+        )
+        if receipt:
+            break
+        time.sleep(0.03)
+    assert receipt
+    import json
+    detail = json.loads(receipt["details"])
+    assert detail["skill_id"] == "esp32-acceptance"
+    assert detail["prompt_sha256"] == session["prompt_sha256"]
+    page = client.get("/skills")
+    assert page.status_code == 200
+    assert "Đã giao hướng dẫn" in page.text
+    assert f'/workspaces/{w["id"]}/sessions/{session["id"]}' in page.text
+    assert intent not in page.text
+
+
+import pytest
+
+
+@pytest.mark.parametrize("flag,expect_receipt", [("1", True), ("", False)])
+def test_codex_exec_v2_start_records_skill_receipt_only_with_guidance(client, git_repo, monkeypatch, tmp_path, flag, expect_receipt):
+    """V2 Tasks on a CODEX_EXEC launcher get their prompt on stdin at
+    start(); the guidance receipt follows that confirmed write exactly
+    like the PTY path, and is absent when skill guidance is off."""
+    import hashlib
+    import json
+    if flag:
+        monkeypatch.setenv("PROJECTFLOW_BUILDER_SKILLS", flag)
+    else:
+        monkeypatch.delenv("PROJECTFLOW_BUILDER_SKILLS", raising=False)
+    root, repo = git_repo
+    register(client, repo, "demo")
+    rid = client.get("/api/repositories").json()[0]["id"]
+    fake = tmp_path / "fake-codex"
+    fake.write_text("#!/bin/bash\ncat > /dev/null\necho '{\"type\":\"turn.completed\"}'\n")
+    fake.chmod(0o755)
+    client.app.state.agent_sessions.launchers = {"codex": AgentLauncher("Codex", str(fake), (), completion_mode="CODEX_EXEC")}
+    tid = create_task(client, "Sửa lỗi ESP32 GM65", rid, agent="codex", prompt="Investigate the synthetic failure.")
+    w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
+    r = client.post(f"/api/tasks/{tid}/setup-and-start", data={"repository_id": w["repository_id"], "agent": "codex"}, follow_redirects=False)
+    assert r.status_code == 303, r.text
+    session = client.app.state.db.one("SELECT * FROM agent_sessions WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))
+    assert session["completion_transport"] == "CODEX_EXEC"
+    assert session["prompt_status"] == "DELIVERED"
+    prompt = client.app.state.db.one("SELECT content FROM prompts WHERE workspace_id=? ORDER BY id DESC LIMIT 1", (w["id"],))["content"]
+    assert ("Skill: esp32-acceptance v1.0.0" in prompt) is expect_receipt
+    receipt = client.app.state.db.one(
+        "SELECT details FROM workspace_events WHERE entity_type='agent_session' AND entity_id=? AND action='BUILDER_SKILL_GUIDANCE_DELIVERED'",
+        (session["id"],))
+    if not expect_receipt:
+        assert receipt is None
+        return
+    assert receipt
+    detail = json.loads(receipt["details"])
+    assert detail["skill_id"] == "esp32-acceptance"
+    assert detail["prompt_sha256"] == hashlib.sha256(prompt.encode()).hexdigest()

@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task
+
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
 
@@ -55,6 +57,7 @@ def make_sandbox(client, git_repo, sandboxable_repo_factory, cleanup_sandboxes, 
     rid = next(r["id"] for r in client.get("/api/repositories").json() if r["repo_name"] == name)
     client.post("/api/tasks", data={"title": f"{name} task", "risk_profile": "LOW"}, follow_redirects=False)
     tid = [t for t in client.get("/api/tasks").json() if t["title"] == f"{name} task"][0]["id"]
+    configure_backlog_task(client, tid, f"{name} task")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = [s for s in client.get("/api/sandboxes").json() if s["repository_id"] == rid][0]

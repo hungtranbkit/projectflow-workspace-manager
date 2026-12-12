@@ -9,6 +9,7 @@ import json
 
 import pytest
 import yaml
+from tests.pfs_test_helpers import install_fake_invoker_runner
 
 
 @pytest.fixture
@@ -76,7 +77,7 @@ def set_fake(client, payload):
             stdout = json.dumps(env)
             stderr = ""
         return R()
-    client.app.state.planner_service.invoker.runner = runner
+    install_fake_invoker_runner(client.app.state.planner_service.invoker, runner)
 
 
 def create_workflow(client, cid, profile="CONTROLLED"):

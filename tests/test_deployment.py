@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 import pytest
 
+from tests.workspace_contract import workspace_contract
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -140,7 +142,7 @@ def make_deployable_repo(root, name="demo", smoke_cmd="echo SMOKE_OK"):
 
 
 def create_task(client, title, rid, agent="claude", risk="LOW"):
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return int(r.headers["location"].split("/")[-1])
 
@@ -363,7 +365,7 @@ def test_multi_repo_deployments_are_repo_scoped(client, git_repo):
     register(client, repo_a, "svc-m1"); register(client, repo_b, "svc-m2")
     rid_a = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-m1"][0]["id"]
     rid_b = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-m2"][0]["id"]
-    r = client.post("/api/tasks/create", data={"title": "Multi repo deploy", "repository_id": rid_a, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Multi repo deploy"), "title": "Multi repo deploy", "repository_id": rid_a, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid_b, "agent": "codex", "role": "b", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
     for w in client.get(f"/api/tasks/{tid}").json()["workspaces"]:

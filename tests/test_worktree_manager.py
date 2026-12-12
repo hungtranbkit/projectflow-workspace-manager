@@ -15,6 +15,7 @@ import pytest
 
 from app.launchers import AgentLauncher
 from tests.test_autonomous_execution import register, new_change, enable_autonomous, materialize_task
+from tests.workspace_contract import configure_backlog_task
 
 
 def _select_and_create_workspace(client, tid, rid, agent="codex"):
@@ -141,6 +142,7 @@ def test_builder_prompt_includes_workspace_isolation_rules(client, git_repo):
     rid = register(client, repo, "demo")
     r = client.post("/api/tasks", data={"title": "Isolation prompt task", "risk_profile": "LOW"}, follow_redirects=False)
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Isolation prompt task"][0]
+    configure_backlog_task(client, tid, "Isolation prompt task")
     w = _select_and_create_workspace(client, tid, rid)
     client.app.state.agent_sessions.launchers = {"codex": AgentLauncher("Codex", "bash", ("-c", "echo READY; cat"))}
     client.app.state.agent_sessions.prompt_ready_timeout = 3.0
@@ -289,6 +291,7 @@ def test_manual_legacy_workspace_flow_unaffected(client, git_repo):
     rid = register(client, repo, "demo")
     r = client.post("/api/tasks", data={"title": "Legacy manual task", "risk_profile": "LOW"}, follow_redirects=False)
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Legacy manual task"][0]
+    configure_backlog_task(client, tid, "Legacy manual task")
     w = _select_and_create_workspace(client, tid, rid)
     assert w["worktree_path"]
     r2 = client.get(f"/tasks/{tid}")

@@ -10,10 +10,20 @@ fi
 tier="$1"; shift
 case "$tier" in
   fast)
-    set -- tests/test_harness_progress.py \
+    set -- tests/test_fleet_steward.py \
+      tests/test_sidebar_nav.py \
+      tests/test_harness_progress.py \
       tests/test_harness_monitor_report.py \
       tests/test_harness_trajectory.py \
       tests/test_harness_monitor_service.py \
+      tests/test_b05_transactional_admission.py \
+      tests/test_b06_node_routing.py \
+      tests/test_runtime_preflight.py \
+      tests/test_engineering_catalog.py \
+      tests/test_pr100_followup_boundaries.py \
+      tests/test_pr_governance.py \
+      tests/test_home_repo.py \
+      tests/test_unicode_audit_rule.py \
       "$@"
     ;;
   remaining)
