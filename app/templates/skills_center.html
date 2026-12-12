@@ -1,0 +1,69 @@
+{% extends 'base.html' %}
+{% block title %}Plugins &amp; Skills{% endblock %}
+{% block header_action %}<a class="ghost button" href="/skills">Làm mới</a> <a href="/agents/live">Live Agents</a>{% endblock %}
+{% block content %}
+<section class="panel">
+  <h3>Kho quy trình Agent</h3>
+  <p>Catalog đọc từ bản ProjectFlow đang chạy. Không phải danh sách plugin đã cài trên tất cả máy.</p>
+  {% if not catalog.available %}
+  <div class="warning">Catalog không khả dụng hoặc không hợp lệ. Không suy đoán danh sách skill.</div>
+  {% else %}
+  <div class="facts">
+    <div><small>Plugin nguồn</small><b>{{catalog.plugin_name}} · v{{catalog.plugin_version}}</b></div>
+    <div><small>Skill trong catalog</small><b>{{catalog.skills|length}}</b></div>
+    <div><small>Builder routing pilot</small><b>{{'ON' if catalog.pilot_enabled else 'OFF'}}</b></div>
+    <div><small>Hướng dẫn đã giao có bằng chứng (tối đa 100)</small><b>{{deliveries|length}}</b></div>
+  </div>
+  {% if wayfinder_mode == "dry-run" %}<p><a href="/skills/wayfinder">Mở bản đồ Wayfinder (dry-run)</a></p>{% endif %}
+  <p class="info">Chế độ chỉ đọc. Bật/tắt pilot bằng cấu hình service PROJECTFLOW_BUILDER_SKILLS theo quy trình triển khai được duyệt. Không cấp quyền thực thi qua màn hình này.</p>
+  <div class="table-scroll"><table><thead><tr><th>Skill / phiên bản</th><th>Mô tả</th><th>Provider theo catalog</th><th>Định tuyến Builder</th><th>Bằng chứng yêu cầu</th></tr></thead><tbody>
+  {% for s in catalog.skills %}
+  <tr><td><b>{{s.id}}</b><br><small>v{{s.version}}</small><br><small title="{{s.source_sha256}}">SHA-256 {{s.source_sha256[:12]}}</small></td>
+  <td>{{s.description}}</td><td>{{s.providers|join(', ')}}</td>
+  <td>{% if s.pilot_route %}{{'Pilot ON' if catalog.pilot_enabled else 'Pilot OFF'}}{% else %}Chưa định tuyến tự động{% endif %}</td>
+  <td><small>{{s.evidence|join(', ')}}</small></td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% endif %}
+</section>
+<section class="panel" id="home-repo">
+  <h3>Home Repo (bộ quy tắc/skill dùng chung)</h3>
+  <p>Đọc từ bản ProjectFlow đang chạy và trạng thái cài trên máy chủ này. Không gọi mạng, không cài đặt, không cấp quyền.</p>
+  {% if not home or not home.available %}
+  <div class="warning">Home Repo không khả dụng trên service này{% if home and home.problem %} ({{home.problem}}){% endif %}. Không suy đoán trạng thái.</div>
+  {% else %}
+  <div class="facts">
+    <div><small>Bundle</small><b>{{home.name}} · v{{home.version}}</b><br><small title="{{home.bundle_sha256}}">SHA-256 {{home.bundle_sha256[:12]}}</small></div>
+    <div><small>Lock</small><b>{{'Khớp' if home.lock_fresh else 'LỆCH — cần lock --write'}}</b></div>
+    <div><small>Kênh pin cho máy này</small><b>{% if home.pin %}{{home.pin.channel}} · v{{home.pin.version}} {{'(khớp)' if home.pin_matches else '(khác bundle)'}}{% else %}Chưa pin{% endif %}</b></div>
+    <div><small>Cài trên máy này</small><b>{% if home.node.installed %}{{home.node.current}} · {{'đã xác minh' if home.node.verified else 'HỎNG'}}{% else %}Chưa cài{% endif %}</b>{% if home.node.installed %}<br><small>{{home.node.activated_at}} · rollback {{'có' if home.node.rollback_available else 'không'}}</small>{% endif %}</div>
+    <div><small>Checkpoint gần nhất</small><b>{% if home.last_checkpoint %}{{home.last_checkpoint.repo}} @ {{(home.last_checkpoint.head_sha or '')[:12]}}{% else %}Chưa có{% endif %}</b>{% if home.last_checkpoint %}<br><small>{{home.last_checkpoint.reason}} · {{home.last_checkpoint.written_at}} · Memanto {{home.last_checkpoint.memanto}}</small>{% endif %}</div>
+    <div><small>Memanto / outbox</small><b>{{'ON' if home.memanto_flag else 'OFF'}} · {{home.outbox_depth}} chờ gửi</b></div>
+    <div><small>Context cho Builder</small><b>{{'ON' if home.context_flag else 'OFF'}}</b></div>
+  </div>
+  {% if home.governance_problems %}<div class="warning">Registry lệch governance: {{home.governance_problems|join('; ')}}</div>{% endif %}
+  <div class="table-scroll"><table><thead><tr><th>Repository (registry công khai)</th><th>Automation</th><th>Kênh</th></tr></thead><tbody>
+  {% for r in home.repos %}<tr><td>{{r.id}}</td><td>{{r.automation}}</td><td>{{r.channel}}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p><small>Repo riêng tư nằm trong overlay cục bộ, không hiển thị ở đây. Quy tắc của từng repo luôn ưu tiên hơn Home Repo.</small></p>
+  {% endif %}
+</section>
+<section class="panel">
+  <h3>Lịch sử gửi hướng dẫn Builder</h3>
+  <p>Chỉ hiện receipt do server ghi và khớp hash prompt đã giao. Đây là bằng chứng giao hướng dẫn, không phải bằng chứng model đã gọi skill, hoàn tất task hay nghiệm thu.</p>
+  {% if deliveries %}
+  <div class="table-scroll"><table><thead><tr><th>Skill</th><th>Repository / Agent</th><th>Session</th><th>Trạng thái session</th><th>Giao lúc</th><th>Lý do / hash</th></tr></thead><tbody>
+  {% for d in deliveries %}
+  <tr><td><b>{{d.skill_id}}</b><br><small>v{{d.skill_version}}</small><br><small>Đã giao hướng dẫn</small></td>
+  <td>{{d.repo_name}}<br><small>{{d.agent}}</small></td>
+  <td><a href="/workspaces/{{d.workspace_id}}/sessions/{{d.session_id}}">#{{d.session_id}}</a><br><small>Workspace #{{d.workspace_id}}</small></td>
+  <td>{{d.session_status}}<br><small>Không phải trạng thái skill</small></td>
+  <td>{{d.delivered_at}}</td><td>{{d.match_reason}}<br><small title="{{d.prompt_sha256}}">Prompt {{d.prompt_sha256[:12]}}</small><br><small title="{{d.source_sha256}}">Skill {{d.source_sha256[:12]}}</small></td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}
+  <div class="empty-state"><h4>Chưa có receipt giao skill được xác minh</h4><p>Session cũ, dữ liệu thiếu hoặc các task chưa qua pilot không được tính.</p></div>
+  {% endif %}
+  <p><small>V1 chỉ theo dõi Builder trên service này. Chưa quan sát được native skill execution, node từ Terminal MCP hoặc kết quả skill trên toàn fleet.</small></p>
+</section>
+{% endblock %}

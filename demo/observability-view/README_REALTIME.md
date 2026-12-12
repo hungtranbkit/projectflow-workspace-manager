@@ -195,3 +195,36 @@ No private task titles or internal session IDs are exposed.
 Deployment rule: land both backend and JS client together, restart only the
 read-only ProjectFlow SSE user service, and verify real mobile SSE evidence.
 This source change alone is not evidence that production was deployed.
+
+## Grouped RUNNING view (2 Dec 2026)
+
+The session list is grouped so a viewer can see at a glance what is running
+where. This is presentation only: the SSE payload, privacy allowlist, task
+inference and backend are unchanged (FEAT-PUBLIC-LIVE-PROOF, REQ-PLP-004).
+
+- Default view is still `Đang hoạt động` (RUNNING_VERIFIED + BUSY_UNVERIFIED +
+  STALLED), now grouped by the published `project` field. A session name never
+  moves a row to another project.
+- Group selector `Nhóm theo`: Dự án (default) / Node / Agent.
+- Each group heading shows its complete filtered count, plus separate pills for
+  verified progress (`Có tiến triển`) and CLI busy (`CLI bận`). STALLED rows get
+  a separate warning line and are never counted as progress. In `Tất cả` the
+  other states are listed per group (chờ nhập / bị chặn / IDLE / chưa xác minh).
+- Group order: groups with active work first (more verified, then more busy,
+  then more stalled), then by name. The unknown bucket is always last
+  (`Chưa phân loại` for projects, `Khác` for agents).
+- Row order inside a group: evidence state rank, then the checkpoint time
+  (verified rows only), then the public activity bucket, then the opaque
+  `session` alias when one exists. `Session NN` is only a last-resort tiebreak
+  within one snapshot; it is not a stable identity.
+- Active rows are never paginated. The 24-row page and `Xem thêm` apply only to
+  idle, waiting, blocked and unverified rows. A partly shown group says
+  `Đang hiển thị x/y`. The note discloses unreachable nodes, and also says when
+  the public snapshot holds fewer items than `open`.
+- Tests: `node test_live_session_groups.cjs` (shuffled input, >24 active, counts
+  and filters, empty, partial, SSE update, accessibility, privacy) and
+  `node test_live_sse_client.cjs`.
+- Real-browser QA must load the page under the Pages origin, because the SSE
+  CORS policy only allows `https://hungtranbkit.github.io`. Before a deploy,
+  route the candidate files under that URL in Playwright. Requests to the
+  stream itself stay read-only.

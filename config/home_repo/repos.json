@@ -1,0 +1,13 @@
+{
+  "$comment": "Home Repo registry: repositories that consume the shared ProjectFlow Home bundle. PUBLIC entries only. Private repositories and machine-local paths go in the local overlay ~/.config/projectflow-home/repos.local.json (or PROJECTFLOW_HOME_REPOS_LOCAL), never in this file. 'automation' must agree with config/governance/policy.json (merge_scope / read_only). extra_deny can only ADD restrictions to home/policies.",
+  "schema_version": 1,
+  "repositories": [
+    {"id": "projectflow-workspace-manager", "github": "hungtranbkit/projectflow-workspace-manager", "default_branch": "main", "channel": "stable", "automation": "merge_scope", "extra_deny": []},
+    {"id": "terminal-mcp", "github": "hungtranbkit/terminal-mcp", "default_branch": "main", "channel": "stable", "automation": "pr_only", "extra_deny": ["restart-production-controller"]},
+    {"id": "mesflow", "github": "hungtranbkit/mesflow", "default_branch": "main", "channel": "stable", "automation": "read_only", "extra_deny": ["automation-merge"]},
+    {"id": "mesflow-esp32-kiosk", "github": "hungtranbkit/mesflow-esp32-kiosk", "default_branch": "main", "channel": "stable", "automation": "read_only", "extra_deny": ["automation-merge", "flash-without-owner-approval"]},
+    {"id": "mesflow-qa-center", "github": "hungtranbkit/mesflow-qa-center", "default_branch": "main", "channel": "stable", "automation": "read_only", "extra_deny": ["automation-merge"]},
+    {"id": "mesflow-agent", "github": "hungtranbkit/mesflow-agent", "default_branch": "main", "channel": "stable", "automation": "read_only", "extra_deny": ["automation-merge"]},
+    {"id": "mesflow-workspace", "github": "hungtranbkit/mesflow-workspace", "default_branch": "main", "channel": "stable", "automation": "read_only", "extra_deny": ["automation-merge"]}
+  ]
+}

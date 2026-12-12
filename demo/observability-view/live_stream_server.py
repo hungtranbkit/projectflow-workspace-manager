@@ -173,15 +173,19 @@ def detailed_snapshot(nodes_db: Path, sessions_db: Path, now=None, monitor=None)
             else:
                 summary["task_hint"] = title
                 summary["task_source"] = "trusted_task_label"
-        # With authenticated node monitoring, only a new output delta is an
-        # execution activity signal. A registry heartbeat is never progress.
+        # Generic terminal content changes are activity signals, never
+        # task checkpoints or proof of code progress.
         if monitor is not None:
-            age = (_age_seconds(proof.get("checkpoint_at"), now)
-                   if proof and proof.get("evidence") == "terminal_output_delta" else None)
+            activity_at = None
+            if proof and proof.get("evidence") == "terminal_content_delta":
+                activity_at = proof.get("activity_at")
+            elif proof and proof.get("evidence") == "terminal_output_delta":
+                activity_at = proof.get("checkpoint_at")
+            age = _age_seconds(activity_at, now)
             if proof and proof.get("agent_type") in AGENT_TYPES:
                 agent = proof["agent_type"]
             if age is not None:
-                summary["last_activity_at"] = proof["checkpoint_at"]
+                summary["last_activity_at"] = activity_at
         else:
             age = _age_seconds(row["last_activity_at"], now)
         if age is not None and age <= 300:

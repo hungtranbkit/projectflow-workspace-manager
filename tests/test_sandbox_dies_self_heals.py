@@ -14,6 +14,8 @@ import subprocess
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task
+
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
 
@@ -49,6 +51,7 @@ def test_reconcile_detects_a_container_killed_outside_projectflow(client, git_re
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-dies"][0]["id"]
     client.post("/api/tasks", data={"title": "Sandbox dies mid-run"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Sandbox dies mid-run")
     client.post(f"/api/tasks/{tid}/select")
 
     w = create_task_workspace(client, tid, rid)
@@ -86,6 +89,7 @@ def test_reconcile_leaves_a_genuinely_healthy_sandbox_running(client, git_repo, 
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-healthy"][0]["id"]
     client.post("/api/tasks", data={"title": "Sandbox stays healthy"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Sandbox stays healthy")
     client.post(f"/api/tasks/{tid}/select")
 
     w = create_task_workspace(client, tid, rid)

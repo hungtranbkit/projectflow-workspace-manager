@@ -11,8 +11,11 @@ class Element{
 const ids=["live-panel","live-health","live-time","live-nodes","live-open","live-signal",
  "live-one-minute","live-acceptance","live-ttl","live-transport","live-message",
  "live-node-list","live-sessions","live-sessions-note","live-projects","live-changes","live-refresh",
- "live-active-count","live-running-count","live-running-note","live-task-coverage","live-state-filters","live-show-more"];
+ "live-active-count","live-running-count","live-running-note","live-task-coverage","live-state-filters","live-show-more","live-group-by"];
 const els=Object.fromEntries(ids.map(i=>[i,new Element(i)]));
+// Cards now live inside per-group lists; flatten them in display order.
+const cards=()=>els["live-sessions"].children.flatMap(c=>c.className.startsWith("session-group")
+  ?c.children.find(x=>x.className.includes("session-group-list")).children:[c]);
 const document={hidden:false,listeners:{},getElementById:i=>{assert.ok(els[i],"missing DOM #"+i);return els[i]},
  createElement:type=>new Element(type),addEventListener(k,f){this.listeners[k]=f;}};
 let source;
@@ -69,15 +72,15 @@ assert.equal(els["live-ttl"].textContent,"UNKNOWN");
 assert.equal(els["live-panel"].dataset.health,"fresh");
 assert.equal(els["live-node-list"].children.length,2);
 assert.equal(els["live-active-count"].textContent,"0");
-assert.equal(els["live-sessions"].children.length,1,"empty active list should show a useful explanation");
-assert.ok(els["live-sessions"].children[0].textContent.includes("chọn Tất cả"));
+assert.equal(cards().length,1,"empty active list should show a useful explanation");
+assert.ok(cards()[0].textContent.includes("chọn Tất cả"));
 const activeButton=els["live-state-filters"].children.find(b=>b.textContent.startsWith("Đang hoạt động"));
 assert.ok(activeButton&&activeButton.attributes["aria-pressed"]==="true","active view must be selected by default");
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Tất cả")).events.click();
-assert.equal(els["live-sessions"].children.length,2);
-assert.ok(els["live-sessions"].children[0].children.some(x=>x.textContent.includes("Sửa lỗi giới hạn và chuyển tiếp ảnh")));
+assert.equal(cards().length,2);
+assert.ok(cards().some(c=>c.children.some(x=>x.textContent.includes("Sửa lỗi giới hạn và chuyển tiếp ảnh"))));
 assert.ok(els["live-projects"].children.length>=3);
-assert.ok(els["live-sessions"].children[0].children.some(x=>x.textContent.includes("chưa xác minh RUNNING")));
+assert.ok(cards()[0].children.some(x=>x.textContent.includes("chưa xác minh RUNNING")));
 assert.ok(els["live-transport"].textContent.includes("SSE"));
 const named=enrich(values());
 named.nodes.items[0].label="hp-linux";
@@ -91,7 +94,7 @@ assert.ok(els["live-task-coverage"].textContent.includes("1/3"));
 assert.ok(els["live-task-coverage"].textContent.includes("2/3"));
 assert.equal(els["live-node-list"].children[0].children[0].textContent,"hp-linux");
 assert.equal(els["live-node-list"].children[1].children[0].textContent,"m910");
-assert.equal(els["live-sessions"].children[0].children[1].textContent.includes("hp-linux"),true);
+assert.ok(cards().some(c=>c.children[1].textContent.includes("hp-linux")),"card context shows the public node name");
 // Node cards are ranked by current connection status, never registry order.
 const ordered=enrich(values());
 const makeNode=(label,status)=>({...ordered.nodes.items[0],label,status});
@@ -118,15 +121,15 @@ verified.sessions.items[1].last_checkpoint_at=new Date().toISOString();
 source.emit("status",verified);
 assert.equal(els["live-running-count"].textContent,"1");
 assert.equal(els["live-active-count"].textContent,"1");
-assert.equal(els["live-sessions"].children[0].children[0].children[0].textContent,
+assert.equal(cards()[0].children[0].children[0].textContent,
   "projectflow-observability-20261120","verified RUNNING must sort first");
 const runningButton=els["live-state-filters"].children.find(b=>b.textContent.startsWith("Có tiến triển"));
 assert.ok(runningButton);
 runningButton.events.click();
-assert.equal(els["live-sessions"].children.length,1,"RUNNING filter must hide unverified cards");
+assert.equal(cards().length,1,"RUNNING filter must hide unverified cards");
 const allButton=els["live-state-filters"].children.find(b=>b.textContent.startsWith("Tất cả"));
 allButton.events.click();
-assert.equal(els["live-sessions"].children.length,2);
+assert.equal(cards().length,2);
 const observed=enrich(values());
 observed.sessions.items[0].execution_state="IDLE";
 observed.sessions.items[0].evidence="node_observed";
@@ -139,9 +142,9 @@ observed.sessions.items[1].last_checkpoint_at=new Date().toISOString();
 observed.sessions.proven_running=1;
 source.emit("status",observed);
 assert.equal(els["live-running-count"].textContent,"1");
-assert.ok(els["live-sessions"].children[0].children.some(x=>
+assert.ok(cards()[0].children.some(x=>
   x.textContent.includes("Đã quan sát nội dung terminal thay đổi")));
-assert.ok(els["live-sessions"].children[1].children.some(x=>
+assert.ok(cards()[1].children.some(x=>
   x.textContent.includes("Task được gắn gần nhất: Hoàn thiện giám sát hoạt động agent")));
 const uiProof=enrich(values());
 uiProof.sessions.items[1].execution_state="BUSY_UNVERIFIED";
@@ -151,17 +154,18 @@ uiProof.sessions.proven_running=0;
 source.emit("status",uiProof);
 assert.equal(els["live-running-count"].textContent,"0");
 assert.equal(els["live-active-count"].textContent,"1");
+assert.ok(els["live-node-list"].children[0].children.some(x=>x.textContent.includes("RUNNING/chờ nền 1 · Có tiến triển 0")));
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Đang hoạt động")).events.click();
-assert.equal(els["live-sessions"].children.length,1,
+assert.equal(cards().length,1,
   "busy session must remain visible with the default active filter even without verified progress");
-assert.ok(els["live-sessions"].children[0].children[0].children[1].textContent.includes("RUNNING · CLI đang thực thi"));
+assert.ok(cards()[0].children[0].children[1].textContent.includes("RUNNING · CLI đang thực thi"));
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Tất cả")).events.click();
-assert.ok(els["live-sessions"].children[0].children.some(x=>
+assert.ok(cards()[0].children.some(x=>
   x.textContent.includes("Claude/Codex đang thực thi một lượt lệnh")));
 const busyButton=els["live-state-filters"].children.find(b=>b.textContent.startsWith("CLI bận/chờ nền"));
 assert.ok(busyButton);
 busyButton.events.click();
-assert.equal(els["live-sessions"].children.length,1);
+assert.equal(cards().length,1);
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Tất cả")).events.click();
 const gitBusy=enrich(values());
 gitBusy.sessions.items[1].execution_state="BUSY_UNVERIFIED";
@@ -170,7 +174,7 @@ gitBusy.sessions.items[1].evidence="agent_ui_busy";
 gitBusy.sessions.items[1].git_dirty=true;
 gitBusy.sessions.proven_running=0;
 source.emit("status",gitBusy);
-const dirtyCard=els["live-sessions"].children[0];
+const dirtyCard=cards()[0];
 assert.ok(dirtyCard.children.some(x=>x.textContent.includes("Git có thay đổi chưa commit")));
 assert.ok(dirtyCard.children.some(x=>x.textContent.includes("chưa chứng minh agent")));
 const illegalDirty=enrich(values());
@@ -185,11 +189,11 @@ stalled.sessions.items[1].task_hint="Đối chiếu độ chính xác giao diệ
 stalled.sessions.items[1].project="ProjectFlow";
 source.emit("status",stalled);
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Đang hoạt động")).events.click();
-assert.equal(els["live-sessions"].children.length,1,
+assert.equal(cards().length,1,
   "stalled background session must be visible in active overview with a warning");
-assert.ok(els["live-sessions"].children[0].children[0].children[1].textContent.includes("nghi kẹt"));
+assert.ok(cards()[0].children[0].children[1].textContent.includes("nghi kẹt"));
 els["live-state-filters"].children.find(b=>b.textContent.startsWith("Tất cả")).events.click();
-const stalledCard=els["live-sessions"].children[0];
+const stalledCard=cards()[0];
 assert.ok(stalledCard.children.some(x=>x.textContent.includes("Nhãn task được gắn không khớp")));
 assert.ok(stalledCard.children.some(x=>x.textContent.includes("Tiến trình nền chờ trên 15 phút")));
 const fullScreen=enrich(values());
@@ -199,7 +203,7 @@ fullScreen.sessions.items[1].evidence="terminal_screen_delta";
 fullScreen.sessions.items[1].last_checkpoint_at=new Date().toISOString();
 fullScreen.sessions.proven_running=1;
 source.emit("status",fullScreen);
-assert.ok(els["live-sessions"].children[0].children.some(x=>
+assert.ok(cards()[0].children.some(x=>
   x.textContent.includes("Toàn màn hình terminal thay đổi")));
 const safeWork=enrich(values());
 safeWork.sessions.items[1].execution_state="RUNNING_VERIFIED";
@@ -211,7 +215,7 @@ safeWork.sessions.items[1].recent_actions=[
 ];
 safeWork.sessions.proven_running=1;
 source.emit("status",safeWork);
-const safeCard=els["live-sessions"].children[0];
+const safeCard=cards()[0];
 const safeRows=safeCard.children.find(x=>x.className==="session-activity-hints");
 assert.ok(safeRows,"Running card must show filtered activity hints");
 assert.equal(safeRows.children.length,3,"Heading + two safe action labels");
@@ -246,12 +250,12 @@ many.sessions.coverage={covered_nodes:["hp-linux","m910"],unreachable_nodes:["ne
 many.nodes.items[0].open_sessions=29;
 many.nodes.items[1].open_sessions=1;
 source.emit("status",many);
-assert.equal(els["live-sessions"].children.length,24,"mobile starts with at most 24 cards");
+assert.equal(cards().length,24,"mobile starts with at most 24 cards");
 assert.equal(els["live-show-more"].hidden,false);
 assert.ok(els["live-show-more"].textContent.includes("6 phiên"));
 assert.ok(els["live-message"].textContent.includes("2 node"));
 els["live-show-more"].onclick();
-assert.equal(els["live-sessions"].children.length,30);
+assert.equal(cards().length,30);
 assert.equal(els["live-show-more"].hidden,true);
 const changed=enrich(values());changed.sessions.open=4;changed.nodes.items[0].open_sessions=3;
 source.emit("status",changed);
@@ -262,4 +266,15 @@ assert.equal(els["live-panel"].dataset.health,"unknown");
 assert.equal(els["live-acceptance"].textContent,"UNKNOWN");
 assert.equal(els["live-open"].textContent,"—");
 assert.ok(!js.includes("fetch('/dashboard") && !js.includes("launch_command") && !js.includes("auth_token_ref"));
+const contentDelta=enrich(values());
+contentDelta.sessions.items[1].execution_state="BUSY_UNVERIFIED";
+contentDelta.sessions.items[1].running_verified=null;
+contentDelta.sessions.items[1].evidence="terminal_content_delta";
+contentDelta.sessions.items[1].last_activity_at=new Date().toISOString();
+contentDelta.sessions.proven_running=0;
+source.emit("status",contentDelta);
+els["live-state-filters"].children.find(b=>b.textContent.startsWith("Đang hoạt động")).events.click();
+assert.equal(els["live-active-count"].textContent,"1");
+assert.equal(els["live-running-count"].textContent,"0");
+assert.ok(cards()[0].children[0].children[1].textContent.includes("Nội dung terminal thay đổi"));
 console.log("LIVE_SSE_CLIENT_PASS stream detail, degraded, UNKNOWN, change history, secret-safe DOM");

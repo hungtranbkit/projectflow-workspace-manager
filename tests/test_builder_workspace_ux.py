@@ -10,6 +10,7 @@ import time
 import pytest
 
 from app.launchers import AgentLauncher
+from tests.workspace_contract import workspace_contract
 
 
 def register(client, repo, name):
@@ -18,7 +19,7 @@ def register(client, repo, name):
 
 
 def create_task(client, title, rid, agent="codex", risk="LOW"):
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return int(r.headers["location"].split("/")[-1])
 

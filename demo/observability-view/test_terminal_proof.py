@@ -16,7 +16,7 @@ def test_live_output_must_change_to_verify_running():
                                    task_reader=lambda *args: None)
     rows = [{"node_id": "hp-linux", "session_name": "projectflow-observability-01"}]
     now = datetime(2026, 11, 21, 10, 0, tzinfo=timezone.utc)
-    assert monitor.snapshot(rows, now=now) == {}
+    assert monitor.snapshot(rows, now=now)[("hp-linux", "projectflow-observability-01")]["state"] == "BUSY_UNVERIFIED"
     clock[0] += 2
     output[0] = "reading\nwriting"
     current = monitor.snapshot(rows, now=now + timedelta(seconds=2))
@@ -25,7 +25,7 @@ def test_live_output_must_change_to_verify_running():
     assert info["evidence"] == "terminal_output_delta"
     assert "last_output" not in json.dumps(list(current.values()))
     clock[0] += 50
-    assert monitor.snapshot(rows, now=now + timedelta(seconds=60)) == {}
+    assert monitor.snapshot(rows, now=now + timedelta(seconds=60))[("hp-linux", "projectflow-observability-01")]["state"] == "BUSY_UNVERIFIED"
 
 
 def test_stale_output_and_idle_are_not_running():
@@ -37,9 +37,9 @@ def test_stale_output_and_idle_are_not_running():
                                    task_reader=lambda *args: None)
     row = [{"node_id": "hp-linux", "session_name": "projectflow-agent-1"}]
     now = datetime(2026,11,21,10,tzinfo=timezone.utc)
-    assert monitor.snapshot(row, now=now) == {}
+    assert monitor.snapshot(row, now=now)[("hp-linux", "projectflow-agent-1")]["state"] == "BUSY_UNVERIFIED"
     clock[0] += 2
-    assert monitor.snapshot(row, now=now + timedelta(seconds=2)) == {}
+    assert monitor.snapshot(row, now=now + timedelta(seconds=2))[("hp-linux", "projectflow-agent-1")]["state"] == "BUSY_UNVERIFIED"
     value["state"] = "IDLE"
     clock[0] += 2
     result = monitor.snapshot(row, now=now + timedelta(seconds=4))
@@ -94,12 +94,15 @@ def test_unknown_foreground_with_real_output_delta_is_verified():
     state["last_output"] = "one\ntwo"
     result = monitor.snapshot(row, now=now + timedelta(seconds=2))
     assert result[("hp-linux","projectflow-active-foreground")]["state"] == "RUNNING_VERIFIED"
-    # The exact same output pattern does NOT prove a foreground execution
-    # when the trusted node reports a shell prompt/unknown.
+    # Generic changes are still activity, but cannot prove progress when
+    # the trusted node reports a shell/unknown foreground.
     state["reason"] = "current command is 'bash'; activity age is old"
     state["last_output"] = "one\ntwo\nthree"
     clock[0] += 2
-    assert monitor.snapshot(row, now=now + timedelta(seconds=4)) == {}
+    result = monitor.snapshot(row, now=now + timedelta(seconds=4))[("hp-linux","projectflow-active-foreground")]
+    assert result["state"] == "BUSY_UNVERIFIED"
+    assert result["evidence"] == "terminal_content_delta"
+    assert "checkpoint_at" not in result
 
 
 def test_session_recreated_with_same_name_cannot_reuse_execution_proof():
@@ -111,7 +114,7 @@ def test_session_recreated_with_same_name_cannot_reuse_execution_proof():
     row = [{"node_id": "hp-linux", "session_name": "projectflow-proof",
             "stable_session_id": "instance-one", "generation": 1}]
     at = datetime(2026, 11, 21, 10, tzinfo=timezone.utc)
-    assert monitor.snapshot(row, now=at) == {}
+    assert monitor.snapshot(row, now=at)[("hp-linux", "projectflow-proof")]["state"] == "BUSY_UNVERIFIED"
     clock[0] += 2
     step["last_output"] = "first-second"
     assert monitor.snapshot(row, now=at + timedelta(seconds=2))[
@@ -119,7 +122,7 @@ def test_session_recreated_with_same_name_cannot_reuse_execution_proof():
     # Restart with the SAME output and name but a different instance.
     row[0]["stable_session_id"] = "instance-two"
     clock[0] += 2
-    assert monitor.snapshot(row, now=at + timedelta(seconds=4)) == {}
+    assert monitor.snapshot(row, now=at + timedelta(seconds=4))[("hp-linux", "projectflow-proof")]["state"] == "BUSY_UNVERIFIED"
     # A new output event in instance two is now fresh evidence.
     step["last_output"] = "first-second-third"
     clock[0] += 2
@@ -129,7 +132,7 @@ def test_session_recreated_with_same_name_cannot_reuse_execution_proof():
     # generation changes; old proof must not cross that boundary.
     row[0]["generation"] = 2
     clock[0] += 2
-    assert monitor.snapshot(row, now=at + timedelta(seconds=8)) == {}
+    assert monitor.snapshot(row, now=at + timedelta(seconds=8))[("hp-linux", "projectflow-proof")]["state"] == "BUSY_UNVERIFIED"
 
 
 def test_idle_clears_old_output_baseline():
@@ -151,7 +154,7 @@ def test_idle_clears_old_output_baseline():
         ("hp-linux", "projectflow-proof")]["state"] == "IDLE"
     step["state"] = "RUNNING"
     clock[0] += 2
-    assert monitor.snapshot(row, now=at + timedelta(seconds=6)) == {}
+    assert monitor.snapshot(row, now=at + timedelta(seconds=6))[("hp-linux", "projectflow-proof")]["state"] == "BUSY_UNVERIFIED"
 
 
 def test_remote_node_never_inherits_hp_local_task_label(tmp_path):
@@ -407,15 +410,15 @@ def test_screen_digest_source_change_does_not_manufacture_progress():
                                   task_reader=lambda *_a: None)
     rows=[{"node_id":"hp-linux","session_name":"projectflow-source-switch"}]
     now=datetime(2026,11,22,8,30,tzinfo=timezone.utc)
-    assert monitor.snapshot(rows,now=now)=={}
+    assert monitor.snapshot(rows, now=now)[("hp-linux", "projectflow-source-switch")]["state"] == "BUSY_UNVERIFIED"
     tick[0]+=2
     digest[0]=None
-    assert monitor.snapshot(rows,now=now+timedelta(seconds=2))=={}
+    assert monitor.snapshot(rows, now=now+timedelta(seconds=2))[("hp-linux", "projectflow-source-switch")]["state"] == "BUSY_UNVERIFIED"
     tick[0]+=2
-    assert monitor.snapshot(rows,now=now+timedelta(seconds=4))=={}
+    assert monitor.snapshot(rows, now=now+timedelta(seconds=4))[("hp-linux", "projectflow-source-switch")]["state"] == "BUSY_UNVERIFIED"
     tick[0]+=2
     digest[0]=hashlib.sha256(b"upper pane static").digest()
-    assert monitor.snapshot(rows,now=now+timedelta(seconds=6))=={}
+    assert monitor.snapshot(rows, now=now+timedelta(seconds=6))[("hp-linux", "projectflow-source-switch")]["state"] == "BUSY_UNVERIFIED"
 
 
 def test_idle_redrawing_screen_never_counts_as_running():
@@ -584,3 +587,114 @@ def test_authenticated_git_dirty_projects_only_boolean_without_private_metadata(
     another = TerminalProofMonitor(lambda *_: status.copy(), interval=0, task_reader=lambda *_: None)
     observed = another.snapshot([{"node_id":"dell-linux","session_name":"zgh-s7-setup-kit-20261124"}],now=now)
     assert "git_dirty" not in observed[("dell-linux","zgh-s7-setup-kit-20261124")]
+
+
+def test_authenticated_running_survives_missing_agent_metadata_without_screen_proof():
+    status = {"state": "RUNNING", "exists": True, "allowed": True,
+              "reason": "agent CLI busy footer matched 'esc to interrupt'; current command is 'codex'",
+              "last_output": "Working (1m 2s • esc to interrupt)"}
+    class Reader:
+        def __call__(self, *_): return status.copy()
+        def screen_digest(self, *_):
+            raise AssertionError("agent redraw must not be sampled as work proof")
+    clock = [0.]
+    monitor = TerminalProofMonitor(Reader(), interval=1, clock=lambda: clock[0],
+                                   task_reader=lambda *_: None)
+    row = [{"node_id": "hp-linux", "session_name": "esp-wifi-regression"}]
+    at = datetime(2026, 11, 29, 3, tzinfo=timezone.utc)
+    key = ("hp-linux", "esp-wifi-regression")
+    first = monitor.snapshot(row, now=at)[key]
+    assert first["state"] == "BUSY_UNVERIFIED"
+    assert first["agent_type"] == "codex"
+    status["resource"] = {"agent": "codex"}
+    status["last_output"] = "Working (1m 4s • esc to interrupt)"
+    clock[0] += 2
+    assert monitor.snapshot(row, now=at+timedelta(seconds=2))[key]["state"] == "BUSY_UNVERIFIED"
+    status.update(reason="current command is 'codex'; tmux activity age is 4s")
+    clock[0] += 2
+    current = monitor.snapshot(row, now=at+timedelta(seconds=4))[key]
+    assert current["state"] == "BUSY_UNVERIFIED"
+    assert current["evidence"] == "node_observed"
+    assert "checkpoint_at" not in current
+
+
+def test_node_wrapped_codex_busy_not_confused_with_idle_composer():
+    status = {"state": "UNKNOWN", "exists": True, "allowed": True,
+              "reason": "current command is 'node'; activity age is 400s",
+              "last_output": "• Working (1m 2s • esc to interrupt)\n› Ask Codex to do anything\nmodel footer"}
+    clock = [0.]
+    monitor = TerminalProofMonitor(lambda *_: status.copy(), interval=1,
+                                   clock=lambda: clock[0], task_reader=lambda *_: None)
+    rows = [{"node_id": "m910", "session_name": "projectflow-wrapper"}]
+    at = datetime(2026, 11, 29, 3, tzinfo=timezone.utc)
+    key = ("m910", "projectflow-wrapper")
+    assert monitor.snapshot(rows, now=at)[key]["state"] == "BUSY_UNVERIFIED"
+    clock[0] += 2
+    status["last_output"] = "› Ask Codex to do anything\nmodel footer"
+    assert monitor.snapshot(rows, now=at+timedelta(seconds=2)) == {}
+    clock[0] += 2
+    status["last_output"] = "• Working (1m 2s • esc to interrupt)\n? 1 question\nshift + ← to answer\n› Ask Codex to do anything"
+    assert monitor.snapshot(rows, now=at+timedelta(seconds=4)) == {}
+
+
+def test_plain_content_changes_without_agent_metadata_are_running_not_progress():
+    status = {"state": "UNKNOWN", "exists": True, "allowed": True,
+              "last_output": "Đang xử lý đơn hàng 1\n• Working (1s • esc to interrupt)"}
+    clock = [0.]
+    m = TerminalProofMonitor(lambda *_: status.copy(), interval=1, clock=lambda: clock[0],
+                             task_reader=lambda *_: None)
+    row = [{"node_id": "m910", "session_name": "generic-unknown-agent", "generation": 1}]
+    key = ("m910", "generic-unknown-agent")
+    at = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+    assert m.snapshot(row, now=at) == {}
+    clock[0] += 2
+    status["last_output"] = status["last_output"].replace("1s", "3s")
+    assert m.snapshot(row, now=at+timedelta(seconds=2)) == {}
+    clock[0] += 2
+    status["last_output"] = status["last_output"].replace("hàng 1", "hàng 2")
+    info = m.snapshot(row, now=at+timedelta(seconds=4))[key]
+    assert info["state"] == "BUSY_UNVERIFIED"
+    assert info["evidence"] == "terminal_content_delta"
+    assert info["activity_at"] == (at+timedelta(seconds=4)).isoformat(timespec="seconds")
+    assert "checkpoint_at" not in info and "recent_actions" not in info
+    assert "đơn hàng" not in json.dumps(info, ensure_ascii=False)
+    clock[0] += 10
+    assert m.snapshot(row, now=at+timedelta(seconds=14))[key]["activity_at"] == info["activity_at"]
+    clock[0] += 21
+    assert m.snapshot(row, now=at+timedelta(seconds=35)) == {}
+
+
+def test_generic_activity_does_not_survive_wait_idle_or_failed_read():
+    status = {"state": "UNKNOWN", "exists": True, "allowed": True, "last_output": "alpha"}
+    clock = [0.]
+    m = TerminalProofMonitor(lambda *_: status.copy(), interval=1, clock=lambda: clock[0],
+                             task_reader=lambda *_: None)
+    row = [{"node_id": "nec1", "session_name": "generic-activity-clear", "generation": 1}]
+    key = ("nec1", "generic-activity-clear")
+    at = datetime(2026, 11, 29, 12, tzinfo=timezone.utc)
+
+    def sample():
+        clock[0] += 2
+        return m.snapshot(row, now=at+timedelta(seconds=clock[0]))
+
+    assert sample() == {}
+    status["last_output"] = "beta"
+    assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    for state in ("WAITING_INPUT", "IDLE", "BLOCKED"):
+        status.update(state=state, last_output=state+" new content")
+        entry = sample()[key]
+        assert entry["state"] == state
+        assert "activity_at" not in entry
+        status.update(state="UNKNOWN", last_output=state+" first sample")
+        assert sample() == {}
+        status["last_output"] = state+" second sample"
+        assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    status["allowed"] = False
+    assert sample() == {}
+    status.update(allowed=True, last_output="after denied read")
+    assert sample() == {}
+    status["last_output"] = "next sample"
+    assert sample()[key]["state"] == "BUSY_UNVERIFIED"
+    row[0]["generation"] = 2
+    status["last_output"] = "new session content"
+    assert sample() == {}
