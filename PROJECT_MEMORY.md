@@ -59,3 +59,18 @@ Nối thêm vào lịch sử theo ngày. Tóm tắt phát hiện, căn cứ, quy
 - 2026-12-12 · Khởi tạo hồ sơ Git để tiếp tục công việc qua nhiều cuộc trò chuyện. Nguồn ban đầu gồm commit và mẫu PR mở trên GitHub. Cần đối chiếu tiến độ ngoài Git trước khi giao lại việc.
 
 - 2026-12-12 · Quy trình lưu bàn giao đề xuất. Ghi trực tiếp qua GitHub khi đã có đủ bằng chứng. Dùng Terminal MCP khi cần xác minh trạng thái local. Đọc lại bản mới nhất trước khi ghi, kiểm tra SHA và xác minh sau commit. Lưu sau mỗi mốc quan trọng để giảm mất dữ liệu khi phiên bị ngắt. Chưa thiết lập đồng bộ nền.
+
+- 2026-12-12 · Yêu cầu phối hợp nhiều phiên và worktree. Mỗi phiên cần thấy việc đang làm và phần có thể tiếp tục an toàn. Thiết kế dưới đây chưa được triển khai.
+
+## Phối hợp nhiều phiên và worktree
+
+Mọi phiên đọc cùng hồ sơ trên nhánh docs/project-memory-v1 từ remote. Bản trong worktree có thể cũ. Git lưu lịch sử và bảng tổng hợp. Đối chiếu quyền nhận việc ở registry của dự án, không suy ra quyền ghi từ bảng này.
+
+| Task | Owner / phiên | Worktree / nhánh / SHA | Phạm vi ghi | Trạng thái / cập nhật | Bước tiếp / bằng chứng |
+| --- | --- | --- | --- | --- | --- |
+| Điều phối đa phiên | Chưa xác minh | Chưa đối chiếu | Đề xuất tài liệu | Thiết kế 2026-12-12 | Kiểm tra registry và cơ chế nhận việc hiện có |
+
+1. Đọc trạng thái remote, kiểm tra task, owner, worktree, PR và phạm vi thay đổi kể cả module, migration hoặc API dùng chung. Chưa kiểm kê không có nghĩa là đang trống.
+2. Dùng cơ chế nhận việc nguyên tử của hệ thống nếu có. Kiểm tra cả task khác ID nhưng trùng phạm vi. Nếu chưa xác minh quyền ghi, tiếp tục phần độc lập hoặc chỉ đọc. Không tự lấy lại việc chỉ vì phiên im lặng.
+3. Khi thay đổi cập nhật đúng dòng task và nối sự kiện có ID vào lịch sử. Nếu SHA cũ, đọc lại, giữ cập nhật của phiên khác, đối chiếu trạng thái rồi thử lại. Xác minh sau ghi.
+4. Khi bàn giao ghi checkpoint, thay đổi chưa commit, kiểm thử, bước tiếp và xác nhận chuyển hoặc giải phóng quyền theo registry. Giữ dấu vết việc hủy, xóa hoặc thay thế. Với repo công khai chỉ dùng định danh và bằng chứng an toàn để công bố.
