@@ -57,3 +57,5 @@ Nối thêm vào lịch sử theo ngày. Tóm tắt phát hiện, căn cứ, quy
 ## Lịch sử
 
 - 2026-12-12 · Khởi tạo hồ sơ Git để tiếp tục công việc qua nhiều cuộc trò chuyện. Nguồn ban đầu gồm commit và mẫu PR mở trên GitHub. Cần đối chiếu tiến độ ngoài Git trước khi giao lại việc.
+
+- 2026-12-12 · Quy trình lưu bàn giao đề xuất. Ghi trực tiếp qua GitHub khi đã có đủ bằng chứng. Dùng Terminal MCP khi cần xác minh trạng thái local. Đọc lại bản mới nhất trước khi ghi, kiểm tra SHA và xác minh sau commit. Lưu sau mỗi mốc quan trọng để giảm mất dữ liệu khi phiên bị ngắt. Chưa thiết lập đồng bộ nền.
