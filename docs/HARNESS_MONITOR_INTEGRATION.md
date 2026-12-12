@@ -308,7 +308,7 @@ For each fresh, independently checked monitor cycle, distinguish:
 | A business gate passes | Record evidence and advance accepted percentage |
 | Gate % remains flat but useful execution proof exists | Continue current atomic gate work, keep percentage flat; record next independent acceptance test |
 | Two consecutive fresh cycles without accepted gate movement | Diagnose the lowest failed gate and execute one concrete hypothesis/test, without interrupting genuinely progressing agent work |
-| Three consecutive cycles with neither useful execution nor gate delta, missed gate verification appointment, or a child at 12h with no useful delta | Change the authorized *tactic*, not the goal: record evidence-backed reasoning and one smaller independent testable task; no repeat submission, renaming or creating a new worker just to reset a clock |
+| Three consecutive cycles with neither useful execution nor gate delta, a gate verification time recorded in the monitor's own evidence (a `next_check_at` written by a previous verified cycle) that passed with no verification, or a child at 12h with no useful delta | Change the authorized *tactic*, not the goal: record evidence-backed reasoning and one smaller independent testable task; no repeat submission, renaming or creating a new worker just to reset a clock |
 | No authorized alternative or external approval/permission needed | Explicitly enter BLOCKED_EXTERNAL/NO_EXECUTABLE_WORK with exactly one owner action and an event condition for the next check; do not pretend to pivot |
 | Child at 24h or expired | Block new work on that child, reconcile the owned process safely and retain WIP until CLEANED_VERIFIED; never reset TTL or delete uncertain work |
 | Maintenance cleanup monitor with zero eligible sessions | NO_ACTION_REQUIRED; do not count normal quiet operation as project stagnation |
@@ -325,7 +325,7 @@ evidence justifies it. A passive status update is not a correction.
 Choose exactly one **current failed gate → root-cause hypothesis → next atomic
 step → independent DoD → owner/node → verification deadline → source**. Check
 existing Terminal MCP tasks, sessions, worktrees and cleanup before dispatch.
-Max two outstanding children per project (1 implementation, 1 independent QA);
+Max two outstanding children per main goal, the same scope as the guard above (1 implementation, 1 independent QA);
 their immutable TTL is <=24 hours, and pending cleanup still consumes WIP.
 Never call a receipt RUNNING_VERIFIED, nor an agent canary business DONE.
 Owner approvals, user privacy, dirty worktrees, Zalo data/WAL, native devices,
