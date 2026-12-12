@@ -6,11 +6,18 @@ no-docker discipline as test_task_lifecycle_engine.py).
 
 Covers: create-from-one-prompt, structured old tasks still load, risk/
 workflow defaults Normal, advanced fields optional, prompt edit increments
-version, review becomes stale after prompt version changes."""
+version, review becomes stale after prompt version changes.
+
+PR #110 (TaskDispatchGate / ORCH-STD): a Task that gets a Builder Workspace
+must carry an approved spec trace and the seven-section contract, so the
+workspace-creating tests embed their prompt text in a compliant contract
+(tests/workspace_contract.py)."""
 from __future__ import annotations
 import subprocess
 
 import pytest
+
+from tests.workspace_contract import configure_backlog_task, workspace_contract
 
 
 def run(path, *args):
@@ -40,6 +47,14 @@ SAMPLE_PROMPT = (
 )
 
 
+def contract_fields(title, intent=SAMPLE_PROMPT):
+    """Spec trace + seven-section contract for `title`, with the test's own
+    intent text carried verbatim inside the OBJECTIVE section."""
+    fields = workspace_contract(title)
+    fields["implementation_prompt"] = fields["implementation_prompt"].replace("\n\n## BASELINE", f"\n{intent}\n\n## BASELINE", 1)
+    return fields
+
+
 def test_task_created_from_one_prompt_lands_in_backlog(client, git_repo):
     """No Repository/Agent given -- just a title + prompt -- must land in
     BACKLOG with no branch/worktree/sandbox allocated, same BACKLOG
@@ -63,7 +78,7 @@ def test_create_and_start_with_repository_and_agent(client, git_repo):
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = client.post("/api/tasks/create", data={
-        "title": "Fix default password", "implementation_prompt": SAMPLE_PROMPT,
+        **contract_fields("Fix default password"), "title": "Fix default password",
         "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE",
     }, follow_redirects=False)
     assert r.status_code == 303
@@ -87,7 +102,7 @@ def test_advanced_fields_optional_with_correct_defaults(client, git_repo):
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = client.post("/api/tasks/create", data={
-        "title": "No advanced fields", "implementation_prompt": SAMPLE_PROMPT,
+        **contract_fields("No advanced fields"), "title": "No advanced fields",
         "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE",
     }, follow_redirects=False)
     assert r.status_code == 303
@@ -118,7 +133,7 @@ def test_advanced_workflow_and_additional_repository_honored(client, git_repo):
     register(client, repo, "demo"); register(client, other, "second")
     repos = {r["repo_name"]: r["id"] for r in client.get("/api/repositories").json()}
     r = client.post("/api/tasks/create", data={
-        "title": "Cross-repo via advanced", "implementation_prompt": SAMPLE_PROMPT,
+        **contract_fields("Cross-repo via advanced"), "title": "Cross-repo via advanced",
         "repository_id": repos["demo"], "agent": "claude", "sandbox_profile": "NONE",
         "risk_profile": "high",
         "ws_repository_id": [str(repos["second"])], "ws_agent": ["codex"], "ws_role": ["Firmware"],
@@ -142,12 +157,13 @@ def test_agent_prompt_wraps_users_prompt_verbatim_with_repo_context(client, git_
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = client.post("/api/tasks/create", data={
-        "title": "Prompt fidelity check", "implementation_prompt": SAMPLE_PROMPT,
+        **contract_fields("Prompt fidelity check"), "title": "Prompt fidelity check",
         "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE",
     }, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     t = task(client, tid)
     assert SAMPLE_PROMPT in t["agent_prompt"]  # verbatim, not reworded
+    assert contract_fields("Prompt fidelity check")["implementation_prompt"].strip() in t["agent_prompt"]
     assert "demo" in t["agent_prompt"]
     assert "never touch main directly" in t["agent_prompt"]
 
@@ -171,7 +187,7 @@ def test_review_becomes_stale_after_prompt_version_changes(client, git_repo):
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = client.post("/api/tasks/create", data={
-        "title": "Stale on prompt edit", "implementation_prompt": "initial scope",
+        **contract_fields("Stale on prompt edit", "initial scope"), "title": "Stale on prompt edit",
         "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE",
     }, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
@@ -182,7 +198,7 @@ def test_review_becomes_stale_after_prompt_version_changes(client, git_repo):
     assert r2.status_code == 303
     assert decision(client, tid)["builders"][0]["review_status"] == "PASS"
 
-    client.post(f"/api/tasks/{tid}/prompt", data={"implementation_prompt": "expanded scope -- also handle X"})
+    client.post(f"/api/tasks/{tid}/prompt", data={"implementation_prompt": contract_fields("Stale on prompt edit", "expanded scope -- also handle X")["implementation_prompt"]})
     d = decision(client, tid)
     assert d["builders"][0]["review_status"] == "STALE"
     assert d["next_action"]["action"] == "START_REVIEW"
@@ -207,5 +223,12 @@ def test_structured_old_task_still_loads(client, git_repo):
     assert "old-style goal" in page
     assert "Implementation Brief" in page  # legacy form still shown, not the new prompt box
 
+    # ORCH-STD rejects incomplete legacy content: the structured brief alone
+    # no longer satisfies the dispatch gate, so the Task asks for its contract.
     d = decision(client, tid)
-    assert d["next_action"]["action"] == "CREATE_BUILDER_WORKSPACE"  # brief_complete() is True via the legacy path
+    assert d["next_action"]["action"] == "COMPLETE_TASK_CONTRACT"
+
+    configure_backlog_task(client, tid, "Legacy structured task")
+    assert task(client, tid)["brief_goal"] == "old-style goal"  # legacy fields survive the upgrade
+    d = decision(client, tid)
+    assert d["next_action"]["action"] == "CREATE_BUILDER_WORKSPACE"

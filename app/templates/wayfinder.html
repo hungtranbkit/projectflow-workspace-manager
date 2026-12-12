@@ -1,0 +1,52 @@
+{% extends 'base.html' %}
+{% block title %}Wayfinder · bản đồ blocker{% endblock %}
+{% block header_action %}<a class="ghost button" href="/skills/wayfinder">Làm mới</a> <a href="/skills">Plugins &amp; Skills</a>{% endblock %}
+{% block content %}
+<section class="panel">
+  <h3>Wayfinder (dry-run, chỉ đọc)</h3>
+  <p class="info">Bản đồ Wayfinder dựng lại từ issue tracker hiện có. Không ghi vào GitHub, không tạo issue con, không dispatch. Tắt bằng cách bỏ {{flag}} khỏi cấu hình service (rollback).</p>
+  {% if not plan %}
+  <div class="empty-state" id="wayfinder-empty"><h4>Chưa có snapshot hợp lệ</h4>
+  <p>Chạy <code>python scripts/wayfinder_dry_run.py --repo &lt;owner/repo&gt; --issue &lt;n&gt; --state-dir &lt;state dir của service&gt;</code>. Snapshot sai hash hoặc sai schema bị từ chối, không suy đoán.</p></div>
+  {% else %}
+  <div class="facts" id="wayfinder-facts">
+    <div><small>Tracker</small><b>{% if plan.source.url and plan.source.url.startswith('https://github.com/') %}<a href="{{plan.source.url}}" rel="noopener noreferrer">{{plan.source.repository}} #{{plan.source.issue}}</a>{% else %}{{plan.source.repository}} #{{plan.source.issue}}{% endif %}</b></div>
+    <div><small>Tổng / đã quyết</small><b>{{plan.counts.total}} / {{plan.counts.closed}}</b></div>
+    <div><small>Frontier (mở, không bị chặn)</small><b id="wayfinder-frontier-count">{{plan.counts.frontier}}</b></div>
+    <div><small>Bị chặn</small><b>{{plan.counts.blocked}}</b></div>
+    <div><small>Cạnh phụ thuộc</small><b>{{plan.counts.edges}}</b></div>
+    <div><small>Toàn vẹn</small><b>{{'OK' if plan.integrity.ok else 'LỖI'}}</b></div>
+  </div>
+  {% if not plan.integrity.ok %}<div class="warning" id="wayfinder-withheld">Frontier bị giữ lại, không đánh giá dispatch. Toàn vẹn không đạt: thiếu {{plan.integrity.missing|join(', ') or '-'}}, thừa {{plan.integrity.unexpected|join(', ') or '-'}}, trùng {{plan.integrity.duplicates|join(', ') or '-'}}, vòng {{plan.cycles|length}}.</div>{% endif %}
+  {% if plan.overlay and plan.overlay.edges_rejected %}<div class="warning">{{plan.overlay.edges_rejected|length}} cạnh overlay bị từ chối (trích dẫn không còn trong issue).</div>{% endif %}
+  <p><small>Nguồn: body SHA-256 <span title="{{plan.source.body_sha256}}">{{plan.source.body_sha256[:12]}}</span> · lấy lúc {{plan.source.fetched_at}} · issue cập nhật {{plan.source.issue_updated_at or 'không rõ'}} · adapter {{plan.adapter_version}} · upstream {{plan.upstream.repository}}@{{(plan.upstream.commit or '')[:12]}} ({{plan.upstream.license}})</small></p>
+  <p><small>Dispatch gate: <b id="wayfinder-gate">{{plan.dispatch.gate}}</b>. Ticket Wayfinder là quyết định, không phải task code; gate từ chối là kết quả đúng.</small></p>
+  {% endif %}
+</section>
+{% if plan %}
+<section class="panel">
+  <h3>Đồ thị ticket</h3>
+  <div class="table-scroll"><table id="wayfinder-tickets"><thead><tr><th>Ticket</th><th>Trạng thái</th><th>Ưu tiên</th><th>Chờ</th><th>Dispatch gate</th><th>Lane / dòng</th></tr></thead><tbody>
+  {% for t in plan.tickets %}
+  <tr data-ticket="{{t.id}}" data-state="{{t.state}}"><td><b>{{t.title}}</b><br><small>{{t.id}}{% if t.alias %} · {{t.alias}}{% endif %} · {{t.section or ''}}</small></td>
+  <td>{{ {'decided':'Đã quyết','frontier':'Frontier','blocked':'Bị chặn','cycle':'Vòng phụ thuộc','withheld':'Tạm giữ (toàn vẹn lỗi)'}[t.state] }}</td>
+  <td>{{t.priority}}{% if t.priority_note %}<br><small>{{t.priority_note}}</small>{% endif %}</td>
+  <td>{{t.waiting_on|join(', ') or '-'}}</td>
+  <td>{% set d = plan.dispatch.results.get(t.id) %}{% if d %}{{'READY' if d.ready else 'Không dispatch'}}<br><small>{{d.code}}</small>{% else %}-{% endif %}</td>
+  <td><small>{{t.lane}}</small><br><small>dòng {{t.line}}</small></td></tr>
+  {% endfor %}
+  </tbody></table></div>
+</section>
+<section class="panel">
+  <h3>Nguồn gốc cạnh phụ thuộc</h3>
+  <div class="table-scroll"><table id="wayfinder-edges"><thead><tr><th>Ticket</th><th>Bị chặn bởi</th><th>Cơ sở</th><th>Bằng chứng</th></tr></thead><tbody>
+  {% for e in plan.edges %}<tr><td>{{e.ticket}}</td><td>{{e.blocked_by}}</td><td>{{e.basis}}</td><td><small>{{e.evidence}}{% if e.rationale %} · {{e.rationale}}{% endif %}</small></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if plan.unresolved_references %}<p><small>Tham chiếu chưa giải: {% for u in plan.unresolved_references %}{{u.ticket}}→{{u.reference}} {% endfor %}</small></p>{% endif %}
+</section>
+<section class="panel">
+  <h3>Bản đồ Wayfinder (Markdown)</h3>
+  <pre id="wayfinder-map">{{plan.map_markdown}}</pre>
+</section>
+{% endif %}
+{% endblock %}

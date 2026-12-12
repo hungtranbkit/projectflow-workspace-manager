@@ -9,6 +9,8 @@ from urllib.parse import urlencode
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task, workspace_contract
+
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
 
@@ -40,6 +42,12 @@ def post_multi(client, url, pairs, **kw):
     return client.post(url, content=body, headers={"content-type": "application/x-www-form-urlencoded"}, follow_redirects=kw.get("follow_redirects", True))
 
 
+def contract_pairs(title):
+    """Seven-section Implementation Prompt + approved Spec link form
+    fields the dispatch gate requires for a Task created with workspaces."""
+    return list(workspace_contract(title).items())
+
+
 def wait_agent_tests(client, wid, timeout=20):
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -62,7 +70,7 @@ def test_new_task_creates_at_least_one_agent_workspace_with_real_branch_and_work
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Fix kiosk session"), ("description", "d"),
+        ("title", "Fix kiosk session"), *contract_pairs("Fix kiosk session"), ("description", "d"),
         ("ws_repository_id", str(rid)), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", ""),
     ], follow_redirects=False)
     assert r.status_code == 303
@@ -90,7 +98,7 @@ def test_task_can_have_multiple_workspaces_across_multiple_repos(client, git_rep
     repos = {r["repo_name"]: r["id"] for r in client.get("/api/repositories").json()}
 
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Cross-repo task"), ("description", ""),
+        ("title", "Cross-repo task"), *contract_pairs("Cross-repo task"), ("description", ""),
         ("ws_repository_id", str(repos["backend"])), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", ""),
         ("ws_repository_id", str(repos["firmware"])), ("ws_agent", "codex"), ("ws_role", "Firmware"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "NONE"),
     ], follow_redirects=False)
@@ -109,7 +117,7 @@ def test_failed_workspace_does_not_roll_back_task_or_successful_workspace(client
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Partial failure task"), ("description", ""),
+        ("title", "Partial failure task"), *contract_pairs("Partial failure task"), ("description", ""),
         ("ws_repository_id", str(rid)), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", ""),
         ("ws_repository_id", "999999"), ("ws_agent", "codex"), ("ws_role", "Bad"), ("ws_base_branch", "main"), ("ws_sandbox_profile", ""),
     ], follow_redirects=False)
@@ -176,7 +184,7 @@ def test_kanban_maps_task_states_to_correct_columns(client, git_repo, sandboxabl
 
     # DEVELOPMENT: task with a CODING (not-yet-Ready) workspace
     post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Dev task"), ("description", ""),
+        ("title", "Dev task"), *contract_pairs("Dev task"), ("description", ""),
         ("ws_repository_id", str(rid)), ("ws_agent", "codex"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "NONE"),
     ])
     tid_dev = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Dev task"][0]
@@ -210,7 +218,7 @@ def test_task_detail_aggregates_child_state_and_never_duplicates_it(client, git_
     register(client, repo, "agg-repo")
     rid = client.get("/api/repositories").json()[0]["id"]
     post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Aggregate task"), ("description", ""),
+        ("title", "Aggregate task"), *contract_pairs("Aggregate task"), ("description", ""),
         ("ws_repository_id", str(rid)), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "backend"),
     ])
     tid = client.get("/api/tasks").json()[0]["id"]
@@ -234,7 +242,7 @@ def test_test_readiness_no_partial_yes(client, git_repo, sandboxable_repo_factor
     repos = {r["repo_name"]: r["id"] for r in client.get("/api/repositories").json()}
 
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Readiness task"), ("description", ""),
+        ("title", "Readiness task"), *contract_pairs("Readiness task"), ("description", ""),
         ("ws_repository_id", str(repos["readiness-a"])), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "backend"),
         ("ws_repository_id", str(repos["readiness-b"])), ("ws_agent", "codex"), ("ws_role", "Firmware"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "NONE"),
     ], follow_redirects=False)
@@ -273,7 +281,7 @@ def test_blocking_workspace_shown_and_next_action_progresses(client, git_repo, s
     register(client, repo, "block-repo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Block task"), ("description", ""),
+        ("title", "Block task"), *contract_pairs("Block task"), ("description", ""),
         ("ws_repository_id", str(rid)), ("ws_agent", "codex"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "backend"),
     ], follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
@@ -310,7 +318,7 @@ def test_ready_workspace_never_makes_task_ready_for_main(client, git_repo, sandb
     register(client, repo, "gate-repo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Gate task"), ("description", ""),
+        ("title", "Gate task"), *contract_pairs("Gate task"), ("description", ""),
         ("ws_repository_id", str(rid)), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "backend"),
     ], follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
@@ -333,7 +341,7 @@ def test_create_integration_gated_with_reason_when_not_all_ready(client, git_rep
     register(client, repoA, "gatereason-a"); register(client, repoB, "gatereason-b")
     repos = {r["repo_name"]: r["id"] for r in client.get("/api/repositories").json()}
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "Gate reason task"), ("description", ""),
+        ("title", "Gate reason task"), *contract_pairs("Gate reason task"), ("description", ""),
         ("ws_repository_id", str(repos["gatereason-a"])), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "backend"),
         ("ws_repository_id", str(repos["gatereason-b"])), ("ws_agent", "codex"), ("ws_role", "ESP"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "NONE"),
     ], follow_redirects=False)
@@ -369,7 +377,7 @@ def test_ready_for_main_task_enters_ready_for_main_column(client, git_repo, sand
     register(client, repo, "rfm-repo")
     rid = client.get("/api/repositories").json()[0]["id"]
     r = post_multi(client, "/api/tasks/new-with-workspace", [
-        ("title", "RFM column task"), ("description", ""),
+        ("title", "RFM column task"), *contract_pairs("RFM column task"), ("description", ""),
         ("ws_repository_id", str(rid)), ("ws_agent", "claude"), ("ws_role", "Backend"), ("ws_base_branch", "main"), ("ws_sandbox_profile", "backend"),
     ], follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
@@ -406,6 +414,7 @@ def test_merged_task_enters_done_column(client, git_repo):
     register(client, repo, "demo")
     client.post("/api/tasks", data={"title": "To be merged", "risk_profile": "LOW"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "To be merged")
     client.post(f"/api/tasks/{tid}/select")
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "base_branch": "main"})

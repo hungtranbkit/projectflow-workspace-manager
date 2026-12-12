@@ -17,6 +17,8 @@ import subprocess
 
 import pytest
 
+from tests.workspace_contract import workspace_contract
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -36,7 +38,10 @@ def task(client, tid):
 
 
 def create_and_start(client, title, rid, agent="claude", risk="NORMAL", role=""):
-    data = {"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}
+    # New Tasks are V2: TaskDispatchGate requires a FeatureSpec link and
+    # the seven-section contract before any Builder starts.
+    data = {"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk,
+            **workspace_contract(title)}
     if role:
         data["primary_role"] = role
     r = client.post("/api/tasks/create", data=data, follow_redirects=False)
@@ -199,12 +204,12 @@ def test_e_multi_builder_waits_for_all_before_review(client, git_repo):
     repos = {r["repo_name"]: r["id"] for r in client.get("/api/repositories").json()}
 
     r = client.post("/api/tasks/create", data={
-        "title": "Multi-builder task", "risk_profile": "LOW",
+        "title": "Multi-builder task", "risk_profile": "LOW", **workspace_contract("Multi-builder task"),
         "repository_id": repos["demo"], "agent": "claude", "sandbox_profile": "NONE",
         "ws_repository_id": [str(repos["second"])], "ws_agent": ["codex"], "ws_role": ["Firmware"],
         "ws_base_branch": ["main"], "ws_sandbox_profile": ["NONE"],
     }, follow_redirects=False)
-    assert r.status_code == 303
+    assert r.status_code == 303, r.text
     tid = int(r.headers["location"].split("/")[-1])
     ws = task(client, tid)["workspaces"]
     assert len(ws) == 2
