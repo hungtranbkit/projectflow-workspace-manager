@@ -13,7 +13,9 @@ from datetime import datetime, timezone
 _PROJECTS = (
     ("Zalo Group Hub", ("zgh-", "zalo-", "zalo-hub-")),
     ("MESFlow", ("mesflow-",)),
-    ("ESP32 Kiosk / OTA", ("esp-", "esp32-", "ota-", "m910-claude-esp-", "m910-codex-esp-")),
+    ("ESP32 Kiosk / OTA", ("esp-", "esp32-", "ota-",
+                        "m910-claude-esp-", "m910-codex-esp-",
+                        "m910-claude-esp32-", "m910-codex-esp32-")),
     ("ProjectFlow", ("projectflow-", "qg-", "qualitygate-", "m910-projectflow-", "woodpecker-", "visual-fidelity-")),
     ("Brand Agent", ("brandagent-", "m910-codex-brandagent-")),
     ("Screen Remote", ("screenremote-", "screen-remote-")),
@@ -34,6 +36,7 @@ _TASK_HINTS = (
     ("regression", "Chạy kiểm thử hồi quy"),
     ("authcheck", "Xác minh đăng nhập CLI và quyền truy cập"),
     ("independent-smoke", "Kiểm thử độc lập bản triển khai"),
+    ("ota-hw-acceptance", "Nghiệm thu OTA ESP32 trên phần cứng"),
     ("ota", "Kiểm thử hoặc nghiệm thu OTA"),
     ("keypad", "Kiểm thử bàn phím ESP32"),
     ("calibration", "Hiệu chỉnh thiết bị ESP32"),

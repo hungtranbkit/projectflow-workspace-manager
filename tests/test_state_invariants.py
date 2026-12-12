@@ -16,6 +16,8 @@ from app.launchers import AgentLauncher
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task, workspace_contract
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -74,7 +76,7 @@ class FakeGh:
 
 
 def create_task(client, title, rid, agent="claude", risk="LOW"):
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return int(r.headers["location"].split("/")[-1])
 
@@ -100,7 +102,7 @@ def ready_normal_risk_task_with_integration(client, git_repo, title, repo_name="
     root, repo = git_repo
     register(client, repo, repo_name)
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == repo_name][0]["id"]
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     submit_and_review(client, w, "PASS")
@@ -162,7 +164,7 @@ def test_invariant_never_done_while_a_required_repo_is_unmerged(client, git_repo
     register(client, repo_b, "repo-b")
     rid_a = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "repo-a"][0]["id"]
     rid_b = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "repo-b"][0]["id"]
-    r = client.post("/api/tasks/create", data={"title": "Never done partial", "repository_id": rid_a, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Never done partial"), "title": "Never done partial", "repository_id": rid_a, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid_b, "agent": "codex", "role": "b", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
     for w in client.get(f"/api/tasks/{tid}").json()["workspaces"]:
@@ -238,6 +240,7 @@ def test_invariant_cleanup_eligible_still_counts_toward_capacity(client, sandbox
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-cap"][0]["id"]
     client.post("/api/tasks", data={"title": "Capacity check"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[-1]["id"]
+    configure_backlog_task(client, tid, "Capacity check")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[-1]
@@ -263,6 +266,7 @@ def test_invariant_cleanup_eligible_sandbox_is_not_reported_not_running(client, 
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-cap2"][0]["id"]
     client.post("/api/tasks", data={"title": "Not-running check"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[-1]["id"]
+    configure_backlog_task(client, tid, "Not-running check")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[-1]
