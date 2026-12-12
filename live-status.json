@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "terminal-mcp-public-aggregate",
-  "observed_at": "2026-12-12T07:50:35+00:00",
+  "observed_at": "2026-12-12T07:55:40+00:00",
   "expected_refresh_seconds": 300,
   "fresh_window_seconds": 300,
   "nodes": {
@@ -19,7 +19,7 @@
       {
         "label": "dell-linux",
         "status": "online",
-        "open_sessions": 12,
+        "open_sessions": 11,
         "recent_activity_signals": 0
       },
       {
@@ -73,7 +73,7 @@
     ]
   },
   "sessions": {
-    "open": 32,
+    "open": 31,
     "recent_activity_signals": 0,
     "running_verified": null
   },
