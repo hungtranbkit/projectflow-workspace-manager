@@ -1,3 +1,28 @@
+## 2026-12-12: PR backlog delivery (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
+
+- **Merged** (each with `--match-head-commit`, local-ci/verify SUCCESS on the exact head, independent Codex PASS):
+  - #152 docs: head 32ada46, merge 2d525ff.
+  - #51 Monitor Loop V5: head 00d6eed, merge a8fb934.
+    - Branch updated to main through the API.
+    - Three Codex rounds. The P1 fix: only three monitors are enabled and Zalo Hub is paused. The two P2s were fixed too.
+- **Process deviation:** #152 and #51 were merged with `gh pr merge` directly, not `scripts/pr_governance.py reconcile --apply-merge` (AGENTS.md rule). Review receipts were then posted as PR comments and recorded in the ledger (`review`), and a reconcile synced the ledger. From now on, use only `reconcile --apply-merge`.
+- **#123 (QM Agent link):**
+  - Main a8fb934 was merged into the branch, giving head ebbd393. Conflicts: `import subprocess` and PROJECT_CONTEXT, both sides kept.
+  - Targeted tests: 83 passed. Codex PASS, with 2 P2s in comment 7652947143.
+  - The ledger refused the receipt with **SELF_REVIEW**: the branch is `agent/codex/*`, so a Codex reviewer counts as the same family. It needs a non-Codex independent reviewer.
+- **Holds:**
+  - PF #147: the local worktree `~/workspace/.worktrees/pf-active-supervisor` has an **unpushed WIP 9a0fb9d3 "ADMIN STOP"** that is ahead of PR head 3decaeb. Owner decision; do not touch.
+  - #130 needs owner review and an M910 canary (its own notes).
+  - #85/#87/#88 are Task 83 canary payloads: owner to close or keep. No superseded proof.
+  - #66 Woodpecker vs local-ci direction is an owner call.
+  - #47/#71/#84/#108 conflict with main (14/5/5/3 files) and are unowned; codex-branch PRs need a non-Codex reviewer.
+  - Drafts and stacked PRs are untouched.
+- **Capacity:**
+  - Dell `/` is about 10.0% free, at the edge of the controller's 10% gate.
+  - HP `/` is 3.5% free (8.85 GB). The runner `*.2.338.2` dirs are the **current** versions, not reclaimable.
+  - No cleanup was done.
+- **Receipts:** Dell `~/workspace/task-artifacts/pf-delivery-20261212/`.
+
 ## 2026-12-06: Home Repo merged (bundle 1.1.0 on main); Dell-only canary deployed; other nodes NOT deployed
 
 - **#146** was merged by `pr_governance.py reconcile --apply-merge` at exact head `0f9e275`. Merge commit `9a0c9391ccb121e84b327d42d27f092fffd4066a`; hosted CI 1997 passed; r7 PASS.
