@@ -272,9 +272,11 @@ is a production GO for missing text/image/video/file.
 
 ## Monitor Loop V5 — evidence-backed course correction (17/11/2026)
 
-This operator rule applies to the **four existing enabled monitoring automations**
-(Zalo Hub V229, Screen Remote P0, CDTM product sources, safe Terminal MCP session
-cleanup). It operationalizes the existing `monitor-progress-report` and
+This operator rule applies to the **existing enabled monitoring automations**
+listed under "Inventory and current activation" above (currently three: Screen
+Remote P0, CDTM product sources, safe Terminal MCP session cleanup). Zalo Hub V229
+is **PAUSED**; this rule covers it only after a separate user reactivation. It
+operationalizes the existing `monitor-progress-report` and
 `monitor-course-correction` skills; it does not create another monitor,
 change any schedule, resume a paused automation or alter an immutable project
 goal, permission, approval gate or production process.
