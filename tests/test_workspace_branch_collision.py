@@ -9,10 +9,11 @@ Builder Workspace with the same agent already used on the first repo)."""
 from __future__ import annotations
 
 from tests.conftest import make_repo
+from tests.workspace_contract import workspace_contract
 
 
 def create_task_with_repo(client, rid, title="Multi repo feature"):
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return int(r.headers["location"].split("/")[-1])
 

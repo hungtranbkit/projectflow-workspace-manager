@@ -10,6 +10,8 @@ import time
 
 import pytest
 
+from tests.workspace_contract import workspace_contract
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -51,7 +53,7 @@ def build_task_with_integration(client, root, name, broken=True, second_broken=F
     repo = make_repo(root, name, broken=broken, second_broken=second_broken)
     register(client, repo, name)
     rid = next(r["id"] for r in client.get("/api/repositories").json() if r["repo_name"] == name)
-    r = client.post("/api/tasks/create", data={"title": f"{name} task", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(f"{name} task"), "title": f"{name} task", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"})

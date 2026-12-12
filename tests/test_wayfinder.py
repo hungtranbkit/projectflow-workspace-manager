@@ -244,8 +244,17 @@ def test_dashboard_renders_real_tracker(client, monkeypatch):
     assert "/skills/wayfinder" in client.get("/skills").text
     api = client.get("/api/wayfinder/dry-run").json()
     assert api["ok"] and api["plan"]["writes"] == [] and api["plan"]["source"]["body_sha256"] == FIXTURE_SHA
-    gate = api["plan"]["dispatch"]["gate"]
-    assert not any(r["ready"] for r in api["plan"]["dispatch"]["results"].values()), gate
+    # The service wires the real TaskDispatchGate (#110). Decision tickets
+    # carry no FeatureSpec or V2 contract, so every frontier ticket is
+    # refused, and the dry-run creates no Task or session.
+    dispatch = api["plan"]["dispatch"]
+    assert dispatch["gate"] == "TaskDispatchGate"
+    assert sorted(dispatch["results"]) == ["B06", "B09", "B10", "B14", "B18", "B21", "B22", "B25"]
+    assert {r["ready"] for r in dispatch["results"].values()} == {False}
+    assert {r["code"] for r in dispatch["results"].values()} == {"SPEC_REQUIRED"}
+    db = client.app.state.db
+    assert db.one("SELECT COUNT(*) n FROM tasks")["n"] == 0
+    assert db.one("SELECT COUNT(*) n FROM agent_sessions")["n"] == 0
 
 
 def test_dashboard_requires_login_in_auth_mode(git_repo, tmp_path, monkeypatch):

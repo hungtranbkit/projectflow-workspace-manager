@@ -13,6 +13,8 @@ import urllib.request
 
 import pytest
 
+from tests.workspace_contract import configure_backlog_task
+
 pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="docker CLI not on PATH")
 
 
@@ -67,6 +69,7 @@ def test_backend_and_client_test_together_without_either_merging_to_main(client,
 
     client.post("/api/tasks", data={"title": "Cross-repo kiosk fixture"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Cross-repo kiosk fixture")
     client.post(f"/api/tasks/{tid}/select")
 
     # backend agent workspace: real feature commit on an UNMERGED branch

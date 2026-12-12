@@ -11,6 +11,7 @@ import pytest
 
 from app.launchers import AgentLauncher
 from app.services.engineering_catalog import CAPABILITIES, ROLES, RoleCapabilityService
+from tests.workspace_contract import configure_backlog_task
 
 
 def register(client, repo, name="demo"):
@@ -22,7 +23,9 @@ def register(client, repo, name="demo"):
 def new_task(client, title, risk="LOW"):
     r = client.post("/api/tasks", data={"title": title, "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303
-    return [t["id"] for t in client.get("/api/tasks").json() if t["title"] == title][0]
+    task_id = next(t["id"] for t in client.get("/api/tasks").json() if t["title"] == title)
+    configure_backlog_task(client, task_id, title)
+    return task_id
 
 
 def add_workspace(client, tid, rid, agent="codex", role="Backend"):
@@ -100,6 +103,16 @@ def test_supported_role_assignment(client):
     body = r.json()
     assert body["valid"] is True
     assert body["missing_required_capabilities"] == []
+
+def test_eligible_provider_route_is_fail_closed(client):
+    body = client.get("/api/engineering/eligible-providers", params={"role_key": "BUILDER"}).json()
+    providers = {row["provider"] for row in body["providers"]}
+    assert {"codex", "claude"} <= providers
+    assert "gemini" not in providers
+
+def test_eligible_provider_route_rejects_malformed_repository_id(client):
+    r = client.get("/api/engineering/eligible-providers", params={"role_key": "BUILDER", "repository_id": "abc"})
+    assert r.status_code == 400
 
 
 def test_unsupported_role_assignment_is_never_silently_accepted(client):
@@ -248,7 +261,7 @@ def test_legacy_style_workspace_start_unaffected_by_catalog(client, git_repo):
     has no per-row role metadata at all (never did, never will in this
     phase) -- BUILDER is always implied by this launch path, so there is
     no "role missing" case to special-case; every existing codex/claude
-    workflow keeps working exactly as before."""
+    workflow with an admitted task can still start without a role assignment."""
     root, repo = git_repo
     rid = register(client, repo, "demo")
     setup_fast_ready_launcher(client, "codex")
@@ -287,20 +300,31 @@ def test_change_linked_task_builder_start_unaffected(client, git_repo):
     assert r.status_code == 303
 
 
-def test_spec_gate_still_runs_after_role_validation(client, git_repo):
-    """The catalog check runs before SpecGate but must never skip or
-    replace it -- a behavior-changing Task with no valid spec linkage
-    is still blocked by SpecGate, with a supported provider."""
+def test_spec_gate_blocks_supported_builder_after_spec_link_is_removed(client, git_repo):
+    """An admitted workspace and a supported provider cannot bypass the
+    dispatch-time recheck when the task loses its required spec linkage."""
     root, repo = git_repo
     rid = register(client, repo, "demo")
     setup_fast_ready_launcher(client, "codex")
     tid = new_task(client, "Spec-gated task")
     client.post(f"/api/tasks/{tid}/select")
-    client.post(f"/api/tasks/{tid}/spec", data={"classification": "BEHAVIOR_CHANGE"})
     w = add_workspace(client, tid, rid, agent="codex")
+    r = client.post(
+        f"/api/tasks/{tid}/spec",
+        data={"classification": "BEHAVIOR_CHANGE"},
+        follow_redirects=False,
+    )
+    assert r.status_code == 303
     r = client.post(f"/api/workspaces/{w['id']}/sessions", follow_redirects=False)
     assert r.status_code == 409
-    assert "SPEC_REQUIRED" in r.text
+    assert r.json()["code"] == "SPEC_REQUIRED"
+    db = client.app.state.db
+    assert db.one("SELECT id FROM agent_sessions WHERE workspace_id=?", (w["id"],)) is None
+    assert db.all(
+        "SELECT action FROM workspace_events WHERE entity_type='agent' AND entity_id=? "
+        "AND action IN ('ROLE_ASSIGNMENT_VALIDATED','SESSION_STARTED','PROMPT_DELIVERED')",
+        (w["id"],),
+    ) == []
 
 
 # ==================================================== Reviewer / QA advisory

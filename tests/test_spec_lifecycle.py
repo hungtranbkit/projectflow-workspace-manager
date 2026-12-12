@@ -16,6 +16,7 @@ from tests.pfs_test_helpers import install_fake_invoker_runner
 
 from app.launchers import AgentLauncher
 from app.services.spec_lifecycle_service import SPEC_PROPOSAL_STATUSES
+from tests.workspace_contract import configure_backlog_task
 
 
 @pytest.fixture
@@ -627,6 +628,7 @@ def test_manual_task_and_supervisor_unaffected(client, git_repo):
     client.app.state.agent_sessions.prompt_quiet_window = 0.1
     r = client.post("/api/tasks", data={"title": "Manual task", "risk_profile": "LOW"}, follow_redirects=False)
     tid = [t["id"] for t in client.get("/api/tasks").json() if t["title"] == "Manual task"][0]
+    configure_backlog_task(client, tid, "Manual task")
     client.post(f"/api/tasks/{tid}/select")
     w = client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "Backend", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
     w = [x for x in client.get(f"/api/tasks/{tid}").json()["workspaces"] if x["agent"] == "codex"][-1]

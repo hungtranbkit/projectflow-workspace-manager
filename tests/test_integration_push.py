@@ -14,6 +14,8 @@ from dataclasses import dataclass
 
 import pytest
 
+from tests.workspace_contract import workspace_contract
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -92,7 +94,7 @@ def ready_normal_risk_task_with_integration(client, git_repo, title):
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"})
@@ -278,6 +280,7 @@ def test_multi_repo_integration_push_tracked_per_repo(client, git_repo):
     repos = {r["repo_name"]: r["id"] for r in client.get("/api/repositories").json()}
 
     r = client.post("/api/tasks/create", data={
+        **workspace_contract("Multi-repo integration push"),
         "title": "Multi-repo integration push", "risk_profile": "NORMAL",
         "repository_id": repos["demo"], "agent": "claude", "sandbox_profile": "NONE",
         "ws_repository_id": [str(repos["second"])], "ws_agent": ["codex"], "ws_role": ["Firmware"],

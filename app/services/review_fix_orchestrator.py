@@ -2,6 +2,7 @@ from __future__ import annotations
 import json
 
 from app.services.review_service import task_chain_ids
+from app.services.task_contract import REQUIRED_SECTIONS, _HEADING
 
 """Bounded Review/Fix loop (E9.13/E9.14/E9.18). ProjectFlow, not the
 LLM, owns the state machine: tick() is a pure, explicit, single-step
@@ -284,22 +285,27 @@ class ReviewFixOrchestratorService:
 
         findings = self.db.all("SELECT * FROM findings WHERE task_id=? AND review_id=? AND status='OPEN'", (original_task["id"], review["id"]))
         blocking = [f for f in findings if f["severity"] in ("HIGH", "CRITICAL")]
-        lines = ["## FIX FINDINGS (resolve these; nothing else)"]
-        for f in blocking:
-            lines.append(f"- [{f['category']}/{f['severity']}] {f['title']} ({f['file_path'] or 'n/a'}): {f['description']}")
-        lines += ["", "## RULES",
-                  "- Fix the findings above only -- do not change the approved Spec, weaken tests, or suppress failures.",
-                  "- Do not expand scope beyond the original Task's own scope_hints.",
-                  "- Preserve already-correct behavior; do not regress anything the review did not flag."]
+        fix_title = f"Fix: {original_task['title']} (review #{review['id']})"
+        fix_prompt = _fix_task_contract(fix_title, original_task, review, ws, blocking)
         slug_base = (original_task["slug"] + "-fix")[:80]
         n = 1
         while self.db.one("SELECT id FROM tasks WHERE slug=?", (f"{slug_base}-{n}",)):
             n += 1
+        # The FIX Task is a new V2 coding Task: it inherits the original
+        # Task's approved FeatureSpec link (it changes the same feature)
+        # and gets a seven-section contract built from the original one.
+        # TaskDispatchGate still decides; if the generated contract does
+        # not validate, the FIX Task stays visibly blocked instead of
+        # being dispatched on a title-only or legacy prompt.
         fix_task_id = self.db.execute(
-            "INSERT INTO tasks(slug,title,description,status,change_id,task_type,implementation_prompt,fix_of_task_id,fix_review_id) "
-            "VALUES(?,?,?,?,?,?,?,?,?)",
-            (f"{slug_base}-{n}", f"Fix: {original_task['title']} (review #{review['id']})", "", "BACKLOG",
-             original_task.get("change_id"), "FIX", "\n".join(lines), original_task["id"], review["id"]))
+            "INSERT INTO tasks(slug,title,description,status,change_id,task_type,implementation_prompt,fix_of_task_id,fix_review_id,"
+            "spec_change_classification,spec_feature_id,spec_version,spec_requirement_ids,spec_acceptance_ids,spec_invariant_ids) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (f"{slug_base}-{n}", fix_title, "", "BACKLOG",
+             original_task.get("change_id"), "FIX", fix_prompt, original_task["id"], review["id"],
+             original_task.get("spec_change_classification"), original_task.get("spec_feature_id"),
+             original_task.get("spec_version"), original_task.get("spec_requirement_ids"),
+             original_task.get("spec_acceptance_ids"), original_task.get("spec_invariant_ids")))
         # Ownership transfer -- see this module's own docstring for why
         # this is the only safe way to give the FIX Task the SAME
         # retained worktree/branch (worktree_path/branch are DB-UNIQUE).
@@ -309,3 +315,61 @@ class ReviewFixOrchestratorService:
         self.db.event("task", fix_task_id, "TASK_WORKTREE_IN_USE", f"transferred from task={original_task['id']} workspace={ws['id']}")
         self.db.event("task", original_task["id"], "FIX_TASK_CREATED", f"fix_task={fix_task_id} review={review['id']}")
         return self.db.one("SELECT * FROM tasks WHERE id=?", (fix_task_id,))
+
+
+def _contract_sections(prompt: str) -> dict[str, str]:
+    """Bodies of the seven V2 sections in an existing contract prompt."""
+    sections: dict[str, list[str]] = {}
+    current = None
+    for line in (prompt or "").splitlines():
+        match = _HEADING.match(line)
+        heading = match.group(1).upper() if match else None
+        if heading in REQUIRED_SECTIONS:
+            current = heading
+            sections.setdefault(heading, [])
+        elif current:
+            sections[current].append(line)
+    return {k: "\n".join(v).strip() for k, v in sections.items()}
+
+
+def _fix_task_contract(fix_title: str, original_task: dict, review: dict, ws: dict, blocking: list[dict]) -> str:
+    """Seven-section V2 contract for a FIX Task. Fix-specific OBJECTIVE and
+    EXECUTION_PLAN; the original Task's approved sections bound the rest."""
+    original = _contract_sections(original_task.get("implementation_prompt") or "")
+    worktree = ws.get("worktree_path") or ""
+    # Findings are named by id and fixed metadata only. Their free-text
+    # title/description (reviewer prose that may say TODO, quote code
+    # with "...", or contain markdown headings) is delivered as quoted
+    # data in the Builder prompt, never inside the validated contract.
+    findings = "\n".join(
+        f"- Finding #{f['id']} [{f['category']}/{f['severity']}] in {_safe_path(f['file_path'])}" for f in blocking
+    ) or "- No HIGH or CRITICAL finding is open; verify the review state before changing code."
+    objective = (f"{fix_title}: fix exactly the blocking review findings below and verify each one passes re-review, "
+                 f"while the original Task #{original_task['id']} behavior is preserved. "
+                 f"Their full reviewer text is in the FINDING DETAILS of the delivered prompt.\n{findings}")
+    baseline = (f"Branch `{ws.get('branch')}` in worktree `{worktree}` at commit {ws.get('last_commit') or 'recorded by ProjectFlow'}, "
+                f"currently FIX_REQUIRED by review #{review['id']} of Task #{original_task['id']}.\n"
+                + original.get("BASELINE", ""))
+    scope = ("In scope: change only what the findings above require, inside the original Task scope below. "
+             "Out of scope: the approved Spec, unrelated files, and weakening or deleting tests.\n"
+             + original.get("SCOPE", ""))
+    plan = (f"1. Run `git status` and `git log -1` in `{worktree}` and record the baseline commit.\n"
+            "2. Reproduce each finding, then fix it with the smallest change that resolves it.\n"
+            "3. Run the acceptance commands from ACCEPTANCE_DOD and `git diff` to verify no other behavior changed.\n"
+            "4. Commit the fix on the same branch and report the commit and test output.")
+    constraints = ("Depends on the original Task contract and its approved FeatureSpec link. Fix the findings only: "
+                   "do not change the approved Spec, weaken tests, suppress failures, or expand scope. "
+                   "Rollback: revert the fix commits on this branch.\n" + original.get("CONSTRAINTS", ""))
+    acceptance = ("Every blocking finding above must pass re-review.\n" + original.get("ACCEPTANCE_DOD", ""))
+    evidence = ("Record the fix commit, the test output and the re-review result for each finding.\n"
+                + original.get("EVIDENCE", ""))
+    parts = (("OBJECTIVE", objective), ("BASELINE", baseline), ("SCOPE", scope), ("EXECUTION_PLAN", plan),
+             ("CONSTRAINTS", constraints), ("ACCEPTANCE_DOD", acceptance), ("EVIDENCE", evidence))
+    return "\n\n".join(f"## {name}\n{body.strip()}" for name, body in parts) + "\n"
+
+
+def _safe_path(value) -> str:
+    """A finding's file path as one inert token for the contract."""
+    import re
+    text = re.sub(r"[^\w./-]", "", str(value or ""))[:200].strip("./")
+    return f"`{text}`" if text else "an unspecified file"

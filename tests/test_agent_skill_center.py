@@ -14,7 +14,7 @@ def test_catalog_and_flag(monkeypatch):
     monkeypatch.delenv(FLAG, raising=False)
     v = catalog_view()
     assert v["available"] and not v["pilot_enabled"]
-    assert len(v["skills"]) == 6
+    assert len(v["skills"]) == 7
     assert {r["id"] for r in v["skills"] if r["pilot_route"]} == {"fix-blocker", "esp32-acceptance"}
     monkeypatch.setenv(FLAG, "1")
     assert catalog_view()["pilot_enabled"]

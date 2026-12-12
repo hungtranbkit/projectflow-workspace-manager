@@ -17,7 +17,7 @@ from tests.test_autonomous_execution import register, new_change, materialize_ta
 from tests.test_planner_service import set_fake_plan, minimal_valid_plan
 from tests.test_review_fix_loop import set_fake, PASS
 from tests.test_worktree_manager import _select_and_create_workspace
-from tests.test_execution_waves import enable_parallel, new_plan_task, fake_launcher
+from tests.test_execution_waves import enable_parallel, new_plan_task, fake_launcher, git_show, stop_session_and_wait
 
 
 def _db(client):
@@ -135,13 +135,17 @@ def test_task_decision_service_normal_risk_requires_qa_deliberately(client, git_
 
 def test_actual_scope_overlap_despite_declared_safe_scopes(client, git_repo):
     """P0.7: 'declared-safe scopes but actual files overlap. Expected:
-    PARALLEL_PREDICTION_MISS + integration protection.' -- Task A/B
-    declare disjoint scope_hints (predicted PARALLEL_SAFE), but the
-    real Builder for B also touches A's declared file (a real, if
-    undisciplined, scope violation) -- recheck_actual_scope() must
-    catch it as a real overlap and flag PARALLEL_PREDICTION_MISS since
-    both were predicted safe; integration then genuinely protects the
-    canonical target (no silent double-apply)."""
+    PARALLEL_PREDICTION_MISS + integration protection.' -- re-framed for
+    ORCH-STD (SPEC line 23, one active coding session per Change): Task
+    A/B declare disjoint scope_hints (predicted PARALLEL_SAFE), but each
+    real Builder also touches the undeclared shared.py. Because a
+    declared-safe prediction no longer lets two Tasks of one Change run
+    concurrently, the protection is now structural: B is deferred
+    (CHANGE_SINGLE_EXECUTOR) until A has finished and integrated, B is
+    cut from A's integrated result, the real overlap is still detected
+    post-run from actual changed files (never trusted from scope_hints),
+    no parallel prediction can have been missed, and B integrates on top
+    of A without silently dropping or double-applying A's work."""
     root, repo = git_repo
     (repo / "shared.py").write_text("VALUE = 0\n")
     (repo / "a_only.py").write_text("A = 0\n")
@@ -158,66 +162,65 @@ def test_actual_scope_overlap_despite_declared_safe_scopes(client, git_repo):
     safety = client.app.state.parallel_safety_service.evaluate_pair(a, b)
     assert safety["result"] == "PARALLEL_SAFE", safety  # predicted safe, per DECLARED scope only
 
+    ews = client.app.state.execution_wave_service
+    db = _db(client)
     fake_launcher(client, "codex")
-    run = client.app.state.execution_wave_service.run_execution_wave(cid)
-    assert run["outcome"] == "LAUNCHED" and len(run["launched"]) == 2, run
-    wave_id = run["wave_id"]
-    by_task = {l["task_id"]: _db(client).one("SELECT * FROM agent_workspaces WHERE id=?", (l["workspace_id"],))
-               for l in run["launched"]}
+    run1 = ews.run_execution_wave(cid)
+    assert run1["outcome"] == "LAUNCHED" and [l["task_id"] for l in run1["launched"]] == [a], run1
+    assert {"task_id": b, "reason": "CHANGE_SINGLE_EXECUTOR"} in run1["deferred"], run1
+    ws_a = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run1["launched"][0]["workspace_id"],))
 
-    # A's REAL Builder also touches shared.py -- undisciplined, but
-    # real: this is exactly what the declared, disjoint scope_hints did
-    # NOT predict. Both A and B touching shared.py (not just one of
-    # them) is what makes their ACTUAL changed-file sets genuinely
-    # intersect -- a single Task straying into an undeclared file with
-    # no matching sibling touch is not a pairwise overlap at all.
-    wt_a = client.app.state.git.validate_worktree(by_task[a]["worktree_path"])
+    # A's REAL Builder also touches shared.py -- undisciplined, but real:
+    # exactly what the declared, disjoint scope_hints did NOT predict.
+    wt_a = client.app.state.git.validate_worktree(ws_a["worktree_path"])
     (wt_a / "a_only.py").write_text("A = 1\n")
     (wt_a / "shared.py").write_text("VALUE = 42\n")
     subprocess.run(["git", "add", "a_only.py", "shared.py"], cwd=wt_a, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "a work (touches shared.py too)"], cwd=wt_a, check=True, capture_output=True)
+    client.post(f"/api/workspaces/{ws_a['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
+    set_fake(client, PASS)
+    client.post(f"/api/tasks/{a}/review/code")
+    integration1 = ews.integrate_wave(run1["wave_id"])
+    assert [(r["task_id"], r["outcome"]) for r in integration1["results"]] == [(a, "INTEGRATED")], integration1
+    head_after_a = client.app.state.git.head(str(repo))
 
-    # B's REAL Builder also touches shared.py -- undisciplined, but
-    # real: this is exactly what the declared scope_hints did NOT
-    # predict, and must be caught after the fact, never assumed safe
-    # just because the plan said otherwise.
-    wt_b = client.app.state.git.validate_worktree(by_task[b]["worktree_path"])
+    stop_session_and_wait(client, run1["launched"][0]["session_id"])
+    run2 = ews.run_execution_wave(cid)
+    assert run2["outcome"] == "LAUNCHED" and [l["task_id"] for l in run2["launched"]] == [b], run2
+    ws_b = db.one("SELECT * FROM agent_workspaces WHERE id=?", (run2["launched"][0]["workspace_id"],))
+    assert ws_b["base_commit"] == head_after_a  # B sees A's shared.py change before it starts
+
+    # B's REAL Builder also touches shared.py.
+    wt_b = client.app.state.git.validate_worktree(ws_b["worktree_path"])
+    assert (wt_b / "shared.py").read_text() == "VALUE = 42\n"
     (wt_b / "b_only.py").write_text("B = 1\n")
     (wt_b / "shared.py").write_text("VALUE = 99\n")
     subprocess.run(["git", "add", "b_only.py", "shared.py"], cwd=wt_b, check=True, capture_output=True)
     subprocess.run(["git", "commit", "-m", "b work (touches shared.py too)"], cwd=wt_b, check=True, capture_output=True)
 
-    findings = client.app.state.execution_wave_service.recheck_actual_scope(wave_id)
-    assert len(findings) == 1, findings
-    finding = findings[0]
-    assert finding["result"] in ("ACTUAL_SCOPE_OVERLAP", "ACTUAL_SCOPE_CONFLICT_RISK")
-    assert "shared.py" in finding["overlap_files"]
-    assert finding.get("prediction_miss") is True, finding
-
-    events = _db(client).all(
+    # The real overlap is still caught from ACTUAL changed files ...
+    cmp = ews.compare_actual_scope(a, b)
+    assert cmp["result"] in ("ACTUAL_SCOPE_OVERLAP", "ACTUAL_SCOPE_CONFLICT_RISK"), cmp
+    assert "shared.py" in cmp["overlap_files"]
+    # ... but no wave ever held both Tasks, so no parallel prediction was
+    # acted on, and none can have been missed.
+    assert ews.recheck_actual_scope(run1["wave_id"]) == []
+    assert ews.recheck_actual_scope(run2["wave_id"]) == []
+    events = db.all(
         "SELECT * FROM workspace_events WHERE entity_type='change' AND entity_id=? AND action IN "
         "('ACTUAL_SCOPE_OVERLAP_DETECTED','PARALLEL_PREDICTION_MISS') ORDER BY id", (cid,))
-    actions = {e["action"] for e in events}
-    assert "ACTUAL_SCOPE_OVERLAP_DETECTED" in actions
-    assert "PARALLEL_PREDICTION_MISS" in actions
+    assert events == [], events
 
-    # Integration protection: since shared.py's real content diverges
-    # from what A's own already-integrated state has, B's own merge is
-    # never silently force-applied -- either it integrates cleanly
-    # (git can 3-way merge disjoint hunks in the SAME file) or it is
-    # honestly reported as a real conflict; either way this is never a
-    # silent double-apply, and the PREDICTION_MISS evidence above is
-    # already durable regardless of the merge outcome.
-    for l in run["launched"]:
-        client.post(f"/api/workspaces/{by_task[l['task_id']]['id']}/verification-report",
-                     data={"work_status": "READY"}, follow_redirects=False)
-    set_fake(client, PASS)
-    client.post(f"/api/tasks/{a}/review/code")
+    # Integration protection: B integrates on top of A's result -- A's
+    # own work survives, B's later edit of shared.py is applied once.
+    client.post(f"/api/workspaces/{ws_b['id']}/verification-report", data={"work_status": "READY"}, follow_redirects=False)
     client.post(f"/api/tasks/{b}/review/code")
-    integration = client.app.state.execution_wave_service.integrate_wave(wave_id)
-    results_by_task = {r["task_id"]: r for r in integration["results"]}
-    assert results_by_task[a]["outcome"] == "INTEGRATED", results_by_task[a]
-    assert results_by_task[b]["outcome"] in ("INTEGRATED", "CONFLICT", "INTEGRATION_CONFLICT_AFTER_SIBLING"), results_by_task[b]
+    integration2 = ews.integrate_wave(run2["wave_id"])
+    assert [(r["task_id"], r["outcome"]) for r in integration2["results"]] == [(b, "INTEGRATED")], integration2
+    assert git_show(repo, "main", "a_only.py") == "A = 1\n"
+    assert git_show(repo, "main", "b_only.py") == "B = 1\n"
+    assert git_show(repo, "main", "shared.py") == "VALUE = 99\n"
+    stop_session_and_wait(client, run2["launched"][0]["session_id"])
 
 
 # ================================================================ P0.8: bounded retry on the shared real-provider invocation layer

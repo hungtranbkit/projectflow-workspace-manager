@@ -7,7 +7,7 @@ import pytest
 from scripts.build_agent_skills_plugin import ROOT, build_plugin, read_catalog
 
 
-EXPECTED = {"fix-blocker", "session-cleanup", "merge-deploy", "esp32-acceptance", "knowledge-save", "wayfinder"}
+EXPECTED = {"fix-blocker", "session-cleanup", "merge-deploy", "esp32-acceptance", "knowledge-save", "wayfinder", "unicode-audit"}
 
 
 def test_catalog_and_provider_aliases():

@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from tests.conftest import make_repo, run, NGINX_COMPOSE
+from tests.workspace_contract import workspace_contract
 
 
 def register(client, repo, name):
@@ -190,7 +191,7 @@ def test_active_agent_worktree_is_not_silently_modified(client, git_repo):
     root, repo = git_repo
     register(client, repo, "demo")
     rid = repo_id(client, "demo")
-    r = client.post("/api/tasks/create", data={"title": "T", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Runtime sandbox worktree"), "title": "Runtime sandbox worktree", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     worktree_project_yaml = subprocess.run(["cat", f"{w['worktree_path']}/PROJECT.yaml"], capture_output=True, text=True).stdout
@@ -229,7 +230,7 @@ def test_configured_repo_shows_create_sandbox_on_workspace_page(client, git_repo
     run(repo, "git", "commit", "-m", "add compose")
     register(client, repo, "demo")
     rid = repo_id(client, "demo")
-    r = client.post("/api/tasks/create", data={"title": "T", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Runtime sandbox workspace page"), "title": "Runtime sandbox workspace page", "repository_id": rid, "agent": "codex", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     before_html = client.get(f"/workspaces/{w['id']}").text

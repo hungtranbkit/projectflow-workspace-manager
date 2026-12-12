@@ -16,6 +16,8 @@ from dataclasses import dataclass
 
 import pytest
 
+from tests.workspace_contract import workspace_contract
+
 
 def run(path, *args):
     return subprocess.run(list(args), cwd=path, text=True, capture_output=True, check=True)
@@ -86,7 +88,7 @@ class FakeGh:
 
 
 def create_task(client, title, rid, agent="claude", risk="LOW"):
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": agent, "sandbox_profile": "NONE", "risk_profile": risk}, follow_redirects=False)
     assert r.status_code == 303, r.text
     return int(r.headers["location"].split("/")[-1])
 
@@ -205,7 +207,7 @@ def test_multi_repo_partial_merge_stays_active_not_done(client, git_repo):
     register(client, repo_b, "repo-b")
     rid_a = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "repo-a"][0]["id"]
     rid_b = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "repo-b"][0]["id"]
-    r = client.post("/api/tasks/create", data={"title": "Two repos", "repository_id": rid_a, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Two repos"), "title": "Two repos", "repository_id": rid_a, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "LOW"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid_b, "agent": "codex", "role": "b", "base_branch": "main", "sandbox_profile": "NONE"}, follow_redirects=False)
     for w in client.get(f"/api/tasks/{tid}").json()["workspaces"]:
@@ -314,7 +316,7 @@ def test_done_ui_shows_verification_sandbox_action_when_supported(client, sandbo
     fake = FakeGh(); client.app.state.github_merge.runner = fake
     register(client, repo, "svc-verify")
     rid = [r for r in client.get("/api/repositories").json() if r["repo_name"] == "svc-verify"][0]["id"]
-    r = client.post("/api/tasks/create", data={"title": "Verify sandbox", "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract("Verify sandbox"), "title": "Verify sandbox", "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     submit_and_review(client, w, "PASS")

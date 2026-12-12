@@ -16,6 +16,7 @@ from dataclasses import dataclass
 import pytest
 
 from app.services.operations import OperationInProgress, OperationService
+from tests.workspace_contract import configure_backlog_task, workspace_contract
 
 
 def run(path, *args):
@@ -91,7 +92,7 @@ def ready_normal_risk_task_with_integration(client, git_repo, title):
     root, repo = git_repo
     register(client, repo, "demo")
     rid = client.get("/api/repositories").json()[0]["id"]
-    r = client.post("/api/tasks/create", data={"title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
+    r = client.post("/api/tasks/create", data={**workspace_contract(title), "title": title, "repository_id": rid, "agent": "claude", "sandbox_profile": "NONE", "risk_profile": "NORMAL"}, follow_redirects=False)
     tid = int(r.headers["location"].split("/")[-1])
     w = client.get(f"/api/tasks/{tid}").json()["workspaces"][0]
     client.post(f"/api/workspaces/{w['id']}/verification-report", data={"work_status": "READY"})
@@ -112,6 +113,31 @@ def wait_for(fn, timeout=5.0, interval=0.05):
         if v: return v
         time.sleep(interval)
     return fn()
+
+
+def track_test_worker(client):
+    """Signal set when the TestRunner background worker has fully returned,
+    i.e. after its final integration_workspaces update (which resets
+    ready_for_main). Install before POST /test."""
+    runner = client.app.state.runner
+    inner, finished = runner._run, threading.Event()
+    def run_and_signal(*a, **k):
+        try:
+            return inner(*a, **k)
+        finally:
+            finished.set()
+    runner._run = run_and_signal
+    return finished
+
+
+def wait_integration_tests_done(client, iid, finished, timeout=60.0):
+    """Wait until the integration's test worker has finished. Waiting on
+    status TESTING raced (stages still QUEUED/RUNNING; hosted CI run
+    47609162783), and so does waiting on terminal test_runs rows: the
+    worker's last write still clears ready_for_main after them."""
+    assert finished.wait(timeout), "integration test worker did not finish"
+    rows = client.app.state.db.all("SELECT status FROM test_runs WHERE workspace_type='integration' AND workspace_id=?", (iid,))
+    assert rows and all(r["status"] not in ("QUEUED", "RUNNING") for r in rows)
 
 
 # ---------------------------------------------------------------- unit ----
@@ -232,8 +258,9 @@ def test_create_pr_cannot_double_submit(client, git_repo):
     tid, rid, iid = ready_normal_risk_task_with_integration(client, git_repo, "Create PR dup")
     i = client.app.state.db.one("SELECT * FROM integration_workspaces WHERE id=?", (iid,))
     client.post(f"/api/integrations/{iid}/push", follow_redirects=False)
+    finished = track_test_worker(client)
     client.post(f"/api/integrations/{iid}/test", follow_redirects=False)
-    wait_for(lambda: client.app.state.db.one("SELECT status FROM integration_workspaces WHERE id=?", (iid,))["status"] in ("TESTING", "READY_FOR_MAIN", "FAILED"))
+    wait_integration_tests_done(client, iid, finished)
     client.post(f"/api/integrations/{iid}/ready-for-main", follow_redirects=False)
     mr = client.app.state.db.one("SELECT * FROM merge_records WHERE task_id=? AND repository_id=?", (tid, rid))
     client.app.state.db.execute(
@@ -286,8 +313,9 @@ def test_create_pr_success_records_pr_number_in_result(client, git_repo):
     fake = FakeGh(); client.app.state.github_merge.runner = fake
     tid, rid, iid = ready_normal_risk_task_with_integration(client, git_repo, "Create PR ok")
     client.post(f"/api/integrations/{iid}/push", follow_redirects=False)
+    finished = track_test_worker(client)
     client.post(f"/api/integrations/{iid}/test", follow_redirects=False)
-    wait_for(lambda: client.app.state.db.one("SELECT status FROM integration_workspaces WHERE id=?", (iid,))["status"] in ("TESTING", "READY_FOR_MAIN", "FAILED"))
+    wait_integration_tests_done(client, iid, finished)
     client.post(f"/api/integrations/{iid}/ready-for-main", follow_redirects=False)
     r = client.post(f"/api/tasks/{tid}/merges/{rid}/create-pr", follow_redirects=False)
     assert r.status_code == 303
@@ -295,6 +323,44 @@ def test_create_pr_success_records_pr_number_in_result(client, git_repo):
     op = client.app.state.ops.latest("merge_record", mr["id"], "CREATE_PR")
     assert op["status"] == "SUCCEEDED" and "#1" in op["result_summary"] and "created" in op["result_summary"]
 
+
+
+def test_create_pr_after_slow_integration_tests(client, git_repo):
+    """Regression (hosted CI run 47609162783): a slow background test run
+    must not make Mark Ready for Main -> Create PR race into a 409."""
+    inner = client.app.state.runner.runner
+    class SlowRunner:
+        def __getattr__(self, name): return getattr(inner, name)
+        def run(self, *a, **k):
+            time.sleep(0.5); return inner.run(*a, **k)
+    client.app.state.runner.runner = SlowRunner()
+    test_create_pr_success_records_pr_number_in_result(client, git_repo)
+
+
+def test_create_pr_after_slow_test_worker_finalization(client, git_repo):
+    """Regression (review r6): the worker's final write (which clears
+    ready_for_main) lands after the last PASS row. Here it is held until
+    Mark Ready for Main has succeeded (max 1s), the worst interleaving: the
+    wait must not return before that write, or Create PR 409s."""
+    fake = FakeGh(); client.app.state.github_merge.runner = fake
+    tid, rid, iid = ready_normal_risk_task_with_integration(client, git_repo, "Create PR finalize")
+    runner = client.app.state.runner
+    real_db = runner.db
+    class HeldFinalize:
+        def __getattr__(self, name): return getattr(real_db, name)
+        def execute(self, sql, *a, **k):
+            if sql.startswith("UPDATE integration_workspaces SET status=?,ready_for_main=0"):
+                wait_for(lambda: real_db.one("SELECT ready_for_main FROM integration_workspaces WHERE id=?", (iid,))["ready_for_main"] == 1, timeout=1.0, interval=0.01)
+            return real_db.execute(sql, *a, **k)
+    runner.db = HeldFinalize()
+    client.post(f"/api/integrations/{iid}/push", follow_redirects=False)
+    finished = track_test_worker(client)
+    client.post(f"/api/integrations/{iid}/test", follow_redirects=False)
+    wait_integration_tests_done(client, iid, finished)
+    assert client.post(f"/api/integrations/{iid}/ready-for-main", follow_redirects=False).status_code == 303
+    time.sleep(0.3)  # a slow client: any late worker write would land here
+    r = client.post(f"/api/tasks/{tid}/merges/{rid}/create-pr", follow_redirects=False)
+    assert r.status_code == 303
 
 # ------------------------------------------------ sandbox background work -
 def test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning(client, sandboxable_repo_factory, git_repo):
@@ -308,6 +374,7 @@ def test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning(cli
     rid = client.get("/api/repositories").json()[0]["id"]
     r = client.post("/api/tasks", data={"title": "Async provision"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Async provision")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[0]
@@ -336,6 +403,7 @@ def test_sandbox_start_duplicate_click_does_not_provision_twice(client, sandboxa
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": "Dup provision"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Dup provision")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[0]
@@ -365,6 +433,7 @@ def test_cleanup_sets_the_real_cleaning_status(client, sandboxable_repo_factory,
     rid = client.get("/api/repositories").json()[0]["id"]
     client.post("/api/tasks", data={"title": "Cleaning status"}, follow_redirects=False)
     tid = client.get("/api/tasks").json()[0]["id"]
+    configure_backlog_task(client, tid, "Cleaning status")
     client.post(f"/api/tasks/{tid}/select")
     client.post(f"/api/tasks/{tid}/workspaces", data={"repository_id": rid, "agent": "codex", "role": "A", "base_branch": "main", "sandbox_profile": "backend"}, follow_redirects=False)
     sb = client.get("/api/sandboxes").json()[0]

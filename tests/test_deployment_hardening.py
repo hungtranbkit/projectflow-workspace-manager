@@ -137,7 +137,12 @@ def test_rollback_unavailable_without_prior_verified_deployment(client, git_repo
     # dep1 is the ONLY deployment -- nothing earlier to roll back to.
     assert client.app.state.deployer.rollback_target(dep1) is None
     html = client.get(f"/tasks/{tid}").text
-    assert "Rollback" not in html
+    # The V2 Task contract (CONSTRAINTS section) is rendered on the task
+    # page and must mention rollback, so check the rollback ACTION itself
+    # (form + button), not the bare word.
+    assert f"/api/deployments/{dep1['id']}/rollback" not in html
+    assert "/rollback\"" not in html
+    assert ">Rollback</button>" not in html
 
 
 def test_rollback_uses_exact_prior_artifact_and_never_rebuilds(client, git_repo):

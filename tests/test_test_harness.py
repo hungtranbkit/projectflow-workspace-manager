@@ -14,6 +14,7 @@ from app.launchers import AgentLauncher
 from app.services.planner_service import PlannerAgentError, PlannerAgentInvoker
 from tests.pfs_test_helpers import cleanup_test_agent_sessions, cleanup_test_client, install_fake_invoker_runner
 from tests.conftest import build_client, native_acceptance_block_reason
+from tests.workspace_contract import configure_backlog_task
 from app.config import Settings
 
 
@@ -285,6 +286,7 @@ def test_test_client_cleanup_stops_only_its_owned_agent_session(client, git_repo
     task_response = client.post("/api/tasks", data={"title": "cleanup fixture task"}, follow_redirects=False)
     assert task_response.status_code == 303, task_response.text
     tid = int(task_response.headers["location"].split("/")[-1])
+    configure_backlog_task(client, tid, "cleanup fixture task")
     client.post(f"/api/tasks/{tid}/select")
     workspace_response = client.post(
         f"/api/tasks/{tid}/workspaces",
