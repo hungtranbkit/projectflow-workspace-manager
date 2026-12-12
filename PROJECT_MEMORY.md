@@ -65,6 +65,8 @@ Nối thêm vào lịch sử theo ngày. Tóm tắt phát hiện, căn cứ, quy
 
 ## Lịch sử
 
+- 2026-12-12 · Kiểm tra đường dẫn bàn giao. AGENTS.md trên nhánh mặc định của mesflow trỏ tới ../AGENTS.md. Cả mesflow, mesflow-workspace và projectflow-workspace-manager đều thiếu tham chiếu PROJECT_MEMORY.md trong AGENTS.md và thiếu CLAUDE.md cùng hồ sơ ở gốc nhánh mặc định. Bước tiếp theo là nối hướng dẫn mặc định với hồ sơ remote và thử một phiên mới đối chiếu task, owner, worktree và checkpoint.
+
 - 2026-12-12 · Chốt yêu cầu chuyển phiên giữa các agent, kế thừa thiết kế dở dang và dùng chung tổng quan dự án. Cần kiểm chứng bằng phiên mới không có lịch sử chat.
 
 - 2026-12-12 · Khởi tạo hồ sơ Git để tiếp tục công việc qua nhiều cuộc trò chuyện. Nguồn ban đầu gồm commit và mẫu PR mở trên GitHub. Cần đối chiếu tiến độ ngoài Git trước khi giao lại việc.
