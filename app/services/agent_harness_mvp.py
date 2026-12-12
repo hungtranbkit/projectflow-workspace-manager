@@ -139,14 +139,17 @@ class HarnessStore:
                    (task_id, _iso(at), name, json.dumps(evidence, sort_keys=True, ensure_ascii=False)))
 
     def create(self, *, key: str, main_goal: str, child_goal: str, dod: str, agent: str,
-               node: str, created_at: datetime, ttl: timedelta = MAX_TTL) -> Task:
+               node: str, created_at: datetime, ttl: timedelta = MAX_TTL,
+               scope_limit: tuple[str, int] | None = None) -> Task:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             task_id = self._create_in_transaction(db, key=key, main_goal=main_goal,
-                child_goal=child_goal, dod=dod, agent=agent, node=node, created_at=created_at, ttl=ttl)
+                child_goal=child_goal, dod=dod, agent=agent, node=node, created_at=created_at, ttl=ttl,
+                scope_limit=scope_limit)
         return self.get(task_id)
 
-    def _create_in_transaction(self, db: sqlite3.Connection, *, key: str, main_goal: str, child_goal: str, dod: str, agent: str, node: str, created_at: datetime, ttl: timedelta) -> int:
+    def _create_in_transaction(self, db: sqlite3.Connection, *, key: str, main_goal: str, child_goal: str, dod: str, agent: str, node: str, created_at: datetime, ttl: timedelta,
+                               scope_limit: tuple[str, int] | None = None) -> int:
         if not db.in_transaction:
             raise HarnessError('active transaction required')
         start = _dt(created_at)
@@ -154,6 +157,17 @@ class HarnessStore:
             raise HarnessError("child TTL must be >0 and <=24 hours")
         if not all(isinstance(v, str) and v.strip() for v in (key, main_goal, child_goal, dod, agent, node)):
             raise HarnessError("all task fields are required")
+        if scope_limit is not None:
+            prefix, maximum = scope_limit
+            if (not isinstance(prefix, str) or not prefix or not main_goal.startswith(prefix)
+                    or type(maximum) is not int or maximum < 1):
+                raise HarnessError("invalid scoped capacity policy")
+            scoped = db.execute("""SELECT COUNT(*) FROM harness_tasks
+                WHERE substr(main_goal, 1, length(?)) = ? AND
+                (state NOT IN ('DONE_VERIFIED','FAILED','EXPIRED')
+                 OR cleanup_state != 'CLEANED_VERIFIED')""", (prefix, prefix)).fetchone()[0]
+            if scoped >= maximum:
+                raise HarnessError("scoped capacity limit: outstanding tasks including unverified cleanup")
         # One active task for exactly the same main/child goal; not a hidden
         # way to spawn duplicates with new request keys.
         dup = db.execute("""SELECT id,state,cleanup_state FROM harness_tasks
