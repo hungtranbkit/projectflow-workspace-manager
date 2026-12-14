@@ -424,7 +424,16 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
         if not user:
             raise PrivilegedError("PRIVILEGED_REQUIRES_AUTH",
                                   "Separate requester/approver identities need AUTH_MODE=required", 403)
+        _require_hosted_opt_in()
         return user
+
+    def _require_hosted_opt_in() -> None:
+        """Privileged operations only exist in hosted mode; like shells they
+        also need the host operator's PROJECTFLOW_SHELL_HOSTED=1 opt-in."""
+        if not shells.policy.hosted_enabled:
+            raise PrivilegedError("SHELL_HOSTED_DISABLED",
+                                  "Hosted shells and privileged operations need the host operator's separate "
+                                  "PROJECTFLOW_SHELL_HOSTED=1 opt-in", 403)
 
     def _privileged_row(wid: int, rid: int) -> dict:
         row = db.one("SELECT id,workspace_id FROM privileged_requests WHERE id=?", (rid,))
@@ -439,6 +448,8 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
     def privileged_status(request: Request, wid: int, _authz: None = Depends(require_read_role("workspace", "wid", REQUESTER_ROLE))):
         if settings.auth_mode == "required" and not current_user(request):
             raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+        if settings.auth_mode == "required":
+            _require_hosted_opt_in()
         return {"ok": True, **privileged.status(), "requests": privileged.list_for_workspace(wid)}
 
     @app.post("/api/workspaces/{wid}/privileged-requests")

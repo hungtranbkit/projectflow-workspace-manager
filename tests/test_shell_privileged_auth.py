@@ -334,3 +334,18 @@ def test_hosted_opt_in_is_off_by_default_and_only_literal_1_enables():
     for value in ("0", "true", "yes", " 2", ""):
         assert not ShellPolicy.from_env({"PROJECTFLOW_SHELL_SESSIONS": "1", "PROJECTFLOW_SHELL_HOSTED": value}).hosted_enabled
     assert ShellPolicy.from_env({"PROJECTFLOW_SHELL_SESSIONS": "1", "PROJECTFLOW_SHELL_HOSTED": "1"}).hosted_enabled
+
+
+def test_privileged_ops_also_need_the_hosted_opt_in(org, tmp_path):
+    """Codex review round 3 (#130): even with PROJECTFLOW_PRIVILEGED_OPS armed,
+    privileged endpoints stay closed without PROJECTFLOW_SHELL_HOSTED=1."""
+    import dataclasses
+    _arm(org["app"], tmp_path, FakeSudo())
+    svc = org["app"].state.shell_sessions
+    svc.policy = dataclasses.replace(svc.policy, hosted_enabled=False)
+    u, wid = org["users"], org["wid"]
+    r = _request(u["admin"], wid)
+    assert r.status_code == 403 and r.json()["code"] == "SHELL_HOSTED_DISABLED"
+    assert org["db"].one("SELECT COUNT(*) n FROM privileged_requests")["n"] == 0
+    r = u["owner"].get(f"/api/workspaces/{wid}/privileged/status")
+    assert r.status_code == 403 and r.json()["code"] == "SHELL_HOSTED_DISABLED"

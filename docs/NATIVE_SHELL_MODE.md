@@ -59,7 +59,7 @@ ProjectFlow never installs, edits or creates a broker, a catalog or a sudoers ru
 | Variable | Default | Meaning |
 |---|---|---|
 | `PROJECTFLOW_SHELL_SESSIONS` | unset (off) | `1` enables Native Shell |
-| `PROJECTFLOW_SHELL_HOSTED` | unset (off) | `AUTH_MODE=required` only: `1` lets workspace ADMINs start shells. A shell runs as the ProjectFlow service account, so this is the host operator's trust decision. Without it, hosted mode refuses every shell route (`SHELL_HOSTED_DISABLED`). |
+| `PROJECTFLOW_SHELL_HOSTED` | unset (off) | `AUTH_MODE=required` only: `1` lets workspace ADMINs start shells. A shell runs as the ProjectFlow service account, so this is the host operator's trust decision. Without it, hosted mode refuses every shell route and every privileged-operation route (`SHELL_HOSTED_DISABLED`). |
 | `PROJECTFLOW_SHELL_MAX_SESSIONS` | 4 | live shells per host |
 | `PROJECTFLOW_SHELL_MIN_MEM_MB` | 256 | MemAvailable floor |
 | `PROJECTFLOW_SHELL_IDLE_TIMEOUT` | 1800 | seconds without I/O |
