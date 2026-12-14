@@ -59,6 +59,7 @@ ProjectFlow never installs, edits or creates a broker, a catalog or a sudoers ru
 | Variable | Default | Meaning |
 |---|---|---|
 | `PROJECTFLOW_SHELL_SESSIONS` | unset (off) | `1` enables Native Shell |
+| `PROJECTFLOW_SHELL_HOSTED` | unset (off) | `AUTH_MODE=required` only: `1` lets workspace ADMINs start shells. A shell runs as the ProjectFlow service account, so this is the host operator's trust decision. Without it, hosted mode refuses every shell route (`SHELL_HOSTED_DISABLED`). |
 | `PROJECTFLOW_SHELL_MAX_SESSIONS` | 4 | live shells per host |
 | `PROJECTFLOW_SHELL_MIN_MEM_MB` | 256 | MemAvailable floor |
 | `PROJECTFLOW_SHELL_IDLE_TIMEOUT` | 1800 | seconds without I/O |
@@ -78,7 +79,7 @@ ProjectFlow never installs, edits or creates a broker, a catalog or a sudoers ru
 ## Rollout
 
 1. Merge through PR + CI. With the flags unset the release does nothing new (verified by `test_disabled_by_default_hides_button_and_refuses`).
-2. Staging/canary: set `PROJECTFLOW_SHELL_SESSIONS=1` and `PROJECTFLOW_SHELL_MAX_SESSIONS=2` on one loopback-bound or `AUTH_MODE=required` instance. Run `scripts/shell_mode_canary.py <checkout> <python> <evidence.json>`: it starts its own isolated instance on 127.0.0.1:18765 (override with `PF_SHELL_CANARY_PORT`), never uses sudo, and only touches processes it started.
+2. Staging/canary: set `PROJECTFLOW_SHELL_SESSIONS=1` and `PROJECTFLOW_SHELL_MAX_SESSIONS=2` on one loopback-bound instance (or an `AUTH_MODE=required` instance that also sets `PROJECTFLOW_SHELL_HOSTED=1`). Run `scripts/shell_mode_canary.py <checkout> <python> <evidence.json>`: it starts its own isolated instance on 127.0.0.1:18765 (override with `PF_SHELL_CANARY_PORT`), never uses sudo, and only touches processes it started.
 3. Dell canary done (22/22, see Evidence). M910: run the same script there as the normal user from an approved session (Terminal MCP Shell session on m910, or `ssh` from Dell), then enable per host.
 4. Privileged gate: only after the owner installs and reviews a broker plus catalog, and separately approves enabling it on a named host.
 

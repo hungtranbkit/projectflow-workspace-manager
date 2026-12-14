@@ -31,6 +31,7 @@ CATALOG_JSON = {"operations": {"restart-unit": {"description": "Restart an appro
 @pytest.fixture(autouse=True)
 def _enable(monkeypatch, tmp_path):
     monkeypatch.setenv("PROJECTFLOW_SHELL_SESSIONS", "1")
+    monkeypatch.setenv("PROJECTFLOW_SHELL_HOSTED", "1")
     monkeypatch.setenv("HOME", str(tmp_path))
 
 
@@ -304,3 +305,32 @@ def test_real_unconfigured_broker_fails_closed(org):
     svc.config = PrivilegedConfig(enabled=True, broker=None, catalog=None)
     r = _request(org["users"]["admin"], org["wid"])
     assert r.json()["code"] == "BROKER_NOT_CONFIGURED"
+
+
+def test_hosted_mode_refuses_shells_without_the_separate_operator_opt_in(org):
+    """Codex review P1 (#130): PROJECTFLOW_SHELL_SESSIONS=1 alone must not
+    hand a tenant ADMIN a shell running as the service account."""
+    import dataclasses
+    u, wid, svc = org["users"], org["wid"], org["app"].state.shell_sessions
+    sid = _post(u["admin"], f"/api/workspaces/{wid}/shell").json()["session_id"]
+    page = u["admin"].get(f"/workspaces/{wid}/shell/{sid}").text
+    token = page.split("'pf-token.' + \"", 1)[1].split('"', 1)[0]
+    svc.policy = dataclasses.replace(svc.policy, hosted_enabled=False)
+    before = org["db"].one("SELECT COUNT(*) n FROM shell_sessions")["n"]
+    r = _post(u["admin"], f"/api/workspaces/{wid}/shell")
+    assert r.status_code == 403 and "SHELL_HOSTED_DISABLED" in r.text
+    assert org["db"].one("SELECT COUNT(*) n FROM shell_sessions")["n"] == before
+    assert u["owner2"].get(f"/api/workspaces/{wid}/shell/{sid}").status_code == 403
+    with pytest.raises(WebSocketDisconnect) as e:
+        with u["admin"].websocket_connect(f"/ws/shell/{sid}", subprotocols=["pf-shell.v1", f"pf-token.{token}"],
+                                          headers={"origin": "http://testserver"}) as ws:
+            ws.receive()
+    assert e.value.code == 4403
+
+
+def test_hosted_opt_in_is_off_by_default_and_only_literal_1_enables():
+    from app.services.shell_sessions import ShellPolicy
+    assert not ShellPolicy.from_env({"PROJECTFLOW_SHELL_SESSIONS": "1"}).hosted_enabled
+    for value in ("0", "true", "yes", " 2", ""):
+        assert not ShellPolicy.from_env({"PROJECTFLOW_SHELL_SESSIONS": "1", "PROJECTFLOW_SHELL_HOSTED": value}).hosted_enabled
+    assert ShellPolicy.from_env({"PROJECTFLOW_SHELL_SESSIONS": "1", "PROJECTFLOW_SHELL_HOSTED": "1"}).hosted_enabled

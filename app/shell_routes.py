@@ -152,6 +152,12 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
             user = current_user(conn)
             if not user:
                 raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+            if not shells.policy.hosted_enabled:
+                # A tenant ADMIN is not, by that role, trusted with the
+                # service account; the host operator must opt in separately.
+                raise ShellError("SHELL_HOSTED_DISABLED",
+                                 "Shells run as the ProjectFlow service account; hosted mode needs the "
+                                 "host operator's separate PROJECTFLOW_SHELL_HOSTED=1 opt-in", 403)
             return f"user:{user['id']}"
         client = conn.client.host if conn.client else None
         if not (_is_loopback(settings.host) and _is_loopback(client)):
@@ -226,8 +232,8 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
     # Template helpers so workspace/live pages can show Shell sessions
     # without changing their route handlers.
     def _shell_ui(wid: int | None = None) -> dict:
-        info = {"enabled": shells.policy.enabled, "node_id": shells.policy.node_id, "sessions": []}
-        if wid is not None and shells.policy.enabled:
+        info = {"enabled": shells.policy.enabled and (settings.auth_mode != "required" or shells.policy.hosted_enabled), "node_id": shells.policy.node_id, "sessions": []}
+        if wid is not None and info["enabled"]:
             info["sessions"] = shells.list_for_workspace(wid)
         return info
 

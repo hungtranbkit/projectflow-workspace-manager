@@ -13,7 +13,8 @@ module.
 
 Contract
 - OFF by default. PROJECTFLOW_SHELL_SESSIONS=1 enables it; anything else
-  keeps it disabled (fail closed).
+  keeps it disabled (fail closed). Hosted mode (AUTH_MODE=required) also
+  needs PROJECTFLOW_SHELL_HOSTED=1: the shell runs as the service uid.
 - Environment is an allowlist (PATH, HOME, LANG, ...). ProjectFlow's own
   secrets (session secret, encryption keys, GitHub App key, SMTP password,
   provider tokens) are never inherited.
@@ -63,6 +64,10 @@ from typing import Callable
 from app.services.secret_redaction import redact
 
 ENABLE_ENV = "PROJECTFLOW_SHELL_SESSIONS"
+# Hosted mode (AUTH_MODE=required) needs this second, separate opt-in: a
+# shell runs as the ProjectFlow service uid, so granting it to tenant ADMINs
+# is a host-operator trust decision, never implied by enabling shells.
+HOSTED_ENABLE_ENV = "PROJECTFLOW_SHELL_HOSTED"
 LIVE_STATUSES = ("STARTING", "RUNNING")
 
 SHELL_SCHEMA = """
@@ -120,6 +125,7 @@ class ShellError(RuntimeError):
 @dataclass(frozen=True)
 class ShellPolicy:
     enabled: bool = False
+    hosted_enabled: bool = False
     max_sessions: int = 4
     min_mem_available_mb: int = 256
     idle_timeout_seconds: int = 1800
@@ -142,6 +148,7 @@ class ShellPolicy:
 
         return cls(
             enabled=env.get(ENABLE_ENV, "").strip() == "1",
+            hosted_enabled=env.get(HOSTED_ENABLE_ENV, "").strip() == "1",
             max_sessions=_int("PROJECTFLOW_SHELL_MAX_SESSIONS", 4),
             min_mem_available_mb=_int("PROJECTFLOW_SHELL_MIN_MEM_MB", 256),
             idle_timeout_seconds=_int("PROJECTFLOW_SHELL_IDLE_TIMEOUT", 1800),
