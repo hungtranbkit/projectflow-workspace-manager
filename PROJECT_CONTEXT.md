@@ -14,7 +14,7 @@
       - The `setsid` cleanup boundary is documented in docs/NATIVE_SHELL_MODE.md.
     - Gates: local CI 326 tests passed, hosted CI success. Targeted suites: 173 passed.
     - Flags are still OFF. The per-host canary and enablement follow the PR's own plan and need owner approval.
-- **Open PRs:** 42/29 draft, then 40/29 after phase 1, then **39/29**.
+- **Open PRs:** 42/29 draft, then 40/29 after phase 1, then **39/29** after the #130 merge. That count excludes this docs PR #155; with it, 40.
   - **Closed: none.** No PR has parity with main (every one has `git cherry` + commits). No head is contained in another PR except deliberate stacks.
 - **Holds, with owner and evidence** (sealed in Dell `~/workspace/task-artifacts/pf-phase2-20261215/DAG-triage.md`):
   - **#47 → #113:** owner's CI direction. The live Dell local-ci controller is byte-identical to #47's first commit 7e349e9. #47's head retires the hosted Actions workflow and conflicts in 14 files.
