@@ -1,0 +1,132 @@
+{% extends 'base.html' %}{% block title %}Shell · {{w.repo_name}} · {{w.branch}}{% endblock %}{% block header_action %}<span class="badge shell-mode">Native Shell</span> <span class="badge {{s.status|lower}}" id="shell-status">{{s.status}}</span> <a href="/agents/live">Live Agents</a>{% endblock %}{% block content %}
+<link rel="stylesheet" href="/static/vendor/xterm.min.css">
+<style>
+.shell-mode{background:#24425a;color:#fff}
+.shell-bar{display:flex;flex-wrap:wrap;gap:.4rem;margin:.5rem 0}
+.shell-bar button{min-height:44px;min-width:44px}
+.shell-input{display:flex;gap:.4rem;align-items:stretch;margin:.5rem 0}
+.shell-input textarea{flex:1;font-size:16px;min-height:44px;max-height:30vh;font-family:monospace}
+.rc-chip{font-family:monospace;padding:.15rem .5rem;border-radius:.3rem;background:#e7eef3}
+.rc-chip.fail{background:#fbe3e1;color:#8a1f11}
+@media (max-width:600px){.facts{grid-template-columns:1fr 1fr}.terminal-box{height:55vh}}
+</style>
+<section class="facts">
+<div><small>Mode</small><b>Native Shell (bash)</b></div>
+<div><small>Node</small><code>{{s.node_id}}</code></div>
+<div><small>Repository</small><code>{{w.repo_name}}</code></div>
+<div><small>Branch</small><code>{{w.branch}}</code></div>
+<div><small>Started by</small><code>{{s.started_by}}</code></div>
+<div><small>Run as</small><code>uid {{s.uid}} (no elevation)</code></div>
+<div><small>Commands</small><b id="cmd-count">{{s.command_count}}</b></div>
+<div><small>Last exit</small><span id="last-rc" class="rc-chip{% if s.last_command_exit not in [none, 0] %} fail{% endif %}">{{ s.last_command_exit if s.last_command_exit is not none else '—' }}</span></div>
+</section>
+{% if attach_token %}
+<div class="shell-bar" role="toolbar" aria-label="Shell controls">
+<button type="button" class="danger" id="btn-cancel" title="SIGINT to the running command">Cancel (Ctrl-C)</button>
+<button type="button" class="ghost" data-key="\t">Tab</button>
+<button type="button" class="ghost" data-key="\u001b">Esc</button>
+<button type="button" class="ghost" data-key="\u001b[A" aria-label="Up">↑</button>
+<button type="button" class="ghost" data-key="\u001b[B" aria-label="Down">↓</button>
+<button type="button" class="ghost" id="btn-copy">Copy selection</button>
+<button type="button" class="ghost" id="btn-paste">Paste</button>
+<button type="button" class="ghost" id="fullscreen-toggle">Fullscreen</button>
+<form method="post" action="/api/workspaces/{{w.id}}/shell/{{s.id}}/stop" onsubmit="return confirm('Dừng shell này? Mọi tiến trình trong shell sẽ bị kết thúc.')"><button class="danger">Stop shell</button></form>
+</div>
+{% else %}
+<div class="alert"><b>Shell {{s.status}}</b><p>exit code: {{s.exit_code if s.exit_code is not none else '—'}} · reason: {{s.stop_reason or '—'}}</p></div>
+{% endif %}
+<div id="terminal" class="terminal-box"></div>
+{% if attach_token %}
+<form class="shell-input" id="mobile-input" onsubmit="return false">
+<textarea id="draft" rows="1" placeholder="Gõ / dán lệnh (dành cho điện thoại)" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+<button type="button" id="btn-send" class="ghost">Gửi</button>
+<button type="button" id="btn-send-enter" class="success">Gửi + Enter</button>
+</form>
+<p><small id="shell-note"></small></p>
+{% endif %}
+<script src="/static/vendor/xterm.min.js"></script>
+<script>
+(function(){
+  var term = new Terminal({convertEol:false, fontSize:13, scrollback:5000, theme:{background:'#17252f'}});
+  term.open(document.getElementById('terminal'));
+  {% if not attach_token %}
+  term.write({{ (transcript or '') | tojson }}.replace(/\n/g, '\r\n'));
+  term.write('\r\n\n[shell ended]\r\n');
+  {% else %}
+  var csrf = (typeof CSRF_TOKEN !== 'undefined') ? CSRF_TOKEN : null;
+  var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  // The attach token rides in Sec-WebSocket-Protocol, never in the URL.
+  var ws = new WebSocket(proto + '//' + location.host + '/ws/shell/{{s.id}}', ['pf-shell.v1', 'pf-token.' + {{ attach_token | tojson }}]);
+  ws.binaryType = 'arraybuffer';
+  var enc = new TextEncoder();
+  var note = document.getElementById('shell-note');
+  var count = document.getElementById('cmd-count'), rcEl = document.getElementById('last-rc');
+  function setNote(t){ note.textContent = t; }
+  ws.onmessage = function(ev){
+    if (typeof ev.data !== 'string') { term.write(new Uint8Array(ev.data)); return; }
+    var msg; try { msg = JSON.parse(ev.data); } catch(e){ return; }
+    if (msg.type === 'exit_status') {
+      count.textContent = String((parseInt(count.textContent, 10) || 0) + 1);
+      rcEl.textContent = String(msg.rc); rcEl.className = 'rc-chip' + (msg.rc ? ' fail' : '');
+    } else if (msg.type === 'exit') {
+      document.getElementById('shell-status').textContent = 'EXITED';
+      term.write('\r\n\n[shell exited' + (msg.exit_code != null ? ' · code ' + msg.exit_code : '') + (msg.reason ? ' · ' + msg.reason : '') + ']\r\n');
+    } else if (msg.type === 'ack') { setNote('Đã gửi.'); }
+    else if (msg.type === 'cancelled') { setNote('Cancel: ' + msg.method); }
+    else if (msg.type === 'error') { setNote('Lỗi: ' + msg.code); }
+  };
+  ws.onclose = function(ev){ if (ev.code === 4403) setNote('Không có quyền mở shell này.'); else setNote('Đã ngắt kết nối. Shell vẫn chạy cho tới khi Stop hoặc hết thời gian chờ; tải lại trang để kết nối lại.'); };
+  function send(bytes){ if (ws.readyState === 1) ws.send(bytes); }
+  term.onData(function(data){ send(enc.encode(data)); });
+  function sendResize(){ if (ws.readyState === 1) ws.send(JSON.stringify({type:'resize', rows: term.rows, cols: term.cols})); }
+  window.addEventListener('resize', sendResize);
+  ws.onopen = sendResize;
+  document.getElementById('btn-cancel').onclick = function(){
+    if (ws.readyState === 1) { ws.send(JSON.stringify({type:'cancel'})); return; }
+    var h = {}; if (csrf) h['X-CSRF-Token'] = csrf; h['Accept'] = 'application/json';
+    fetch('/api/workspaces/{{w.id}}/shell/{{s.id}}/cancel', {method:'POST', headers:h});
+  };
+  Array.prototype.forEach.call(document.querySelectorAll('[data-key]'), function(b){
+    b.onclick = function(){ send(enc.encode(JSON.parse('"' + b.getAttribute('data-key') + '"'))); term.focus(); };
+  });
+  document.getElementById('btn-copy').onclick = function(){
+    var sel = term.getSelection();
+    if (!sel) { setNote('Chưa chọn đoạn nào.'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(sel).then(function(){ setNote('Đã copy.'); }, function(){ setNote('Trình duyệt không cho copy; hãy dùng Ctrl/Cmd+C.'); });
+  };
+  // Paste goes through the draft box, never straight to the PTY, so a
+  // multi-line clipboard cannot start executing line by line.
+  var draft = document.getElementById('draft');
+  document.getElementById('btn-paste').onclick = function(){
+    if (!(navigator.clipboard && navigator.clipboard.readText)) { draft.focus(); setNote('Dán vào ô bên dưới (giữ để dán trên điện thoại).'); return; }
+    navigator.clipboard.readText().then(function(t){ draft.value += t; draft.focus(); }, function(){ draft.focus(); setNote('Dán vào ô bên dưới.'); });
+  };
+  var seq = 0;
+  function submitDraft(withEnter){
+    var text = draft.value;
+    if (!text) return;
+    var multiline = /[\r\n]/.test(text);
+    var payload;
+    if (withEnter) {
+      payload = text.replace(/\r\n?|\n/g, '\r') + '\r';
+    } else if (multiline) {
+      if (!term.modes || !term.modes.bracketedPasteMode) { setNote('Shell chưa bật bracketed paste; nhiều dòng chỉ gửi được bằng "Gửi + Enter".'); return; }
+      payload = '\u001b[200~' + text.split('\u001b[201~').join('') + '\u001b[201~';
+    } else {
+      payload = text;
+    }
+    if (ws.readyState !== 1) { setNote('Chưa kết nối.'); return; }
+    ws.send(JSON.stringify({type:'input', id: ++seq, data: payload}));
+    draft.value = '';
+  }
+  document.getElementById('btn-send').onclick = function(){ submitDraft(false); };
+  document.getElementById('btn-send-enter').onclick = function(){ submitDraft(true); };
+  var fsBtn = document.getElementById('fullscreen-toggle');
+  fsBtn.onclick = function(){
+    var box = document.getElementById('terminal');
+    if (document.fullscreenElement) document.exitFullscreen(); else if (box.requestFullscreen) box.requestFullscreen();
+  };
+  {% endif %}
+})();
+</script>
+{% endblock %}
