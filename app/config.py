@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from app.services.qm_agent import normalize_authorized_qm_origin
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,9 @@ class Settings:
     # not hand-rolled), which only honors X-Forwarded-For/-Proto when
     # the DIRECT connecting peer is itself in this list.
     trusted_proxy_ips: tuple[str, ...] = ()
+    # Optional direct origin for the separate QM Agent UI. Validated in
+    # app.services.qm_agent; empty/invalid values keep the integration off.
+    qm_authorized_url: str | None = None
 
     @property
     def worktree_root(self) -> Path:
@@ -111,4 +115,5 @@ def load_settings() -> Settings:
         github_webhook_secret=os.getenv("WORKSPACE_MANAGER_GITHUB_WEBHOOK_SECRET") or None,
         trusted_proxy_ips=tuple(
             k.strip() for k in os.getenv("WORKSPACE_MANAGER_TRUSTED_PROXY_IPS", "").split(",") if k.strip()),
+        qm_authorized_url=normalize_authorized_qm_origin(os.getenv("WORKSPACE_MANAGER_QM_AUTHORIZED_URL")),
     )
