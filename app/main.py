@@ -40,7 +40,9 @@ from app.services.privileged_ops import PrivilegedOpsService
 from app.shell_routes import register_shell_routes
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
+from app.services.home_repo import builder_context_lines as home_context_lines, status_view as home_status_view
 from app.services import wayfinder_adapter
+from app.services import pr_governance
 from app.services.task_decision_service import TaskDecisionService, RISK_PROFILES as TDS_RISK_PROFILES, effective_task_prompt, prompt_source, LIVE_SESSION_STATUSES, humanize_blocker
 from app.services.user_state_view import user_task_state, progress_summary, humanize_enum
 from app.services.gate_waiver_service import GateWaiverError, GateWaiverService
@@ -62,12 +64,14 @@ from app.services.change_service import ChangeService, ChangeError, CHANGE_TYPES
 from app.services.change_list_summary_service import ChangeListSummaryService
 from app.services.simple_view_service import SimpleViewService, t as simple_t
 from app.services.auth_service import AuthService, AuthError
+from app.services.qm_agent import normalize_authorized_qm_origin, qm_local_health_ok
 from app.services.organization_service import OrganizationService, OrganizationError, ROLES as ORG_ROLES
 from app.services.authz_service import AuthzService, ROLE_LEVEL
 from app.services.secrets_service import SecretsService, SecretsError
 from app.services.secret_redaction import redact as secret_redact
 from app.services.email_sender import EmailSenderService
 from app.services.csrf import issue_csrf_token, require_csrf, require_csrf_unless_bearer
+from app.services import ws_guard
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
@@ -562,8 +566,28 @@ def create_app(settings=None):
             auth_logger.warning("B0.2_MIGRATION: %s -- no repository was auto-assigned.", migration_result["reason"])
 
     cleanup_worker.start(); agent_sessions.reconcile_on_startup(); shell_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
+    # QM Agent link: a single-operator Dell tool. Hosted mode
+    # (AUTH_MODE=required) has no instance-operator role -- any tenant
+    # member could otherwise see this machine's QM origin -- so, like the
+    # Wayfinder dashboard, it is only served in self-hosted mode.
+    qm_authorized_url = (normalize_authorized_qm_origin(settings.qm_authorized_url)
+                         if settings.auth_mode != "required" else None)
+    _qm_health_cache = {"at": 0.0, "ok": False}
+    _qm_health_lock = threading.Lock()
+    def _qm_health_cached(ttl: float = 5.0) -> bool:
+        # One loopback probe per TTL, serialized, so a request flood cannot
+        # tie up worker threads on a stalled QM listener.
+        with _qm_health_lock:
+            now = time.monotonic()
+            if _qm_health_cache["at"] and now - _qm_health_cache["at"] < ttl:
+                return _qm_health_cache["ok"]
+            ok = bool(qm_local_health_ok())
+            _qm_health_cache.update(at=time.monotonic(), ok=ok)
+            return ok
     def render(request, name, **ctx):
-        resp = templates.TemplateResponse(request=request, name=name, context={"settings": settings, "mode": _ui_mode(request), **ctx})
+        qm_visible_url = qm_authorized_url
+        resp = templates.TemplateResponse(request=request, name=name, context={
+            "settings": settings, "mode": _ui_mode(request), "qm_authorized_url": qm_visible_url, **ctx})
         _apply_mode_cookie(request, resp)
         return resp
 
@@ -1812,6 +1836,9 @@ def create_app(settings=None):
                 except Exception: rules=None
             if workspace:
                 parts += builder_skill_lines(t["title"], workspace.get("agent"), receipt=skill_receipt)
+                # Home Repo context (OFF unless PROJECTFLOW_HOME_CONTEXT=1); the
+                # repository AGENTS.md below still follows and wins on conflict.
+                parts += home_context_lines(repo_row["repo_path"] if repo_row else None, workspace.get("agent"))
             parts.append("## RULES")
             parts.append("Read AGENTS.md and PROJECT.yaml before modifying code.")
             if rules: parts+=["",rules]
@@ -2896,6 +2923,7 @@ def create_app(settings=None):
             return RedirectResponse("/auth/login",303)
         response=render(request,"skills_center.html",catalog=catalog_view(),
                         deliveries=recent_delivery_receipts(db,_visible_repo_ids(request)),
+                        home=home_status_view() if _visible_repo_ids(request) is None else {"available":False,"problem":"hosted"},
                         wayfinder_mode=wayfinder_adapter.mode() if _visible_repo_ids(request) is None else "off")
         response.headers["Cache-Control"]="no-store"
         return response
@@ -2939,6 +2967,37 @@ def create_app(settings=None):
             return JSONResponse({"ok":False,"code":"NO_VALID_SNAPSHOT"},status_code=404,headers={"Cache-Control":"no-store"})
         return JSONResponse({"ok":True,"plan":plan},headers={"Cache-Control":"no-store"})
 
+    def _governance_ledger():
+        """PR lifecycle ledger (#133) written by scripts/pr_governance.py.
+        Read-only here; a missing ledger is an honest empty state."""
+        path=Path(os.getenv("PROJECTFLOW_GOVERNANCE_DB") or settings.state_dir/"governance"/"ledger.sqlite3")
+        return pr_governance.Ledger(path) if path.is_file() else None
+
+    @app.get("/governance",response_class=HTMLResponse)
+    def governance_queue(request:Request, show:str="actionable"):
+        if settings.auth_mode == "required" and not current_user(request):
+            return RedirectResponse("/auth/login",303)
+        # Fleet-wide and bound to no ProjectFlow repository: no tenant scope,
+        # so (like Wayfinder) it is served in single-user mode only.
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_governance_ledger()
+        rows=ledger.queue(include_waiting=show=="all") if ledger else []
+        response=render(request,"governance.html",rows=rows,summary=ledger.summary() if ledger else None,
+                        show="all" if show=="all" else "actionable",policy=pr_governance.POLICY_VERSION)
+        response.headers["Cache-Control"]="no-store"
+        return response
+
+    @app.get("/api/governance/queue")
+    def governance_queue_api(request:Request, show:str="actionable"):
+        if settings.auth_mode == "required" and not current_user(request):
+            return JSONResponse({"ok":False,"code":"AUTH_REQUIRED"},status_code=401)
+        if _visible_repo_ids(request) is not None: raise HTTPException(404)
+        ledger=_governance_ledger()
+        if ledger is None:
+            return JSONResponse({"ok":False,"code":"NO_LEDGER"},status_code=404,headers={"Cache-Control":"no-store"})
+        return JSONResponse({"ok":True,"policy":pr_governance.POLICY_VERSION,"summary":ledger.summary(),
+                             "queue":ledger.queue(include_waiting=show=="all")},headers={"Cache-Control":"no-store"})
+
     @app.get("/agents/live",response_class=HTMLResponse)
     def agents_live(request:Request):
         rows=_filter_rows(db.all("SELECT s.*,w.agent workspace_agent,w.role,w.repository_id,r.repo_name,w.task_id tid,t.title task_title FROM agent_sessions s "
@@ -2949,6 +3008,23 @@ def create_app(settings=None):
             row["activity_hint"]=activity_summary(row["id"], 160)
             row["possibly_stuck"]=session_possibly_stuck(row)
         return render(request,"agents_live.html",sessions=rows)
+    @app.get("/qm-agent", response_class=HTMLResponse)
+    def qm_agent_page(request: Request):
+        if settings.auth_mode == "required":
+            user = _require_login_redirect(request)
+            if not isinstance(user, dict):
+                return user
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return render(request, "qm_agent.html", qm_authorized_url=qm_authorized_url)
+    @app.get("/api/qm-agent/status")
+    def qm_agent_status(request: Request):
+        if settings.auth_mode == "required" and not current_user(request):
+            raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return JSONResponse({"configured": True, "healthy": _qm_health_cached()},
+                            headers={"Cache-Control": "no-store"})
     @app.get("/workspaces/{wid}/sessions/{sid}",response_class=HTMLResponse)
     def session_detail(request:Request,wid:int,sid:int, _authz: None = Depends(require_read_role("workspace", "wid"))):
         w=agent_row(wid); s=session_row(sid)
@@ -2959,9 +3035,44 @@ def create_app(settings=None):
     async def session_ws(websocket:WebSocket,sid:int):
         """Browser <-> WebSocket <-> real PTY. VIEW_ONLY connections never
         forward stdin, enforced here server-side regardless of what the
-        client sends (section 15)."""
-        await websocket.accept()
+        client sends (section 15).
+
+        Admission runs BEFORE the handshake is accepted (ws_guard): an Origin,
+        when sent, must match Host; under AUTH_MODE=none the Host must be an
+        IP literal/localhost/allow-listed name (DNS rebinding); under
+        AUTH_MODE=required the caller must be a logged-in member of every org
+        owning the session's workspace -- VIEWER may watch, only MEMBER+ may
+        type or resize. Refusals close with 1008 and are audited."""
         row=db.one("SELECT * FROM agent_sessions WHERE id=?",(sid,))
+        refusal=ws_guard.origin_verdict(websocket.headers.get("origin"), websocket.headers.get("host"))
+        can_write=True
+        if refusal is None and settings.auth_mode!="required":
+            # Rebinding needs a browser, and a browser always sends Origin.
+            if websocket.headers.get("origin") is not None:
+                refusal=ws_guard.host_verdict_without_login(websocket.headers.get("host"))
+        elif refusal is None:
+            user=current_user(websocket)
+            if not user:
+                refusal="AUTHENTICATION_REQUIRED"
+            elif not row:
+                refusal="NOT_FOUND"
+            else:
+                org_ids=authz_service.resolve_organization_ids("workspace",int(row["workspace_id"]))
+                roles=[org_service.member_role(org_id,user["id"]) for org_id in org_ids]
+                if not org_ids or not all(roles):
+                    refusal="NOT_FOUND"  # existence-hiding, same as require_read_role
+                else:
+                    can_write=all(ROLE_LEVEL[r]>=ROLE_LEVEL["MEMBER"] for r in roles)
+        if refusal is not None:
+            if row and ws_guard.should_audit(sid,refusal,time.monotonic()):
+                db.event("agent_session",sid,"SESSION_WS_REFUSED",f"reason={refusal} workspace={row['workspace_id']}")
+            # Accept only to say why (the page shows it), then close: nothing
+            # is subscribed and no input is read.
+            await websocket.accept()
+            await websocket.send_json({"type":"refused","reason":refusal})
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
         live=agent_sessions.get(sid)
         if not row or not live:
             await websocket.send_json({"type":"exit","exit_code":row["exit_code"] if row else None,"status":row["status"] if row else "NOT_FOUND"})
@@ -2979,9 +3090,9 @@ def create_app(settings=None):
                 if "text" in msg and msg["text"] is not None:
                     try: data=json.loads(msg["text"])
                     except ValueError: continue
-                    if data.get("type")=="resize": live.resize(int(data.get("rows",24)),int(data.get("cols",80)))
+                    if data.get("type")=="resize" and can_write: live.resize(int(data.get("rows",24)),int(data.get("cols",80)))
                 elif "bytes" in msg and msg["bytes"] is not None:
-                    if live.mode=="INTERACTIVE" and not live.closed:
+                    if can_write and live.mode=="INTERACTIVE" and not live.closed:
                         try: live.write(msg["bytes"])
                         except SessionError: pass
         except WebSocketDisconnect:

@@ -27,7 +27,7 @@
   ws.binaryType = 'arraybuffer';
   ws.onmessage = function(ev){
     if (typeof ev.data === 'string') {
-      try { var msg = JSON.parse(ev.data); if (msg.type === 'exit') { term.write('\r\n\n[session exited]\r\n'); } } catch(e){}
+      try { var msg = JSON.parse(ev.data); if (msg.type === 'exit') { term.write('\r\n\n[session exited]\r\n'); } else if (msg.type === 'refused') { term.write('\r\n\n[terminal refused: ' + String(msg.reason).replace(/[^A-Z_]/g,'') + ']\r\n'); } } catch(e){}
       return;
     }
     term.write(new Uint8Array(ev.data));

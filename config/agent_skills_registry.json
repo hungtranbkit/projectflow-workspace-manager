@@ -179,6 +179,38 @@
         "path": "skills/engineering/wayfinder/SKILL.md",
         "license": "MIT"
       }
+    },
+    {
+      "id": "unicode-audit",
+      "version": "1.0.0",
+      "triggers": [
+        "code review",
+        "audit",
+        "release check",
+        "QR payload",
+        "UART",
+        "UTF-8",
+        "Vietnamese text"
+      ],
+      "timeout_seconds": 900,
+      "capabilities": [
+        "read-evidence",
+        "test-sandbox",
+        "propose-change"
+      ],
+      "evidence": [
+        "commit",
+        "boundary",
+        "fixture",
+        "command",
+        "observed_result",
+        "verdict",
+        "release_blocker"
+      ],
+      "providers": [
+        "codex",
+        "claude-code"
+      ]
     }
   ]
 }

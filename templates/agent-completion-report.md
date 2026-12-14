@@ -81,3 +81,8 @@ full 40-character Git commit SHA from `git rev-parse HEAD`
   tested", "manually verified", "integration passed", or "ready for
   main". Those are separate, later signals a human or the Integration
   Agent records independently.
+- `READY` is also never DONE. Task completion is decided by the PR
+  lifecycle gate (`python scripts/pr_governance.py task complete`, see
+  templates/agent-task-contract.md): reviewed merge of the exact head plus
+  post-merge checks for code, and approved deployment plus real acceptance
+  evidence for releases. Report BLOCKED explicitly instead of a fake DONE.

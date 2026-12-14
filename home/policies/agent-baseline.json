@@ -1,0 +1,18 @@
+{
+  "$comment": "Deny-only baseline shared by every registered repository. Merge rule: effective deny = home deny UNION repository extra_deny. A repository can add restrictions but can never remove one, and nothing here grants a permission (grants is always empty).",
+  "schema_version": 1,
+  "id": "agent-baseline",
+  "version": "1.0.0",
+  "deny": [
+    "commit-secrets",
+    "force-push-protected-branch",
+    "merge-or-reset-main-directly",
+    "write-canonical-checkout",
+    "deploy-without-owner-approval",
+    "delete-unowned-session",
+    "post-required-status-by-hand",
+    "bypass-agent-sandbox",
+    "treat-memory-as-live-truth"
+  ],
+  "grants": []
+}
