@@ -278,6 +278,8 @@ def test_approval_expires(org, tmp_path):
 @pytest.mark.parametrize("sudo,code", [
     (FakeSudo(listing="    (ALL : ALL) NOPASSWD: ALL\n"), "UNRESTRICTED_SUDO_DETECTED"),
     (FakeSudo(listing="    (ALL) NOPASSWD: ALL\n"), "UNRESTRICTED_SUDO_DETECTED"),
+    (FakeSudo(listing="    (root) NOPASSWD: ALL\n"), "UNRESTRICTED_SUDO_DETECTED"),
+    (FakeSudo(listing="    (root) SETENV: NOPASSWD: ALL\n"), "UNRESTRICTED_SUDO_DETECTED"),
     (FakeSudo(permit=False), "BROKER_NOT_PERMITTED"),
 ])
 def test_unsafe_or_missing_sudo_policy_fails_closed(org, tmp_path, sudo, code):
@@ -349,3 +351,20 @@ def test_privileged_ops_also_need_the_hosted_opt_in(org, tmp_path):
     assert org["db"].one("SELECT COUNT(*) n FROM privileged_requests")["n"] == 0
     r = u["owner"].get(f"/api/workspaces/{wid}/privileged/status")
     assert r.status_code == 403 and r.json()["code"] == "SHELL_HOSTED_DISABLED"
+
+
+@pytest.mark.parametrize("listing,unsafe", [
+    ("    (ALL : ALL) NOPASSWD: ALL\n", True),
+    ("    (ALL) NOPASSWD: ALL\n", True),
+    ("    (root) NOPASSWD: ALL\n", True),
+    ("    (root : root) NOPASSWD: ALL\n", True),
+    ("    (root) SETENV: NOPASSWD: ALL\n", True),
+    ("    (root) NOPASSWD: /usr/bin/true, ALL\n", True),
+    ("    (ALL : ALL) ALL\n", False),  # password still required
+    ("    (root) NOPASSWD: " + BROKER + "\n", False),
+    ("    (root) NOPASSWD: /usr/bin/ALLOWED\n", False),
+    ("", False),
+])
+def test_unrestricted_nopasswd_detection(listing, unsafe):
+    from app.services.privileged_ops import unrestricted_nopasswd
+    assert unrestricted_nopasswd(listing) is unsafe

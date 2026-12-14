@@ -58,7 +58,26 @@ APPROVER_ROLE = "OWNER"
 _FORBIDDEN_TOKEN = re.compile(r"(?i)(^|[^a-z])(sh|bash|zsh|dash|fish|shell|su|sudo|root|login|passwd|visudo|sudoers)([^a-z]|$)")
 _SAFE_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 _SAFE_VALUE = re.compile(r"^[A-Za-z0-9@._:+-]{1,128}$")
-_UNRESTRICTED = re.compile(r"\(\s*ALL(\s*:\s*ALL)?\s*\)\s*NOPASSWD:\s*ALL\s*$", re.M)
+_SUDO_ENTRY = re.compile(r"^\s*\((?P<runas>[^)]*)\)\s*(?P<rest>.*)$")
+_SUDO_TAG = re.compile(r"^\s*([A-Z_]+):\s*")
+
+
+def unrestricted_nopasswd(listing: str) -> bool:
+    """True if any `sudo -l` entry grants passwordless ALL commands, under any
+    run-as spec: `(ALL) NOPASSWD: ALL`, `(ALL : ALL) NOPASSWD: ALL`,
+    `(root) NOPASSWD: ALL`, `(root) SETENV: NOPASSWD: ALL`, or `ALL` inside a
+    command list. Fail closed: such a policy makes the broker pointless."""
+    for line in (listing or "").splitlines():
+        m = _SUDO_ENTRY.match(line)
+        if not m:
+            continue
+        rest, tags = m.group("rest"), set()
+        while (t := _SUDO_TAG.match(rest)):
+            tags.add(t.group(1))
+            rest = rest[t.end():]
+        if "NOPASSWD" in tags and any(c.strip() == "ALL" for c in rest.split(",")):
+            return True
+    return False
 
 PRIVILEGED_SCHEMA = """
 CREATE TABLE IF NOT EXISTS privileged_requests(
@@ -204,7 +223,7 @@ class PrivilegedOpsService:
         except OSError as exc:
             raise PrivilegedError("CATALOG_UNREADABLE", str(exc), 503) from exc
         listing = self._sudo(["sudo", "-n", "-l"])
-        if listing.returncode == 0 and _UNRESTRICTED.search(listing.stdout or ""):
+        if listing.returncode == 0 and unrestricted_nopasswd(listing.stdout or ""):
             raise PrivilegedError("UNRESTRICTED_SUDO_DETECTED",
                                   "The service user has unrestricted NOPASSWD sudo; refusing to operate on an unsafe policy", 503)
         allowed = self._sudo(["sudo", "-n", "-l", "--", cfg.broker])
