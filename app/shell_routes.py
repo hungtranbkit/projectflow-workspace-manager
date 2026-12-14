@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import threading
 from urllib.parse import urlsplit
 
 from fastapi import Depends, Form, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -42,6 +43,51 @@ from app.services.shell_sessions import ShellError, ShellSessionService, strip_m
 
 SHELL_ROLE = "ADMIN"
 MAX_FRAME = 64 * 1024
+# Output sends queued to one viewer before it counts as stalled. PTY chunks
+# are <= 4 KiB, so this bounds per-viewer pending output to about 1 MiB.
+MAX_PENDING_SENDS = 256
+
+
+class BoundedSender:
+    """Schedules WebSocket sends from the PTY reader thread onto the event
+    loop with a cap on sends that have not completed yet. A viewer that stops
+    reading is disconnected (close 1013) instead of letting queued sends grow
+    without bound; the shell itself keeps running and can be reattached."""
+
+    def __init__(self, loop, close, limit: int = MAX_PENDING_SENDS):
+        self._loop, self._close, self._limit = loop, close, limit
+        self._lock = threading.Lock()
+        self.pending = 0
+        self.overflowed = False
+
+    def _done(self, _fut) -> None:
+        with self._lock:
+            self.pending -= 1
+
+    def submit(self, make_coro) -> bool:
+        with self._lock:
+            if self.overflowed:
+                return False
+            if self.pending >= self._limit:
+                self.overflowed = True
+                overflow = True
+            else:
+                self.pending += 1
+                overflow = False
+        if overflow:
+            try:
+                asyncio.run_coroutine_threadsafe(self._close(), self._loop)
+            except RuntimeError:
+                pass
+            return False
+        try:
+            fut = asyncio.run_coroutine_threadsafe(make_coro(), self._loop)
+        except RuntimeError:
+            with self._lock:
+                self.pending -= 1
+            return False
+        fut.add_done_callback(self._done)
+        return True
 
 
 def _is_loopback(host: str | None) -> bool:
@@ -297,17 +343,14 @@ def register_shell_routes(app, *, settings, db, render, templates, current_user,
             return
         loop = asyncio.get_running_loop()
 
+        sender = BoundedSender(loop, lambda: websocket.close(code=1013))
+
         def send_chunk(chunk: bytes):
-            try:
-                asyncio.run_coroutine_threadsafe(websocket.send_bytes(chunk), loop)
-            except RuntimeError:
-                pass
+            sender.submit(lambda: websocket.send_bytes(chunk))
 
         def send_event(event: dict):
-            try:
-                asyncio.run_coroutine_threadsafe(websocket.send_text(json.dumps(event)), loop)
-            except RuntimeError:
-                pass
+            text = json.dumps(event)
+            sender.submit(lambda: websocket.send_text(text))
 
         client = websocket.client.host if websocket.client else "-"
         shells.audit(sid, "SHELL_ATTACHED", f"actor={actor} client={client}")

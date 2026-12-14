@@ -26,6 +26,8 @@ Contract
   session (never a stranger's process).
 - Stop sends SIGHUP to the shell's process group, then SIGKILL to every
   process still in the shell's Unix session after a short grace period.
+  This is cleanup, not containment: a process that leaves the session
+  (setsid, systemd-run --user, cron) survives, as any same-uid shell can.
 - Capacity: a per-host live-session cap and a minimum MemAvailable check.
 - Lifecycle: idle timeout, maximum lifetime, detached timeout (no viewer),
   and startup reconciliation (an in-process PTY never survives a restart,
