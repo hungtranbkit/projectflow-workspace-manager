@@ -1,3 +1,36 @@
+## 2026-12-14/15: PR consolidation, phases 1 and 2 (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
+
+- **Merged** (all by `scripts/pr_governance.py reconcile --apply-merge`, `--match-head-commit`, no admin):
+  - **#154** docs: head f59fe0d, merge commit 59a428a. Gates: local CI success, Codex PASS.
+  - **#123** QM Agent link: head c464c4b (update-branch via the API with `expected_head_sha`), merge commit 4e4d95b.
+    - Gates: local CI 326 tests passed, hosted CI success, non-Codex review by a fresh Claude agent, PASS (comment 7704181093).
+    - P2 follow-ups: the health lock is held during the probe; public DNS names that resolve to loopback are accepted; cache tests are thin.
+  - **#130** Native Shell: head 4c2ed06, merge commit 6f21595.
+    - Main was merged into the branch (startup reconcilers and the QM block both kept).
+    - Codex review took 5 rounds (comment 7708459645). Fixed on the branch:
+      - `BoundedSender` caps sends per WebSocket viewer (P1).
+      - Hosted mode needs a separate host-operator opt-in, `PROJECTFLOW_SHELL_HOSTED=1`, for shells **and** privileged ops (P1).
+      - The unrestricted-sudo check now catches `(root) NOPASSWD: ALL` and tagged variants (P1).
+      - The `setsid` cleanup boundary is documented in docs/NATIVE_SHELL_MODE.md.
+    - Gates: local CI 326 tests passed, hosted CI success. Targeted suites: 173 passed.
+    - Flags are still OFF. The per-host canary and enablement follow the PR's own plan and need owner approval.
+- **Open PRs:** 42/29 draft, then 40/29 after phase 1, then **39/29**.
+  - **Closed: none.** No PR has parity with main (every one has `git cherry` + commits). No head is contained in another PR except deliberate stacks.
+- **Holds, with owner and evidence** (sealed in Dell `~/workspace/task-artifacts/pf-phase2-20261215/DAG-triage.md`):
+  - **#47 → #113:** owner's CI direction. The live Dell local-ci controller is byte-identical to #47's first commit 7e349e9. #47's head retires the hosted Actions workflow and conflicts in 14 files.
+  - **#66 / #58 (Woodpecker):** the same direction call.
+  - **#98:** the author's draft. Remote dispatch is not implemented.
+  - **#147:** no owning task. Unpushed WIP 9a0fb9d3 in `~/workspace/.worktrees/pf-active-supervisor` is 1 commit ahead of head 3decaeb. Untouched.
+  - **Bridge/fence/Agentic Factory drafts** (#138/#140/#141/#143/#144/#145/#148/#150/#151/#153): **incompatible with Terminal MCP main cfd58fd.** These are missing there: the `/pf/mcp` surface, `supervise_capabilities`, pf-fence-v1 (TMCP #172), session-pin-v1 (TMCP #154) and pf-fence-v2 (TMCP #173). Those TMCP changes merge first.
+  - **#137:** draft.
+  - **#85 / #87 / #88:** synthetic Task 83 canary payloads. The owner closes or keeps them; do not merge.
+  - **#84:** about 490 conflict lines; needs its owner lane.
+  - **#71:** its own gates (a TMCP data PR, a Dell node canary, public mobile tests).
+  - **#108:** semantic conflict (`## OBJECTIVE` vs `## AUTONOMY_FIRST v1`); not merge-authorized.
+  - **#99 → #102 → #107:** drafts.
+  - **Older drafts:** not closed, because no parity.
+- **Ledger:** sealed after phase 1 at sha256 5e58cb5b…. Phase 2 added the #130 review receipt and the reconcile merge. Receipts: Dell `~/workspace/task-artifacts/pf-consolidated-closure-20261214/` and `pf-phase2-20261215/`.
+
 ## 2026-12-12: PR backlog delivery (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
 
 - **Merged** (each with `--match-head-commit`, local-ci/verify SUCCESS on the exact head, independent Codex PASS):
