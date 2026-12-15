@@ -278,6 +278,9 @@ class AutonomousExecutionService:
         # fence needs takeover grace >= 2*skew + send_budget, else none is issued.
         self.supervisor_receiver_skew_seconds = 5.0
         self.supervisor_receiver_send_budget_seconds = 25.0
+        # owner_id -> fence generation acquired by that tick (bounded: popped on release).
+        self._supervisor_generations: dict[str, int] = {}
+        self._supervisor_generation_lock = threading.Lock()
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -350,11 +353,34 @@ class AutonomousExecutionService:
         SQLite serializes the conditional UPSERT across independent app
         processes. An expired lease is recoverable after a crashed owner.
         """
-        return self.db.acquire_lease("projectflow-supervisor", owner_id, self._supervisor_lease_seconds,
-                                     takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
+        generation = self.db.acquire_lease_generation(
+            "projectflow-supervisor", owner_id, self._supervisor_lease_seconds,
+            takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
+        if generation is None:
+            return False
+        lock, generations = self._supervisor_generation_registry()
+        with lock:
+            generations[owner_id] = generation
+        return True
+
+    def _supervisor_generation_registry(self):
+        """(lock, owner_id -> generation). __init__ creates both; services built
+        without __init__ (object.__new__ in tests) get them on first use."""
+        state = self.__dict__
+        if "_supervisor_generation_lock" not in state:
+            state.setdefault("_supervisor_generation_lock", threading.Lock())
+            state.setdefault("_supervisor_generations", {})
+        return state["_supervisor_generation_lock"], state["_supervisor_generations"]
 
     def _release_supervisor_lease(self, owner_id: str) -> bool:
-        return self.db.release_lease("projectflow-supervisor", owner_id)
+        """Release only the generation this owner acquired (#140 review r1 P1):
+        a stale tick can never expire a successor lease, even a same-owner one."""
+        lock, generations = self._supervisor_generation_registry()
+        with lock:
+            generation = generations.pop(owner_id, None)
+        if generation is None:
+            return False
+        return self.db.release_lease("projectflow-supervisor", owner_id, generation)
 
     def supervisor_fence(self) -> dict | None:
         """D1 fence authority for the PF->TMCP bridge (PR #137 §5.1).

@@ -301,3 +301,35 @@ def test_d1_fence_without_receiver_capabilities_sends_nothing(db, tmp_path):
                                       prompt="p", base_commit="a" * 40, branch="b", worktree="/w"))
     assert out == {"outcome": "BLOCKED", "code": "FENCE_AUTHORITY_UNAVAILABLE"}
     assert calls == []
+
+
+# --- lane B review r1 (Codex, #140 P1/P2): generation-bound supervisor release, bounded TTL ---
+
+def test_stale_tick_cannot_release_a_same_owner_successor_generation(client):
+    """P1: the supervisor release is bound to the generation the tick acquired,
+    so a stale tick never expires a successor lease, even under the same owner."""
+    service = client.app.state.autonomous_execution_service
+    assert service._acquire_supervisor_lease("tick-x") is True
+    first = _gen(service.db)
+    _expire(service.db)
+    successor = service.db.acquire_lease_generation(KEY, "tick-x", 60)  # same owner, new generation
+    assert successor == first + 1
+    assert service._release_supervisor_lease("tick-x") is False  # stale tick holds `first`
+    assert service.db.lease_fence(KEY, "tick-x")["generation"] == successor  # still live
+
+
+def test_supervisor_release_still_expires_its_own_generation(client):
+    service = client.app.state.autonomous_execution_service
+    assert service._acquire_supervisor_lease("tick-y") is True
+    assert service._release_supervisor_lease("tick-y") is True
+    assert service.db.lease_fence(KEY, "tick-y") is None
+    assert service._release_supervisor_lease("tick-y") is False  # nothing left to release
+
+
+@pytest.mark.parametrize("ttl", [10**400, 10**10, float(10**12)])
+def test_oversized_ttl_fails_closed_without_raising(db, ttl):
+    """P2: an absurd TTL is refused (None/False), never an OverflowError."""
+    assert db.acquire_lease_generation(KEY, "a", ttl) is None
+    assert db.acquire_lease(KEY, "a", ttl) is False
+    assert db.acquire_lease_generation(KEY, "a", 60) == 1
+    assert db.renew_lease(KEY, "a", 1, ttl) is False
