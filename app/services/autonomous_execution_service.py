@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import math
 import sqlite3
 import threading
 import time
@@ -269,6 +270,17 @@ class AutonomousExecutionService:
         self.session_liveness = None
         self.recovery_advisor = None
         self._supervisor_lease_seconds = 180
+        # pf-fence-v2 (#172 F3, OFF): a time-bounded fence (not_after) and a
+        # takeover grace >= 2*skew + send_budget of the TMCP receivers.
+        self.supervisor_fence_v2 = False
+        self.supervisor_takeover_grace_seconds = 0.0
+        # The receivers' skew and send budget (TMCP #173 defaults). A timed
+        # fence needs takeover grace >= 2*skew + send_budget, else none is issued.
+        self.supervisor_receiver_skew_seconds = 5.0
+        self.supervisor_receiver_send_budget_seconds = 25.0
+        # owner_id -> fence generation acquired by that tick (bounded: popped on release).
+        self._supervisor_generations: dict[str, int] = {}
+        self._supervisor_generation_lock = threading.Lock()
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -341,10 +353,59 @@ class AutonomousExecutionService:
         SQLite serializes the conditional UPSERT across independent app
         processes. An expired lease is recoverable after a crashed owner.
         """
-        return self.db.acquire_lease("projectflow-supervisor", owner_id, self._supervisor_lease_seconds)
+        generation = self.db.acquire_lease_generation(
+            "projectflow-supervisor", owner_id, self._supervisor_lease_seconds,
+            takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0))
+        if generation is None:
+            return False
+        lock, generations = self._supervisor_generation_registry()
+        with lock:
+            generations[owner_id] = generation
+        return True
+
+    def _supervisor_generation_registry(self):
+        """(lock, owner_id -> generation). __init__ creates both; services built
+        without __init__ (object.__new__ in tests) get them on first use."""
+        state = self.__dict__
+        if "_supervisor_generation_lock" not in state:
+            state.setdefault("_supervisor_generation_lock", threading.Lock())
+            state.setdefault("_supervisor_generations", {})
+        return state["_supervisor_generation_lock"], state["_supervisor_generations"]
 
     def _release_supervisor_lease(self, owner_id: str) -> bool:
-        return self.db.release_lease("projectflow-supervisor", owner_id)
+        """Release only the generation this owner acquired (#140 review r1 P1):
+        a stale tick can never expire a successor lease, even a same-owner one."""
+        lock, generations = self._supervisor_generation_registry()
+        with lock:
+            generation = generations.pop(owner_id, None)
+        if generation is None:
+            return False
+        return self.db.release_lease("projectflow-supervisor", owner_id, generation)
+
+    def supervisor_fence(self) -> dict | None:
+        """D1 fence authority for the PF->TMCP bridge (PR #137 §5.1).
+
+        Returns `{"authority": "projectflow-supervisor", "generation", "holder"}`
+        only inside a leased supervisor tick whose lease is still live and
+        fenced (generation >= 1). Manual/legacy callers (no lease owner in
+        context) get None, so they can never authorize a fenced dispatch. Not
+        wired: nothing dispatches through the bridge yet (flag OFF).
+        """
+        # A timed (v2) fence is issued only with an adequate takeover grace,
+        # which the lease row then records for every process (fail closed).
+        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get(),
+                                   with_not_after=getattr(self, "supervisor_fence_v2", False),
+                                   takeover_grace_seconds=getattr(self, "supervisor_takeover_grace_seconds", 0.0),
+                                   min_takeover_grace_seconds=self._min_takeover_grace())
+
+    def _min_takeover_grace(self) -> float:
+        """2*skew + send_budget of the receivers; NaN (refused) for a corrupt config."""
+        skew = getattr(self, "supervisor_receiver_skew_seconds", 5.0)
+        budget = getattr(self, "supervisor_receiver_send_budget_seconds", 25.0)
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0
+               for v in (skew, budget)):
+            return float("nan")
+        return 2.0 * skew + budget
 
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id
