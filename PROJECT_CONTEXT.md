@@ -2,15 +2,15 @@
 
 - **Lanes:** lane A (this session) is the only merge/close point on main, via `scripts/pr_governance.py reconcile --apply-merge`. Lane B (dt_1d83d6820b11471b, session `pf-owner-driven-v1-claude-20261209`) owns bridge/fence/Agentic Factory #137/#138/#140/#141/#143/#144/#145/#148/#150/#151/#153.
   - Lane B hands off by PR comment with exact head SHA, tree SHA, local-ci/verify on that head, dependency order, a non-claude-family reviewer, and receipt sha256.
-  - Lane A then re-checks main and head, records the review in the ledger, and merges. Every merged lane B PR was handed off this way (see below).
+  - Lane A then re-checks main and head, records the review in the ledger, and merges. Each merged lane B PR has such a handoff comment (IDs below).
 - **Baseline (delta only):** main ad384dba, 39 open / 29 draft. No head changed since phase 2, so phase-2 hold reasons stand unchanged.
 - **Tree-level parity**, new check: `git merge-tree --write-tree main head`, then compare the result to main's tree, for all 28 lane-A PRs.
   - No PR yields main's tree. 18 conflict, and 10 merge cleanly but change 1–24 files.
   - With git cherry (phase 2) also negative, **0 closures are provable.**
 - **#147:** the stop above applies. Unpushed WIP 9a0fb9d3 (tree c6399069, 1 commit ahead of PR head 3decaeb) is left in `~/workspace/.worktrees/pf-active-supervisor`. It is also saved as a verified git bundle in Dell `~/workspace/task-artifacts/pf-parallel-closure-20261215/pr147-wip-9a0fb9d3.bundle`. Nothing was pushed.
-- **Resolved this run: 8 PRs, all through governance, by lane A.**
+- **Resolved this run: 8 PRs.** 7 were merged to main by lane A via `reconcile --apply-merge`. #145 was resolved by GitHub, not by a governance action (see below).
   - Lane A: docs #156 (bb043979 → 158dd243).
-  - Lane B, handed off: #138 (→ 4ff653b5), #140 (→ bcab31bc), #143 (→ e3115cd5), #141 (→ 0597ab7e), #148 (→ 995215a2), #144 (→ 0c5c30a7).
+  - Lane B, handed off with PR comments #138 7726543691, #140 7727578732, #143 7728887283, #141 7730099749, #148 7733181772, #144 7734661924: #138 (→ 4ff653b5), #140 (→ bcab31bc), #143 (→ e3115cd5), #141 (→ 0597ab7e), #148 (→ 995215a2), #144 (→ 0c5c30a7).
   - #145 resolved into #143: GitHub auto-marked it MERGED into #143's base branch when its head became an ancestor, and its branch is kept.
   - Lane A closed nothing.
 - **Lane A merge protocol for each handoff:**
@@ -20,7 +20,7 @@
   4. Re-check main and head.
   5. Run `reconcile --apply-merge`.
   Merges went one at a time because strict protection makes every other PR BEHIND, so lane B merged main in and CI re-ran each time.
-- **Open PRs:** 39 open / 29 draft at the start; **32 open / 22 draft** at the end, excluding this docs PR: 39 − 7 resolved (#138/#140/#141/#143/#144/#148 merged, #145 folded into #143), all of which were drafts at the start. Main is 0c5c30a7. Lane-A PRs still need the owner or author decisions listed above.
+- **Open PRs:** 39 open / 29 draft at the start; **32 open / 22 draft** at the end, excluding this docs PR: 39 − 7 resolved (#138/#140/#141/#143/#144/#148 merged, #145 folded into #143), all of which were drafts at the start. #156 was opened and merged during the run, so it is not in the 39. Main is 0c5c30a7. Lane-A PRs still need the owner or author decisions listed above.
 - **Not done:** no deploy, no restart. Every new flag defaults OFF.
 
 ### Lane B Group C detail (dt_1d83d6820b11471b; delta sha256 8dd83da3…, folded in)
