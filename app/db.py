@@ -8,6 +8,10 @@ from pathlib import Path
 
 from app.services.request_memo import RequestMemo
 
+# Upper bound for any orchestration lease TTL (about 31.7 years). Larger values
+# fail closed in acquire/renew instead of overflowing `now + ttl` (#140 review r1 P2).
+MAX_LEASE_TTL_SECONDS = 10**9
+
 # Versioned, additive migrations. Each entry is (version, sql). Applied in
 # order, once, tracked in schema_migrations -- a fresh DB applies all of
 # them; an existing local dev DB only applies whichever versions it is
@@ -1764,8 +1768,10 @@ class Database:
                 and not math.isnan(expires_at) and expires_at < now)
     @staticmethod
     def _valid_ttl(ttl_seconds) -> bool:
+        # Bounded (review r1 P2): an absurd TTL fails closed instead of raising
+        # OverflowError in `now + ttl` or when SQLite binds the value.
         return (isinstance(ttl_seconds, (int, float)) and not isinstance(ttl_seconds, bool)
-                and math.isfinite(ttl_seconds) and ttl_seconds > 0)
+                and 0 < ttl_seconds <= MAX_LEASE_TTL_SECONDS and math.isfinite(ttl_seconds))
     def acquire_lease_generation(self, lease_key: str, owner_id: str, ttl_seconds) -> int | None:
         """Acquire `lease_key` for `owner_id`; return its fence generation or None.
 
@@ -1828,7 +1834,8 @@ class Database:
                     or (generation is not None and row["fence_generation"] != generation)):
                 return False
             conn.execute("UPDATE orchestration_leases SET expires_at=0,updated_at=CURRENT_TIMESTAMP "
-                         "WHERE lease_key=? AND owner_id=?", (lease_key, owner_id))
+                         "WHERE lease_key=? AND owner_id=? AND fence_generation=?",
+                         (lease_key, owner_id, row["fence_generation"]))
             return True
     def lease_fence(self, lease_key: str, owner_id: str | None) -> dict | None:
         """`{"authority","generation","holder"}` for a live, fenced lease held
