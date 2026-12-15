@@ -35,6 +35,9 @@ from app.services.sandbox_manager import SandboxError, SandboxManager, SourceSpe
 from app.services.sandbox_runtime import SandboxRuntimeService
 from app.services.sandboxed_exec import SandboxedCommandRunner
 from app.services.agent_session_manager import AgentSessionManager, SessionError
+from app.services.shell_sessions import ShellSessionService
+from app.services.privileged_ops import PrivilegedOpsService
+from app.shell_routes import register_shell_routes
 from app.services.agent_skill_routing import builder_skill_lines
 from app.services.agent_skill_center import catalog_view, recent_delivery_receipts, record_delivery_receipt
 from app.services.home_repo import builder_context_lines as home_context_lines, status_view as home_status_view
@@ -61,6 +64,7 @@ from app.services.change_service import ChangeService, ChangeError, CHANGE_TYPES
 from app.services.change_list_summary_service import ChangeListSummaryService
 from app.services.simple_view_service import SimpleViewService, t as simple_t
 from app.services.auth_service import AuthService, AuthError
+from app.services.qm_agent import normalize_authorized_qm_origin, qm_local_health_ok
 from app.services.organization_service import OrganizationService, OrganizationError, ROLES as ORG_ROLES
 from app.services.authz_service import AuthzService, ROLE_LEVEL
 from app.services.secrets_service import SecretsService, SecretsError
@@ -190,6 +194,10 @@ def create_app(settings=None):
     sandboxes = SandboxManager(db, sandbox_runtime, ports, settings.state_dir, settings.max_running_sandboxes, settings.sandbox_retention_hours)
     cleanup_worker = CleanupWorker(db, sandboxes, settings.cleanup_poll_seconds)
     agent_sessions = AgentSessionManager(db, final_output_root=settings.state_dir / "agent-final-messages")
+    # Native Shell: third session mode, separate from Builder sessions
+    # (app/services/shell_sessions.py). Off unless PROJECTFLOW_SHELL_SESSIONS=1.
+    shell_sessions = ShellSessionService(db)
+    privileged_ops = PrivilegedOpsService(db, auth_mode=settings.auth_mode)
     decision = TaskDecisionService(db, git)
     decision.session_liveness=agent_sessions.is_process_live
     gate_waivers = GateWaiverService(db, git, sandboxed_exec)
@@ -401,6 +409,7 @@ def create_app(settings=None):
     app.state.secrets_service = secrets_service
     app.state.sandboxes, app.state.ports, app.state.sandbox_runtime, app.state.cleanup_worker = sandboxes, ports, sandbox_runtime, cleanup_worker
     app.state.agent_sessions = agent_sessions
+    app.state.shell_sessions, app.state.privileged_ops = shell_sessions, privileged_ops
     app.state.decision = decision
     app.state.gate_waivers = gate_waivers
     app.state.github_merge = github_merge
@@ -556,9 +565,29 @@ def create_app(settings=None):
         elif migration_result["action"] == "SKIPPED_AMBIGUOUS":
             auth_logger.warning("B0.2_MIGRATION: %s -- no repository was auto-assigned.", migration_result["reason"])
 
-    cleanup_worker.start(); agent_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
+    cleanup_worker.start(); agent_sessions.reconcile_on_startup(); shell_sessions.reconcile_on_startup(); deployer.reconcile_on_startup(); runner.reconcile_on_startup(); ops.reconcile_on_startup()
+    # QM Agent link: a single-operator Dell tool. Hosted mode
+    # (AUTH_MODE=required) has no instance-operator role -- any tenant
+    # member could otherwise see this machine's QM origin -- so, like the
+    # Wayfinder dashboard, it is only served in self-hosted mode.
+    qm_authorized_url = (normalize_authorized_qm_origin(settings.qm_authorized_url)
+                         if settings.auth_mode != "required" else None)
+    _qm_health_cache = {"at": 0.0, "ok": False}
+    _qm_health_lock = threading.Lock()
+    def _qm_health_cached(ttl: float = 5.0) -> bool:
+        # One loopback probe per TTL, serialized, so a request flood cannot
+        # tie up worker threads on a stalled QM listener.
+        with _qm_health_lock:
+            now = time.monotonic()
+            if _qm_health_cache["at"] and now - _qm_health_cache["at"] < ttl:
+                return _qm_health_cache["ok"]
+            ok = bool(qm_local_health_ok())
+            _qm_health_cache.update(at=time.monotonic(), ok=ok)
+            return ok
     def render(request, name, **ctx):
-        resp = templates.TemplateResponse(request=request, name=name, context={"settings": settings, "mode": _ui_mode(request), **ctx})
+        qm_visible_url = qm_authorized_url
+        resp = templates.TemplateResponse(request=request, name=name, context={
+            "settings": settings, "mode": _ui_mode(request), "qm_authorized_url": qm_visible_url, **ctx})
         _apply_mode_cookie(request, resp)
         return resp
 
@@ -1924,6 +1953,11 @@ def create_app(settings=None):
         parts.append("Evaluate correctness, completeness, scope, regressions, missing tests, and unsafe/unexpected changes. Report REVIEW_PASS, FIX_REQUIRED, or BLOCKED. Do not modify source unless explicitly switched to repair mode.")
         return "\n".join(parts)
 
+    register_shell_routes(app, settings=settings, db=db, render=render, templates=templates, current_user=current_user,
+                          authz_service=authz_service, org_service=org_service, agent_row=agent_row,
+                          require_role=require_role, require_read_role=require_read_role,
+                          shells=shell_sessions, privileged=privileged_ops)
+
     @app.exception_handler(GitSafetyError)
     @app.exception_handler(GitCommandError)
     async def git_error(request, exc): return HTMLResponse(f"<h1>Action blocked</h1><pre>{str(exc)}</pre><a href='javascript:history.back()'>Back</a>", status_code=409)
@@ -2974,6 +3008,23 @@ def create_app(settings=None):
             row["activity_hint"]=activity_summary(row["id"], 160)
             row["possibly_stuck"]=session_possibly_stuck(row)
         return render(request,"agents_live.html",sessions=rows)
+    @app.get("/qm-agent", response_class=HTMLResponse)
+    def qm_agent_page(request: Request):
+        if settings.auth_mode == "required":
+            user = _require_login_redirect(request)
+            if not isinstance(user, dict):
+                return user
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return render(request, "qm_agent.html", qm_authorized_url=qm_authorized_url)
+    @app.get("/api/qm-agent/status")
+    def qm_agent_status(request: Request):
+        if settings.auth_mode == "required" and not current_user(request):
+            raise HTTPException(401, "AUTHENTICATION_REQUIRED")
+        if not qm_authorized_url:
+            raise HTTPException(404)
+        return JSONResponse({"configured": True, "healthy": _qm_health_cached()},
+                            headers={"Cache-Control": "no-store"})
     @app.get("/workspaces/{wid}/sessions/{sid}",response_class=HTMLResponse)
     def session_detail(request:Request,wid:int,sid:int, _authz: None = Depends(require_read_role("workspace", "wid"))):
         w=agent_row(wid); s=session_row(sid)

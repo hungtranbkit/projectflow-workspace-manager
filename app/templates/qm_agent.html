@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}QM Agent{% endblock %}
+{% block content %}
+<section class="card" aria-labelledby="qm-agent-title">
+  <h3 id="qm-agent-title">QM Agent</h3>
+  <p>QM opens on its own private HTTPS origin. ProjectFlow does not proxy your QM session or credentials.</p>
+  <p id="qm-health" role="status" aria-live="polite">Checking local QM…</p>
+  <a class="button" href="{{ qm_authorized_url }}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open QM Agent</a>
+</section>
+<script>
+(async function(){
+  const status = document.getElementById('qm-health');
+  try {
+    const response = await fetch('/api/qm-agent/status', {credentials:'same-origin', cache:'no-store'});
+    if (!response.ok) throw new Error('unavailable');
+    const result = await response.json();
+    status.textContent = result.healthy ? 'QM is responding on this Dell.' : 'QM is currently unavailable on this Dell.';
+  } catch (_) {
+    status.textContent = 'QM health could not be checked.';
+  }
+})();
+</script>
+{% endblock %}
