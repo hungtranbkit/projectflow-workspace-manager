@@ -2,18 +2,66 @@
 
 - **Lanes:** lane A (this session) is the only merge/close point on main, via `scripts/pr_governance.py reconcile --apply-merge`. Lane B (dt_1d83d6820b11471b, session `pf-owner-driven-v1-claude-20261209`) owns bridge/fence/Agentic Factory #137/#138/#140/#141/#143/#144/#145/#148/#150/#151/#153.
   - Lane B hands off by PR comment with exact head SHA, tree SHA, local-ci/verify on that head, dependency order, a non-claude-family reviewer, and receipt sha256.
-  - Lane A then re-checks main and head, records the review in the ledger, and merges. Lane B sent no handoff during this run.
+  - Lane A then re-checks main and head, records the review in the ledger, and merges. Every merged lane B PR was handed off this way (see below).
 - **Baseline (delta only):** main ad384dba, 39 open / 29 draft. No head changed since phase 2, so phase-2 hold reasons stand unchanged.
 - **Tree-level parity**, new check: `git merge-tree --write-tree main head`, then compare the result to main's tree, for all 28 lane-A PRs.
   - No PR yields main's tree. 18 conflict, and 10 merge cleanly but change 1–24 files.
   - With git cherry (phase 2) also negative, **0 closures are provable.**
 - **#147:** the stop above applies. Unpushed WIP 9a0fb9d3 (tree c6399069, 1 commit ahead of PR head 3decaeb) is left in `~/workspace/.worktrees/pf-active-supervisor`. It is also saved as a verified git bundle in Dell `~/workspace/task-artifacts/pf-parallel-closure-20261215/pr147-wip-9a0fb9d3.bundle`. Nothing was pushed.
-- **Resolved this run: 0 PRs** (0 merged, 0 closed) besides this docs PR. Every lane-A PR still needs an owner decision or its author:
-  - CI direction (#47/#113/#66/#58)
-  - drafts by their authors (#98 and the old drafts)
-  - close or keep the canary payloads (#85/#87/#88)
-  - owner lanes for #84/#71/#108
-  - the ADMIN STOP (#147)
+- **Resolved this run: 8 PRs, all through governance, by lane A.**
+  - Lane A: docs #156 (bb043979 → 158dd243).
+  - Lane B, handed off: #138 (→ 4ff653b5), #140 (→ bcab31bc), #143 (→ e3115cd5), #141 (→ 0597ab7e), #148 (→ 995215a2), #144 (→ 0c5c30a7).
+  - #145 resolved into #143: GitHub auto-marked it MERGED into #143's base branch when its head became an ancestor, and its branch is kept.
+  - Lane A closed nothing.
+- **Lane A merge protocol for each handoff:**
+  1. Check that the head diff's patch-id equals the patch-id of the diff Codex reviewed.
+  2. Record the ledger review (codex@dell/codex-exec-inline-laneB-20261215 with the comment URL).
+  3. Dry-run the queue on a scratch ledger copy.
+  4. Re-check main and head.
+  5. Run `reconcile --apply-merge`.
+  Merges went one at a time because strict protection makes every other PR BEHIND, so lane B merged main in and CI re-ran each time.
+- **Open PRs:** 39 open / 29 draft at the start; **32 open / 22 draft** at the end, excluding this docs PR: 39 − 7 resolved (#138/#140/#141/#143/#144/#148 merged, #145 folded into #143), all of which were drafts at the start. Main is 0c5c30a7. Lane-A PRs still need the owner or author decisions listed above.
+- **Not done:** no deploy, no restart. Every new flag defaults OFF.
+
+### Lane B Group C detail (dt_1d83d6820b11471b; delta sha256 8dd83da3…, folded in)
+
+#### Landed on main (merged by lane A, in order)
+| PR | Head | Merge commit | What it is |
+|---|---|---|---|
+| #138 | 02b86964 | 4ff653b5 | PF→TMCP dispatch ledger, slice 1 |
+| #140 | 0c4214d0 | bcab31bc | D1 lease fence |
+| #143 | d5d82bc1 | e3115cd5 | pf-fence-v2 (includes #145) |
+| #141 | 17bca320 | 0597ab7e | bridge adopt/takeover |
+| #148 | e401dccb | 995215a2 | stable supervisor holder |
+| #144 | d2300dea | 0c5c30a7 | bridge fence v2 |
+
+- **#138:** app/services/tmcp_dispatch_bridge.py. Unwired, flag PROJECTFLOW_TMCP_BRIDGE OFF.
+- **#140:** `orchestration_leases.fence_generation`, migration V44. The supervisor release is bound to the acquired generation, and TTL ≤ MAX_LEASE_TTL_SECONDS=10**9.
+- **#143:** migration V45 adds fence_not_after and fence_grace_seconds. A timed fence needs takeover grace ≥ 2·skew + send_budget (default 35 s). #145's guard tests are kept in tests/test_d1_v2_owner_guards.py.
+- **#141:** bridge adopt and takeover of an existing dispatch, with no blind resend.
+- **#148:** flag PROJECTFLOW_SUPERVISOR_STABLE_HOLDER defaults OFF. ON means one generation per process, heartbeat renew, and release on shutdown.
+- **#144:** the bridge consumes the timed fence `not_after`. The receiver bound is a high-water mark, and `_fence` refuses near-expiry bounds.
+- **#145:** resolved into #143. Its head is an ancestor of #143, GitHub auto-marked it MERGED, and its branch is kept.
+
+#### Invariants to preserve
+- Lease release expires the row (`expires_at=0`) and never deletes it; the generation is monotonic.
+- The supervisor tick owner is a fresh uuid4 per tick, unless the stable holder is ON.
+- No bridge send without a fence authority AND receiver capabilities pf-fence-v1 + session-pin-v1.
+- Never auto-resend after a possibly-dispatched outcome (RESEND_REFUSED_POSSIBLY_DISPATCHED).
+- Every bridge and holder flag defaults OFF. Nothing dispatches PF→TMCP in production yet.
+
+#### HOLD (final reasons)
+- **#150 (wiring slice 2):** needs the TMCP receiver contract, which is not on TMCP main cfd58fdf: #154, #172, #173 and #174 (/pf/mcp) are open drafts, and the e2e imports terminal_mcp.pf_service_surface (#174 only). The wiring needs explicit admin approval (#148/#150 bodies). Needs a re-stack onto the new main (all its parents have now landed).
+- **#151 / #153:** they sit on an old #150 head and lack the #138 no-resend guard. They have the same TMCP dependency plus a base.html conflict. Re-stack only after #150 is actionable.
+- **#137 (12-04 audit snapshot):** its PROJECT_CONTEXT sections are stale (e.g. "D1 not implemented"). The owner decides whether to keep it as a draft or land it as a refreshed, dated record.
+
+#### Residual follow-ups
+- #148 P2: the 30 s shutdown worker join timeout is not surfaced (flag-ON only).
+- #138 P2: no test against a real fenced TMCP receiver. Add one once TMCP #154 and #172–#174 land.
+
+#### Evidence
+- ~/workspace/task-artifacts/pf-laneB-groupC-20261215/: RECEIPT.md, SHA256SUMS, review-*/, per-PR junit XML.
+- Reviewer for every PR: codex@dell/codex-exec-inline-laneB-20261215.
 
 ## 2026-12-14/15: PR consolidation, phases 1 and 2 (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
 
@@ -38,7 +86,7 @@
   - **#66 / #58 (Woodpecker):** the same direction call.
   - **#98:** the author's draft. Remote dispatch is not implemented.
   - **#147:** owner **ADMIN STOP 2026-12-05** (recorded in the branch's own PROJECT_CONTEXT at WIP 9a0fb9d3): Active Supervisor development is cancelled. Do not resume, merge, deploy or enable it unless the owner explicitly asks. WIP preserved, see the 2026-12-15 section.
-  - **Bridge/fence/Agentic Factory drafts** (#138/#140/#141/#143/#144/#145/#148/#150/#151/#153): **incompatible with Terminal MCP main cfd58fd.** These are missing there: the `/pf/mcp` surface, `supervise_capabilities`, pf-fence-v1 (TMCP #172), session-pin-v1 (TMCP #154) and pf-fence-v2 (TMCP #173). Those TMCP changes merge first.
+  - **Bridge/fence/Agentic Factory drafts:** superseded by the 2026-12-15 entry. #138/#140/#141/#143/#144/#148 have merged and #145 is folded. #150/#151/#153 are still HOLD on TMCP #154/#172/#173/#174.
   - **#137:** draft.
   - **#85 / #87 / #88:** synthetic Task 83 canary payloads. The owner closes or keeps them; do not merge.
   - **#84:** about 490 conflict lines; needs its owner lane.
