@@ -128,6 +128,7 @@ NOT_RUN with the reason. A required NOT_RUN gate makes the run INCOMPLETE.
   - one run at a time (`flock`).
 - **Isolation:** none (see "Trust boundary"). Every summary records the trust level and states the network/filesystem exposure.
 - **Never:** running unmerged code that you have not attested, posting statuses or checks, push, merge, deploy, flash, or a firmware build unless the toolchain is present *and* `LOCAL_CI_ALLOW_FIRMWARE_BUILD` is set.
+- **ESP virtual QA (Wokwi):** the `mesflow-esp32-kiosk` gate `wokwi-virtual-qa-offline` is opt-in (`LOCAL_CI_ALLOW_WOKWI_QA=1`), informational (`required: false`) and offline only: it runs the rig's STATIC/HOST/MOCK checks with `--no-sim` and writes `results.json`/`summary.md`. Gates get no secrets, so a real simulation (needs `WOKWI_CLI_TOKEN`) never runs here; use QA Center `python3 -m qualification.cli esp-virtual` or the repo's manual `wokwi-virtual-qa.yml` workflow. A simulator PASS is never hardware evidence.
 
 ## Required GitHub checks still apply
 
