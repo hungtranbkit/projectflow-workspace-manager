@@ -213,6 +213,15 @@
 <section class="panel">
 {% if sessions %}{% for s in sessions[:5] %}<a class="row" href="/workspaces/{{w.id}}/sessions/{{s.id}}"><div><small>{{s.started_at}}</small><br><small>{{s.command_profile}} · {{s.mode}}</small></div><span class="badge {{s.status|lower}}"{% if s.status in ['STARTING','RUNNING','WAITING_FOR_INPUT'] %} data-running{% endif %}>{{s.status}}{% if s.exit_code is not none %} · exit {{s.exit_code}}{% endif %}</span></a>{% endfor %}{% else %}<p class="empty">No sessions yet.</p>{% endif %}
 </section>
+{% set shell = shell_ui(w.id) if shell_ui is defined else {'enabled': False} %}
+{% if shell.enabled %}
+<h3 class="subgroup">Shell Sessions <small class="badge shell-mode">Native Shell</small></h3>
+<section class="panel" id="shell-sessions">
+<p><small>bash thật trong worktree này, chạy với quyền user dịch vụ trên node <code>{{shell.node_id}}</code> — không sudo/root. Codex/Claude không bị ảnh hưởng.</small></p>
+{% if w.status != 'CLOSED' %}<form method="post" action="/api/workspaces/{{w.id}}/shell" class="inline" data-loading-label="Opening..."><input type="hidden" name="node" value="{{shell.node_id}}"><button class="ghost">Open Shell</button></form>{% endif %}
+{% for x in shell.sessions[:5] %}<a class="row" href="/workspaces/{{w.id}}/shell/{{x.id}}"><div><small>{{x.started_at}}</small><br><small>Shell · bash · {{x.node_id}} · {{x.command_count}} lệnh{% if x.last_command_exit is not none %} · rc {{x.last_command_exit}}{% endif %}</small></div><span class="badge {{x.status|lower}}">{{x.status}}{% if x.exit_code is not none %} · exit {{x.exit_code}}{% endif %}</span></a>{% endfor %}
+</section>
+{% endif %}
 
 <h3 class="subgroup">Runtime — Môi trường kiểm tra</h3>
 <section class="panel">
