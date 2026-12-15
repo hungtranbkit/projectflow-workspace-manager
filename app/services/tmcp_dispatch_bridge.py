@@ -50,6 +50,7 @@ A missing, mismatched or stale report is not DONE.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -70,12 +71,26 @@ FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 PREPARED, DISPATCHED, UNCERTAIN, DONE, BLOCKED, FAILED = (
     "PREPARED", "DISPATCHED", "UNCERTAIN", "DONE", "BLOCKED", "FAILED")
 FINAL_STATES = frozenset({DONE, FAILED})
+# TMCP #172 answers these before anything is persisted or sent.
+PRE_PERSIST_REFUSALS = frozenset({"FENCE_STALE", "FENCE_UNSUPPORTED", "INVALID_FENCE",
+                                  "FENCE_PRINCIPAL_REQUIRED", "FENCE_PRINCIPAL_NOT_AUTHORIZED",
+                                  # #172 6266485 (review F2/F7)
+                                  "FENCE_HOLDER_MISMATCH", "FENCE_ADOPT_UNVERIFIABLE"})
 
 # Terminal MCP direct_task.py vocabulary.
 _TMCP_NEEDS_HUMAN = frozenset({"BLOCKED", "WAITING_INPUT", "DISPATCH_UNCERTAIN"})
 _TMCP_FAILED = frozenset({"FAILED", "CANCELLED"})
-# Top-level supervise errors that TMCP #172 returns before persisting or sending.
+# #138's name for the subset it knew; PRE_PERSIST_REFUSALS above is the full set.
 _PRE_PERSIST_FENCE_REJECTIONS = frozenset({"FENCE_UNSUPPORTED", "INVALID_FENCE"})
+
+
+def prompt_digest(prompt: str) -> str:
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
+def _superseded(task: dict[str, Any]) -> bool:
+    fence = task.get("fence")
+    return isinstance(fence, dict) and fence.get("superseded") is True
 
 
 def bridge_enabled(environ: dict[str, str] | None = None) -> bool:
@@ -128,6 +143,11 @@ class DispatchLedger:
                 state TEXT NOT NULL, tmcp_task_id TEXT, tmcp_state TEXT, fence_generation INTEGER,
                 completed_commit TEXT, reason TEXT,
                 created_at REAL NOT NULL, updated_at REAL NOT NULL)""")
+            # Additive: the digest of the prompt this key was prepared for, so a
+            # takeover can prove "same request" before it adopts (no resend).
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(tmcp_dispatches)")}
+            if "prompt_sha256" not in columns:
+                db.execute("ALTER TABLE tmcp_dispatches ADD COLUMN prompt_sha256 TEXT")
             db.execute("""CREATE TABLE IF NOT EXISTS tmcp_dispatch_events(
                 id INTEGER PRIMARY KEY, request_key TEXT NOT NULL, at REAL NOT NULL,
                 event TEXT NOT NULL, detail TEXT NOT NULL)""")
@@ -152,13 +172,16 @@ class DispatchLedger:
         return dict(row) if row else None
 
     def prepare(self, *, key: str, task_id: int, workspace_id: int, attempt: int, target: str,
-                base_commit: str, branch: str, worktree: str) -> tuple[dict[str, Any], bool]:
+                base_commit: str, branch: str, worktree: str,
+                prompt_sha256: str | None = None) -> tuple[dict[str, Any], bool]:
         now = time.time()
         with self._tx() as db:
             cur = db.execute(
                 "INSERT OR IGNORE INTO tmcp_dispatches(request_key,task_id,workspace_id,attempt,target,"
-                "base_commit,branch,worktree,state,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (key, task_id, workspace_id, attempt, target, base_commit, branch, worktree, PREPARED, now, now))
+                "base_commit,branch,worktree,state,created_at,updated_at,prompt_sha256) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                (key, task_id, workspace_id, attempt, target, base_commit, branch, worktree, PREPARED, now, now,
+                 prompt_sha256))
             created = cur.rowcount == 1
             if created:
                 self._event(db, key, "PREPARED", {"target": target, "base_commit": base_commit,
@@ -181,6 +204,10 @@ class DispatchLedger:
             self._event(db, key, state, fields)
             row = db.execute("SELECT * FROM tmcp_dispatches WHERE request_key=?", (key,)).fetchone()
         return dict(row)
+
+    def record(self, key: str, event: str, detail: dict[str, Any]) -> None:
+        with self._tx() as db:
+            self._event(db, key, event, detail)
 
     def events(self, key: str) -> list[dict[str, Any]]:
         with self._tx() as db:
@@ -273,7 +300,7 @@ class TmcpDispatchBridge:
         key = request_key(task_id, workspace_id, attempt)
         row, created = self.ledger.prepare(key=key, task_id=task_id, workspace_id=workspace_id, attempt=attempt,
                                            target=target, base_commit=base_commit, branch=branch,
-                                           worktree=worktree)
+                                           worktree=worktree, prompt_sha256=prompt_digest(prompt))
         if (row["target"], row["base_commit"], row["branch"], row["worktree"]) != (
                 target, base_commit, branch, worktree):
             return {"outcome": BLOCKED, "code": "KEY_REUSED_WITH_DIFFERENT_INPUT", "request_key": key}
@@ -295,19 +322,14 @@ class TmcpDispatchBridge:
                                    reason=f"TRANSPORT:{type(exc).__name__}",
                                    fence_generation=fence["generation"])
             return {"outcome": UNCERTAIN, "request_key": key}
-        if isinstance(response, dict) and response.get("error") == "FENCE_STALE":
-            # Contract: rejected before persist/send. The row stays PREPARED so
-            # the current owner can reconcile it (UNKNOWN key -> same-key send).
-            self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason="FENCE_STALE",
+        if isinstance(response, dict) and response.get("error") in PRE_PERSIST_REFUSALS:
+            # Contract (TMCP #172): refused before persist/send. The row stays
+            # PREPARED so the current, authorized owner can reconcile it
+            # (UNKNOWN key -> same-key send). Typed, never UNCERTAIN.
+            code = response["error"]
+            self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason=code,
                                    fence_generation=fence["generation"])
-            return {"outcome": BLOCKED, "code": "FENCE_STALE", "request_key": key}
-        if isinstance(response, dict) and response.get("error") in _PRE_PERSIST_FENCE_REJECTIONS:
-            # TMCP #172: the fence was refused before anything was persisted or
-            # sent (flag OFF / malformed). Definitive, so BLOCKED rather than
-            # UNCERTAIN; the row stays PREPARED for reconcile.
-            self.ledger.transition(key, PREPARED, expect=(PREPARED,), reason=response["error"],
-                                   fence_generation=fence["generation"])
-            return {"outcome": BLOCKED, "code": response["error"], "request_key": key}
+            return {"outcome": BLOCKED, "code": code, "request_key": key}
         ack = (response.get("fence") or {}) if isinstance(response, dict) else {}
         if not (ack.get("accepted") == fence["generation"] and ack.get("authority") == fence["authority"]):
             self.ledger.transition(key, UNCERTAIN, expect=(PREPARED,), reason="FENCE_NOT_ACKNOWLEDGED",
@@ -338,6 +360,17 @@ class TmcpDispatchBridge:
         state = str(task.get("state") or "")
         if state == "DISPATCH_UNCERTAIN" or response.get("status") == "BLOCKED":
             new, code = UNCERTAIN, "DISPATCH_UNCERTAIN"
+        elif state != "DONE" and _superseded(task):
+            # Our holder's fence was passed by a newer generation: the receiver
+            # refuses its input. Typed, never DONE; resolved only by adoption.
+            # A task that already settled DONE under the older generation is a
+            # completed dispatch (TMCP never re-fences it): it goes to
+            # completion verification like observe() does, not to BLOCKED.
+            new, code = BLOCKED, "FENCE_SUPERSEDED"
+        elif state == "WAITING_INPUT" and task.get("wait_reason") == "FENCE_SUPERSEDED":
+            # Frozen under an older generation and just adopted by the current
+            # fence (fence.superseded is false): it resumes on the next tick.
+            new, code = DISPATCHED, "ADOPTED"
         elif state in _TMCP_NEEDS_HUMAN:
             new, code = BLOCKED, state
         elif state in _TMCP_FAILED:
@@ -355,6 +388,12 @@ class TmcpDispatchBridge:
         row = self.ledger.get(key)
         if row is None:
             return {"outcome": "UNKNOWN_KEY"}
+        if row["state"] in (DISPATCHED, BLOCKED) and prompt is not None:
+            # A takeover re-dispatching an in-flight key: adopt it (same key,
+            # same request, current fence; dedup at the receiver, no resend).
+            # adopt() makes no supervise call unless the receiver reports a
+            # task fence other than ours.
+            return await self.adopt(key, prompt=prompt)
         if row["state"] not in (PREPARED, UNCERTAIN):
             return {"outcome": row["state"], "request_key": key, "tmcp_task_id": row["tmcp_task_id"],
                     "reconciled": False}
@@ -363,6 +402,10 @@ class TmcpDispatchBridge:
         except Exception as exc:  # noqa: BLE001
             return {"outcome": row["state"], "code": f"LOOKUP_FAILED:{type(exc).__name__}", "request_key": key}
         if isinstance(found, dict) and isinstance(found.get("task"), dict):
+            if prompt is not None:
+                adopted = await self._adopt(row, found["task"], prompt)
+                if adopted is not None:
+                    return adopted
             return self._apply(key, found, expect=(PREPARED, UNCERTAIN))
         if not (isinstance(found, dict) and found.get("error") == "UNKNOWN_IDEMPOTENCY_KEY"):
             return {"outcome": row["state"], "code": "LOOKUP_INCONCLUSIVE", "request_key": key}
@@ -387,10 +430,106 @@ class TmcpDispatchBridge:
             self.ledger.transition(key, PREPARED, expect=(UNCERTAIN,), reason="TMCP_KEY_UNKNOWN")
         return await self._send(self.ledger.get(key), prompt, fence)
 
+    # -- takeover adoption ------------------------------------------------------
+    async def adopt(self, key: str, *, prompt: str) -> dict[str, Any]:
+        """A new supervisor-lease holder takes over an in-flight dispatch.
+
+        Same key + same request + current fence: TMCP answers from its
+        idempotency record (dedup) and moves the task to the current generation.
+        Nothing is resent. Refused, typed and without any supervise call when:
+        - the row is final, or its receiver once ignored the fence;
+        - the prompt is not the one this key was prepared for;
+        - TMCP holds no durable task for the key (that is reconcile's case);
+        - the TMCP dispatch outcome is uncertain (no durable receipt).
+        """
+        if not self.enabled:
+            return {"outcome": "DISABLED"}
+        row = self.ledger.get(key)
+        if row is None:
+            return {"outcome": "UNKNOWN_KEY"}
+        if row["state"] in FINAL_STATES:
+            return {"outcome": row["state"], "request_key": key, "adopted": False}
+        try:
+            found = await self.turn({"action": "supervise_status", "idempotency_key": key})
+        except Exception as exc:  # noqa: BLE001
+            return {"outcome": row["state"], "code": f"LOOKUP_FAILED:{type(exc).__name__}", "request_key": key}
+        task = found.get("task") if isinstance(found, dict) else None
+        if not isinstance(task, dict):
+            code = ("ADOPT_NO_DURABLE_TASK" if isinstance(found, dict)
+                    and found.get("error") == "UNKNOWN_IDEMPOTENCY_KEY" else "LOOKUP_INCONCLUSIVE")
+            return {"outcome": row["state"], "code": code, "request_key": key}
+        adopted = await self._adopt(row, task, prompt)
+        return adopted if adopted is not None else self._apply(
+            key, found, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED))
+
+    async def _adopt(self, row: dict[str, Any], task: dict[str, Any], prompt: str) -> dict[str, Any] | None:
+        """None when no adoption is needed (the task already carries our fence)."""
+        key = row["request_key"]
+        if row["reason"] == "FENCE_NOT_ACKNOWLEDGED":
+            return {"outcome": row["state"], "code": "FENCE_NOT_ACKNOWLEDGED", "request_key": key}
+        if not row.get("prompt_sha256") or row["prompt_sha256"] != prompt_digest(prompt):
+            return {"outcome": row["state"], "code": "ADOPT_REQUEST_MISMATCH", "request_key": key}
+        if task.get("target") not in (None, row["target"]):
+            return {"outcome": row["state"], "code": "TARGET_MISMATCH", "request_key": key}
+        if row["tmcp_task_id"] and task.get("task_id") != row["tmcp_task_id"]:
+            return {"outcome": row["state"], "code": "READBACK_MISMATCH", "request_key": key}
+        if task.get("state") == "DISPATCH_UNCERTAIN" or task.get("receipt") == "DISPATCH_UNCERTAIN":
+            self.ledger.transition(key, UNCERTAIN, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                                   tmcp_task_id=str(task["task_id"]), tmcp_state=str(task.get("state") or ""),
+                                   reason="ADOPT_REFUSED_DISPATCH_UNCERTAIN")
+            return {"outcome": UNCERTAIN, "code": "ADOPT_REFUSED_DISPATCH_UNCERTAIN", "request_key": key}
+        fence, code = await self._fence()
+        if code:
+            return {"outcome": row["state"], "code": code, "request_key": key}
+        current = task.get("fence") if isinstance(task.get("fence"), dict) else None
+        if current is None:
+            return None  # the receiver reports no task fence: nothing to adopt, no extra call
+        if (current.get("authority") == fence["authority"] and current.get("generation") == fence["generation"]
+                and not current.get("superseded")):
+            return None  # already ours
+        if not self.lease_is_current():
+            return {"outcome": row["state"], "code": "SUPERVISOR_LEASE_LOST", "request_key": key}
+        self.ledger.record(key, "ADOPT_REQUESTED", {"generation": fence["generation"], "holder": fence["holder"],
+                                                    "tmcp_task_id": task.get("task_id")})
+        try:
+            response = await self.turn({"action": "supervise", "target": row["target"], "text": prompt,
+                                        "idempotency_key": key, "args": {"fence": dict(fence)}})
+        except Exception as exc:  # noqa: BLE001 -- adoption is idempotent; retry by reconcile
+            return {"outcome": row["state"], "code": f"ADOPT_TRANSPORT:{type(exc).__name__}", "request_key": key}
+        error = response.get("error") if isinstance(response, dict) else "NO_RESPONSE"
+        if error == "FENCE_STALE":
+            self.ledger.transition(key, BLOCKED, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                                   reason="FENCE_STALE")
+            return {"outcome": BLOCKED, "code": "FENCE_STALE", "request_key": key}
+        if error:
+            self.ledger.transition(key, BLOCKED, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                                   reason=f"ADOPT_REFUSED:{error}"[:300])
+            return {"outcome": BLOCKED, "code": f"ADOPT_REFUSED:{error}", "request_key": key}
+        adopted_task = response.get("task") if isinstance(response.get("task"), dict) else {}
+        if response.get("deduplicated") is not True or adopted_task.get("task_id") != task.get("task_id"):
+            # Anything but the same durable task means the receiver may have
+            # created and sent a new one: never assume, a human decides.
+            self.ledger.transition(key, UNCERTAIN, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                                   reason="ADOPT_NOT_DEDUPLICATED")
+            return {"outcome": UNCERTAIN, "code": "ADOPT_NOT_DEDUPLICATED", "request_key": key}
+        ack = response.get("fence") or {}
+        if not (ack.get("accepted") == fence["generation"] and ack.get("authority") == fence["authority"]):
+            self.ledger.transition(key, UNCERTAIN, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                                   reason="FENCE_NOT_ACKNOWLEDGED")
+            return {"outcome": UNCERTAIN, "code": "FENCE_NOT_ACKNOWLEDGED", "request_key": key}
+        result = self._apply(key, response, expect=(PREPARED, UNCERTAIN, DISPATCHED, BLOCKED),
+                             fence_generation=fence["generation"])
+        self.ledger.record(key, "ADOPTED", {"generation": fence["generation"], "tmcp_task_id": task.get("task_id")})
+        return {**result, "adopted": True}
+
     # -- completion: independent evidence, never HEAD inference ---------------
     def _verify_completion(self, row: dict[str, Any], task: dict[str, Any]) -> tuple[str | None, str | None]:
         """Return (commit, None) when the completion is proven, else (None, code)."""
-        if not task.get("input_sent_at") or not (task.get("execution_accepted_at") or task.get("running_confirmed")):
+        # TMCP's task view carries the receipt timestamps under `receipts`
+        # (direct_task.task_view); the top-level keys are not part of it.
+        receipts = task.get("receipts") if isinstance(task.get("receipts"), dict) else {}
+        if not receipts.get("input_sent_at") or not (receipts.get("execution_accepted_at")
+                                                     or task.get("running_confirmed") is True):
             return None, "EXECUTION_EVIDENCE_MISSING"
         report = self.report_of(row)
         if not isinstance(report, dict):
@@ -429,6 +568,11 @@ class TmcpDispatchBridge:
         if not isinstance(task, dict) or task.get("task_id") != row["tmcp_task_id"]:
             return {"outcome": row["state"], "code": "READBACK_MISMATCH"}
         state = str(task.get("state") or "")
+        if state != "DONE" and _superseded(task):
+            self.ledger.transition(key, BLOCKED, expect=(DISPATCHED, BLOCKED), tmcp_state=state,
+                                   reason="FENCE_SUPERSEDED")
+            return {"outcome": BLOCKED, "code": "FENCE_SUPERSEDED", "request_key": key,
+                    "next_action": "adopt with the current fence (same key, same request)"}
         if state == "DONE":
             commit, code = self._verify_completion(row, task)
             if code:
