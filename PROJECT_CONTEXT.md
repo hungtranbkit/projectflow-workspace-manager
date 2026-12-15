@@ -1,3 +1,20 @@
+## 2026-12-15: parallel closure, lane A (task dt_ea53628c14ac4d64, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
+
+- **Lanes:** lane A (this session) is the only merge/close point on main, via `scripts/pr_governance.py reconcile --apply-merge`. Lane B (dt_1d83d6820b11471b, session `pf-owner-driven-v1-claude-20261209`) owns bridge/fence/Agentic Factory #137/#138/#140/#141/#143/#144/#145/#148/#150/#151/#153.
+  - Lane B hands off by PR comment with exact head SHA, tree SHA, local-ci/verify on that head, dependency order, a non-claude-family reviewer, and receipt sha256.
+  - Lane A then re-checks main and head, records the review in the ledger, and merges. Lane B sent no handoff during this run.
+- **Baseline (delta only):** main ad384dba, 39 open / 29 draft. No head changed since phase 2, so phase-2 hold reasons stand unchanged.
+- **Tree-level parity**, new check: `git merge-tree --write-tree main head`, then compare the result to main's tree, for all 28 lane-A PRs.
+  - No PR yields main's tree. 18 conflict, and 10 merge cleanly but change 1–24 files.
+  - With git cherry (phase 2) also negative, **0 closures are provable.**
+- **#147:** the stop above applies. Unpushed WIP 9a0fb9d3 (tree c6399069, 1 commit ahead of PR head 3decaeb) is left in `~/workspace/.worktrees/pf-active-supervisor`. It is also saved as a verified git bundle in Dell `~/workspace/task-artifacts/pf-parallel-closure-20261215/pr147-wip-9a0fb9d3.bundle`. Nothing was pushed.
+- **Resolved this run: 0 PRs** (0 merged, 0 closed) besides this docs PR. Every lane-A PR still needs an owner decision or its author:
+  - CI direction (#47/#113/#66/#58)
+  - drafts by their authors (#98 and the old drafts)
+  - close or keep the canary payloads (#85/#87/#88)
+  - owner lanes for #84/#71/#108
+  - the ADMIN STOP (#147)
+
 ## 2026-12-14/15: PR consolidation, phases 1 and 2 (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
 
 - **Merged** (all by `scripts/pr_governance.py reconcile --apply-merge`, `--match-head-commit`, no admin):
@@ -20,7 +37,7 @@
   - **#47 → #113:** owner's CI direction. The live Dell local-ci controller is byte-identical to #47's first commit 7e349e9. #47's head retires the hosted Actions workflow and conflicts in 14 files.
   - **#66 / #58 (Woodpecker):** the same direction call.
   - **#98:** the author's draft. Remote dispatch is not implemented.
-  - **#147:** no owning task. Unpushed WIP 9a0fb9d3 in `~/workspace/.worktrees/pf-active-supervisor` is 1 commit ahead of head 3decaeb. Untouched.
+  - **#147:** owner **ADMIN STOP 2026-12-05** (recorded in the branch's own PROJECT_CONTEXT at WIP 9a0fb9d3): Active Supervisor development is cancelled. Do not resume, merge, deploy or enable it unless the owner explicitly asks. WIP preserved, see the 2026-12-15 section.
   - **Bridge/fence/Agentic Factory drafts** (#138/#140/#141/#143/#144/#145/#148/#150/#151/#153): **incompatible with Terminal MCP main cfd58fd.** These are missing there: the `/pf/mcp` surface, `supervise_capabilities`, pf-fence-v1 (TMCP #172), session-pin-v1 (TMCP #154) and pf-fence-v2 (TMCP #173). Those TMCP changes merge first.
   - **#137:** draft.
   - **#85 / #87 / #88:** synthetic Task 83 canary payloads. The owner closes or keeps them; do not merge.
