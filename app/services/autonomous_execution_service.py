@@ -269,6 +269,9 @@ class AutonomousExecutionService:
         self.session_liveness = None
         self.recovery_advisor = None
         self._supervisor_lease_seconds = 180
+        # owner_id -> fence generation acquired by that tick (bounded: popped on release).
+        self._supervisor_generations: dict[str, int] = {}
+        self._supervisor_generation_lock = threading.Lock()
 
     # ---- policy (E8.1) --------------------------------------------------
     def get_policy(self, change: dict) -> dict:
@@ -341,10 +344,33 @@ class AutonomousExecutionService:
         SQLite serializes the conditional UPSERT across independent app
         processes. An expired lease is recoverable after a crashed owner.
         """
-        return self.db.acquire_lease("projectflow-supervisor", owner_id, self._supervisor_lease_seconds)
+        generation = self.db.acquire_lease_generation(
+            "projectflow-supervisor", owner_id, self._supervisor_lease_seconds)
+        if generation is None:
+            return False
+        with self._supervisor_generation_lock:
+            self._supervisor_generations[owner_id] = generation
+        return True
 
     def _release_supervisor_lease(self, owner_id: str) -> bool:
-        return self.db.release_lease("projectflow-supervisor", owner_id)
+        """Release only the generation this owner acquired (#140 review r1 P1):
+        a stale tick can never expire a successor lease, even a same-owner one."""
+        with self._supervisor_generation_lock:
+            generation = self._supervisor_generations.pop(owner_id, None)
+        if generation is None:
+            return False
+        return self.db.release_lease("projectflow-supervisor", owner_id, generation)
+
+    def supervisor_fence(self) -> dict | None:
+        """D1 fence authority for the PF->TMCP bridge (PR #137 §5.1).
+
+        Returns `{"authority": "projectflow-supervisor", "generation", "holder"}`
+        only inside a leased supervisor tick whose lease is still live and
+        fenced (generation >= 1). Manual/legacy callers (no lease owner in
+        context) get None, so they can never authorize a fenced dispatch. Not
+        wired: nothing dispatches through the bridge yet (flag OFF).
+        """
+        return self.db.lease_fence("projectflow-supervisor", _SUPERVISOR_LEASE_OWNER.get())
 
     def _supervisor_lease_is_current(self, owner_id: str | None = None) -> bool:
         owner_id = _SUPERVISOR_LEASE_OWNER.get() if owner_id is None else owner_id
