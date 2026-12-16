@@ -1,3 +1,138 @@
+## 2026-12-15: parallel closure, lane A (task dt_ea53628c14ac4d64, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
+
+- **Lanes:** lane A (this session) is the only merge/close point on main, via `scripts/pr_governance.py reconcile --apply-merge`. Lane B (dt_1d83d6820b11471b, session `pf-owner-driven-v1-claude-20261209`) owns bridge/fence/Agentic Factory #137/#138/#140/#141/#143/#144/#145/#148/#150/#151/#153.
+  - Lane B hands off by PR comment with exact head SHA, tree SHA, local-ci/verify on that head, dependency order, a non-claude-family reviewer, and receipt sha256.
+  - Lane A then re-checks main and head, records the review in the ledger, and merges. Each merged lane B PR has such a handoff comment (IDs below).
+- **Baseline (delta only):** main ad384dba, 39 open / 29 draft. No head changed since phase 2, so phase-2 hold reasons stand unchanged.
+- **Tree-level parity**, new check: `git merge-tree --write-tree main head`, then compare the result to main's tree, for all 28 lane-A PRs.
+  - No PR yields main's tree. 18 conflict, and 10 merge cleanly but change 1–24 files.
+  - With git cherry (phase 2) also negative, **0 closures are provable.**
+- **#147:** the stop above applies. Unpushed WIP 9a0fb9d3 (tree c6399069, 1 commit ahead of PR head 3decaeb) is left in `~/workspace/.worktrees/pf-active-supervisor`. It is also saved as a verified git bundle in Dell `~/workspace/task-artifacts/pf-parallel-closure-20261215/pr147-wip-9a0fb9d3.bundle`. Nothing was pushed.
+- **Resolved this run: 8 PRs.** 7 were merged to main by lane A via `reconcile --apply-merge`. #145 was resolved by GitHub, not by a governance action (see below).
+  - Lane A: docs #156 (bb043979 → 158dd243).
+  - Lane B, handed off with PR comments #138 7726543691, #140 7727578732, #143 7728887283, #141 7730099749, #148 7733181772, #144 7734661924: #138 (→ 4ff653b5), #140 (→ bcab31bc), #143 (→ e3115cd5), #141 (→ 0597ab7e), #148 (→ 995215a2), #144 (→ 0c5c30a7).
+  - #145 resolved into #143: GitHub auto-marked it MERGED into #143's base branch when its head became an ancestor, and its branch is kept.
+  - Lane A closed nothing.
+- **Lane A merge protocol for each handoff:**
+  1. Check that the head diff's patch-id equals the patch-id of the diff Codex reviewed.
+  2. Record the ledger review (codex@dell/codex-exec-inline-laneB-20261215 with the comment URL).
+  3. Dry-run the queue on a scratch ledger copy.
+  4. Re-check main and head.
+  5. Run `reconcile --apply-merge`.
+  Merges went one at a time because strict protection makes every other PR BEHIND, so lane B merged main in and CI re-ran each time.
+- **Open PRs:** 39 open / 29 draft at the start; **32 open / 22 draft** at the end, excluding this docs PR: 39 − 7 resolved (#138/#140/#141/#143/#144/#148 merged, #145 folded into #143), all of which were drafts at the start. #156 was opened and merged during the run, so it is not in the 39. Main is 0c5c30a7. Lane-A PRs still need the owner or author decisions listed above.
+- **Not done:** no deploy, no restart. Every new flag defaults OFF.
+
+### Lane B Group C detail (dt_1d83d6820b11471b; delta sha256 8dd83da3…, folded in)
+
+#### Landed on main (merged by lane A, in order)
+| PR | Head | Merge commit | What it is |
+|---|---|---|---|
+| #138 | 02b86964 | 4ff653b5 | PF→TMCP dispatch ledger, slice 1 |
+| #140 | 0c4214d0 | bcab31bc | D1 lease fence |
+| #143 | d5d82bc1 | e3115cd5 | pf-fence-v2 (includes #145) |
+| #141 | 17bca320 | 0597ab7e | bridge adopt/takeover |
+| #148 | e401dccb | 995215a2 | stable supervisor holder |
+| #144 | d2300dea | 0c5c30a7 | bridge fence v2 |
+
+- **#138:** app/services/tmcp_dispatch_bridge.py. Unwired, flag PROJECTFLOW_TMCP_BRIDGE OFF.
+- **#140:** `orchestration_leases.fence_generation`, migration V44. The supervisor release is bound to the acquired generation, and TTL ≤ MAX_LEASE_TTL_SECONDS=10**9.
+- **#143:** migration V45 adds fence_not_after and fence_grace_seconds. A timed fence needs takeover grace ≥ 2·skew + send_budget (default 35 s). #145's guard tests are kept in tests/test_d1_v2_owner_guards.py.
+- **#141:** bridge adopt and takeover of an existing dispatch, with no blind resend.
+- **#148:** flag PROJECTFLOW_SUPERVISOR_STABLE_HOLDER defaults OFF. ON means one generation per process, heartbeat renew, and release on shutdown.
+- **#144:** the bridge consumes the timed fence `not_after`. The receiver bound is a high-water mark, and `_fence` refuses near-expiry bounds.
+- **#145:** resolved into #143. Its head is an ancestor of #143, GitHub auto-marked it MERGED, and its branch is kept.
+
+#### Invariants to preserve
+- Lease release expires the row (`expires_at=0`) and never deletes it; the generation is monotonic.
+- The supervisor tick owner is a fresh uuid4 per tick, unless the stable holder is ON.
+- No bridge send without a fence authority AND receiver capabilities pf-fence-v1 + session-pin-v1.
+- Never auto-resend after a possibly-dispatched outcome (RESEND_REFUSED_POSSIBLY_DISPATCHED).
+- Every bridge and holder flag defaults OFF. Nothing dispatches PF→TMCP in production yet.
+
+#### HOLD (final reasons)
+- **#150 (wiring slice 2):** needs the TMCP receiver contract, which is not on TMCP main cfd58fdf: #154, #172, #173 and #174 (/pf/mcp) are open drafts, and the e2e imports terminal_mcp.pf_service_surface (#174 only). The wiring needs explicit admin approval (#148/#150 bodies). Needs a re-stack onto the new main (all its parents have now landed).
+- **#151 / #153:** they sit on an old #150 head and lack the #138 no-resend guard. They have the same TMCP dependency plus a base.html conflict. Re-stack only after #150 is actionable.
+- **#137 (12-04 audit snapshot):** its PROJECT_CONTEXT sections are stale (e.g. "D1 not implemented"). The owner decides whether to keep it as a draft or land it as a refreshed, dated record.
+
+#### Residual follow-ups
+- #148 P2: the 30 s shutdown worker join timeout is not surfaced (flag-ON only).
+- #138 P2: no test against a real fenced TMCP receiver. Add one once TMCP #154 and #172–#174 land.
+
+#### Evidence
+- ~/workspace/task-artifacts/pf-laneB-groupC-20261215/: RECEIPT.md, SHA256SUMS, review-*/, per-PR junit XML.
+- Reviewer for every PR: codex@dell/codex-exec-inline-laneB-20261215.
+
+## 2026-12-14/15: PR consolidation, phases 1 and 2 (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
+
+- **Merged** (all by `scripts/pr_governance.py reconcile --apply-merge`, `--match-head-commit`, no admin):
+  - **#154** docs: head f59fe0d, merge commit 59a428a. Gates: local CI success, Codex PASS.
+  - **#123** QM Agent link: head c464c4b (update-branch via the API with `expected_head_sha`), merge commit 4e4d95b.
+    - Gates: local CI 326 tests passed, hosted CI success, non-Codex review by a fresh Claude agent, PASS (comment 7704181093).
+    - P2 follow-ups: the health lock is held during the probe; public DNS names that resolve to loopback are accepted; cache tests are thin.
+  - **#130** Native Shell: head 4c2ed06, merge commit 6f21595.
+    - Main was merged into the branch (startup reconcilers and the QM block both kept).
+    - Codex review took 5 rounds (comment 7708459645). Fixed on the branch:
+      - `BoundedSender` caps sends per WebSocket viewer (P1).
+      - Hosted mode needs a separate host-operator opt-in, `PROJECTFLOW_SHELL_HOSTED=1`, for shells **and** privileged ops (P1).
+      - The unrestricted-sudo check now catches `(root) NOPASSWD: ALL` and tagged variants (P1).
+      - The `setsid` cleanup boundary is documented in docs/NATIVE_SHELL_MODE.md.
+    - Gates: local CI 326 tests passed, hosted CI success. Targeted suites: 173 passed.
+    - Flags are still OFF. The per-host canary and enablement follow the PR's own plan and need owner approval.
+- **Open PRs:** 42/29 draft, then 40/29 after phase 1, then **39/29** after the #130 merge. That count excludes this docs PR #155; with it, 40.
+  - **Closed: none.** No PR has parity with main (every one has `git cherry` + commits). No head is contained in another PR except deliberate stacks.
+- **Holds, with owner and evidence** (sealed in Dell `~/workspace/task-artifacts/pf-phase2-20261215/DAG-triage.md`):
+  - **#47 → #113:** owner's CI direction. The live Dell local-ci controller is byte-identical to #47's first commit 7e349e9. #47's head retires the hosted Actions workflow and conflicts in 14 files.
+  - **#66 / #58 (Woodpecker):** the same direction call.
+  - **#98:** the author's draft. Remote dispatch is not implemented.
+  - **#147:** owner **ADMIN STOP 2026-12-05** (recorded in the branch's own PROJECT_CONTEXT at WIP 9a0fb9d3): Active Supervisor development is cancelled. Do not resume, merge, deploy or enable it unless the owner explicitly asks. WIP preserved, see the 2026-12-15 section.
+  - **Bridge/fence/Agentic Factory drafts:** superseded by the 2026-12-15 entry. #138/#140/#141/#143/#144/#148 have merged and #145 is folded. #150/#151/#153 are still HOLD on TMCP #154/#172/#173/#174.
+  - **#137:** draft.
+  - **#85 / #87 / #88:** synthetic Task 83 canary payloads. The owner closes or keeps them; do not merge.
+  - **#84:** about 490 conflict lines; needs its owner lane.
+  - **#71:** its own gates (a TMCP data PR, a Dell node canary, public mobile tests).
+  - **#108:** semantic conflict (`## OBJECTIVE` vs `## AUTONOMY_FIRST v1`); not merge-authorized.
+  - **#99 → #102 → #107:** drafts.
+  - **Older drafts:** not closed, because no parity.
+- **Ledger:** sealed after phase 1 at sha256 5e58cb5b…. Phase 2 added the #130 review receipt and the reconcile merge. Receipts: Dell `~/workspace/task-artifacts/pf-consolidated-closure-20261214/` and `pf-phase2-20261215/`.
+
+## 2026-12-12: PR backlog delivery (Claude, Dell session `pf-fast-147-handoff-claude-20261212`). No deploy.
+
+- **Merged** (each with `--match-head-commit`, local-ci/verify SUCCESS on the exact head, independent Codex PASS):
+  - #152 docs: head 32ada46, merge 2d525ff.
+  - #51 Monitor Loop V5: head 00d6eed, merge a8fb934.
+    - Branch updated to main through the API.
+    - Three Codex rounds. The P1 fix: only three monitors are enabled and Zalo Hub is paused. The two P2s were fixed too.
+- **Process deviation:** #152 and #51 were merged with `gh pr merge` directly, not `scripts/pr_governance.py reconcile --apply-merge` (AGENTS.md rule). Review receipts were then posted as PR comments and recorded in the ledger (`review`), and a reconcile synced the ledger. From now on, use only `reconcile --apply-merge`.
+- **#123 (QM Agent link):**
+  - Main a8fb934 was merged into the branch, giving head ebbd393. Conflicts: `import subprocess` and PROJECT_CONTEXT, both sides kept.
+  - Targeted tests: 83 passed. Codex PASS, with 2 P2s in comment 7652947143.
+  - The ledger refused the receipt with **SELF_REVIEW**: the branch is `agent/codex/*`, so a Codex reviewer counts as the same family. It needs a non-Codex independent reviewer.
+- **Holds:**
+  - PF #147: the local worktree `~/workspace/.worktrees/pf-active-supervisor` has an **unpushed WIP 9a0fb9d3 "ADMIN STOP"** that is ahead of PR head 3decaeb. Owner decision; do not touch.
+  - #130 needs owner review and an M910 canary (its own notes).
+  - #85/#87/#88 are Task 83 canary payloads: owner to close or keep. No superseded proof.
+  - #66 Woodpecker vs local-ci direction is an owner call.
+  - #47/#71/#84/#108 conflict with main (14/5/5/3 files) and are unowned; codex-branch PRs need a non-Codex reviewer.
+  - Drafts and stacked PRs are untouched.
+- **Capacity:**
+  - Dell `/` is about 10.0% free, at the edge of the controller's 10% gate.
+  - HP `/` is 3.5% free (8.85 GB). The runner `*.2.338.2` dirs are the **current** versions, not reclaimable.
+  - No cleanup was done.
+- **Receipts:** Dell `~/workspace/task-artifacts/pf-delivery-20261212/`.
+
+## 2026-12-06: Home Repo merged (bundle 1.1.0 on main); Dell-only canary deployed; other nodes NOT deployed
+
+- **#146** was merged by `pr_governance.py reconcile --apply-merge` at exact head `0f9e275`. Merge commit `9a0c9391ccb121e84b327d42d27f092fffd4066a`; hosted CI 1997 passed; r7 PASS.
+- **#149** (UNICODE-001) was retargeted to `main`, synced, re-reviewed and merged the same way at exact head `1bbf9a0`. Merge commit `1a1a03da415019dbab7ca2d4b93830cd3d34cb99`; hosted CI 2015 passed; receipt PASS.
+- **Bundle on main:** 1.1.0, digest `a14aa096e57a6975026e95d5421def44e86c1b284578efaf5241049c2d6dab53`. The stable pin matches.
+- **Read-only smoke at `1a1a03d`** passed on dell-linux, hp-linux, m910, macbook and nec1: real Claude/Codex discovery ok, Codex hides `wayfinder` by policy, real state untouched.
+- **Deployment (owner scope: dell-linux ONLY):** 1.1.0 installed on dell-linux 2026-12-06 11:02Z, after main push CI run 47638704091 succeeded (2015 passed). Release `1.1.0-a14aa096e57a`, verified. Real Claude discovery 7/7; Codex 6/7 + `wayfinder` hidden by policy. Existing skills preserved. Backup in `~/.local/share/projectflow-home-backups/20261206T110225Z`. Pre-install restore: remove the `pfhome-*` links that point into the state, then the state dir (rehearsed). Receipt in PR #149, issuecomment-7456306764.
+  - hp-linux, m910, macbook and nec1 are NOT deployed and are out of the approved scope; each needs a new explicit owner approval.
+  - Flags OFF, Memanto ACL unchanged, no PF restart.
+- **Rollback caveat:** rolling back an upgrade leaves dangling `pfhome-*` links for skills the older release lacks. Remove them, then re-run `discover`.
+- **Open follow-up (r7, product, predates this work):** `app/services/test_runner.py:61`. The worker's final write can clear `ready_for_main` after Mark Ready succeeded.
+
 ## 2026-12-06: UNICODE-001 integrated into the Home bundle 1.1.0 (branch `agent/claude/unicode-001-audit-20261206`, pushed to PR #149 `docs/home-unicode-audit-20261206`)
 
 - **What:**
@@ -31,9 +166,43 @@
 - **What:** one versioned shared bundle for every registered repo/node: `home/HOME.json` (v1.0.3) + `home/home.lock.json` (per-file sha256 + bundle digest), `home/AGENTS.base.md`, deny-only `home/policies/agent-baseline.json`, skills referenced in place from `.agents/skills`, registry `config/home_repo/repos.json` (public repos only, must agree with `config/governance/policy.json`; private repos only in the local overlay `~/.config/projectflow-home/repos.local.json`), pins `config/home_repo/pins.json` (stable; nodes dell-linux, hp-linux, m910, macbook, nec1). Library `app/services/home_repo.py`, CLI `scripts/home_repo.py` (lock/validate/context/canary/sync/rollback/link-skills/discover/checkpoint/status). Read-only Home panel on `/skills` (single-user only). Flags `PROJECTFLOW_HOME_CONTEXT` (Builder hook) and `PROJECTFLOW_HOME_MEMANTO` both default OFF. No route, migration or service change.
 - **Preserve:** repo instructions/permissions win; home policy is deny-only, grants empty; overlay only adds restrictions and may not alias an already-registered GitHub repo; bundle/lock paths must be normalised relative paths with no symlink component; sync installs only the pinned version + FULL digest, an existing release must match the pin, history records the full digest and rollback/status trust only that (no prefix fallback); rollback decides under the state lock; `link-skills` owns only `pfhome-*` links pointing into `current/.agents/skills`; checkpoint is written locally before any Memanto mirror; Memanto URL = https or exact loopback, no redirects. Any change to `home/`, a home skill or the home tool files needs `scripts/home_repo.py lock --write` + pins bump in the same PR.
 - **Native discovery (`discover`):** runs the real CLI read-only: allowlisted env + temporary HOME/XDG/TMPDIR/config/cwd, Claude prompt `/cost` (local command: 0 turns, 0 tokens, 0 ms API even with real credentials), `--setting-sources user --strict-mcp-config`, refuses when managed Claude policy exists (`/etc/claude-code`, macOS ClaudeCode dir/MDM profile), requires `current` = recorded verified release, probes that one resolved release (re-checked after the probe) through a probe view built at validation time (the CLI never reads the provider home directly, so a link swapped mid-probe cannot be certified) and counts a skill only via a `pfhome-<id>` link resolving into it; refused on macOS (keychain credentials cannot be proven isolated; no node is macOS today). Facts: both CLIs follow `pfhome-<id>` symlinks; Claude names by dir (`pfhome-fix-blocker`), Codex by frontmatter (`fix-blocker`, so a repo with its own copy shows it twice; base rule: use the repo copy); Codex hides `wayfinder` (`allow_implicit_invocation: false`, by design). Provider homes: `~/.claude/skills`, `~/.codex/skills`.
-- **Independent review (Codex on hp-linux, separate read-only folder per exact SHA, posted verbatim on the PR):** r1@214e44d FAIL 3 P1/7 P2 → fixed 45e914d; r2 FAIL (discovery isolation, digest prefix, parsing) → 46e36ae; r3 FAIL (managed Claude settings) → cd9ad19; r4 FAIL (macOS MDM, verified path) → 64a85b7; r5 ran on 4a77402 (docs-only head); hosted CI run 47609162783 on 4a77402 then failed one test, `test_action_feedback::test_create_pr_success_records_pr_number_in_result` (409 != 303): a test race (waited for integration status TESTING while required stages were still QUEUED/RUNNING), reproduced RED with a slowed TestRunner, fixed in 98bbe52 (wait on terminal `test_runs`), then hardened after r6: the worker's last write still clears `ready_for_main` after those rows, so the tests now wait for the TestRunner worker itself to return (`track_test_worker`); deterministic regressions for a slow runner and for a held final write (each RED on the previous wait). Then bundle 1.0.2 tightened discovery (macOS fail-closed, verified-target links, swap re-check). r5 PASS (+P2 links unbound) and r6@c089bae PASS (+P2 mid-probe link swap, +P2 worker-finalization race), both fixed in bundle 1.0.3. The exact final head needs its own Codex re-review receipt before merge.
+- **Independent review (Codex on hp-linux, separate read-only folder per exact SHA, posted verbatim on the PR):** r1@214e44d FAIL 3 P1/7 P2 → fixed 45e914d; r2 FAIL (discovery isolation, digest prefix, parsing) → 46e36ae; r3 FAIL (managed Claude settings) → cd9ad19; r4 FAIL (macOS MDM, verified path) → 64a85b7; r5 ran on 4a77402 (docs-only head); hosted CI run 47609162783 on 4a77402 then failed one test, `test_action_feedback::test_create_pr_success_records_pr_number_in_result` (409 != 303): a test race (waited for integration status TESTING while required stages were still QUEUED/RUNNING), reproduced RED with a slowed TestRunner, fixed in 98bbe52 (wait on terminal `test_runs`), then hardened after r6: the worker's last write still clears `ready_for_main` after those rows, so the tests now wait for the TestRunner worker itself to return (`track_test_worker`); deterministic regressions for a slow runner and for a held final write (each RED on the previous wait). Then bundle 1.0.2 tightened discovery (macOS fail-closed, verified-target links, swap re-check). r5 PASS (+P2 links unbound) and r6@c089bae PASS (+P2 mid-probe link swap, +P2 worker-finalization race), both fixed in bundle 1.0.3; r7@0f9e275 PASS (no P0/P1; ledger receipt `codex@hp/pf146-r7`).
 - **Verified:** `tests/test_home_repo.py` + Skills Center 68 passed; `ci-test.sh fast` 219/0 and `remaining` 81/0 at 46e36ae; required `local-ci/verify` SUCCESS at 64a85b7. Full deterministic suite (`pytest -m 'not native_acceptance'`) on main fe93ffa: 1959 tests, 33 failures + 16 errors, all Docker-sandbox/Chromium UI tests (pre-existing, environment); PR-head comparison in the PR thread. Fence-stack compatibility (PR146 merged with each tip #148/#145/#144/#142/#147, required tiers + each stack's own tests): all 0 failures (451/412/441/514/421 at cd9ad19-era heads); only conflict is PROJECT_CONTEXT.md. Read-only node smoke at 45e914d (temp install + link + native discovery with the real CLIs; real `~/.claude/skills`, `~/.codex/skills` and Home state proven untouched): dell-linux, hp-linux, m910 (SSH), macbook, nec1 (temporary Terminal MCP shell session, deleted after) all ok. Ledger: item 116 claimed by `claude@dell/workspace-29`.
 - **Not done / blockers:** merge needs r5 PASS on the exact head, then `pr_governance.py review` + `reconcile --apply-merge`. Node install is NOT done on any node: it needs a governance `APPROVE DEPLOY <merge-sha>` on PR #146; runbook = backup provider skill dirs + state, `sync --apply` from a `git archive` of the merge SHA, `link-skills --apply` for both providers, `discover` must pass or the run undoes only its own links/state; one node at a time, Dell first. Flags stay OFF (enabling `PROJECTFLOW_HOME_CONTEXT` needs a PF restart, which drops in-process PTY sessions). Memanto ACL unchanged (real repo ids get 403). macbook is memory-starved (RAM 88%, swap 100%) and nec1 disk is 96% full. No checkpoint auto-hook in dispatch yet.
+
+## 2026-12-04 (latest): bridge fix after Codex review dt_050f969d0b064717 (task dt_d145190a215f4a4f)
+
+- **Fencing.** A local lease re-check cannot fence a distributed send, so the bridge now sends input only with all three of:
+  - a fence authority (D1: PF `orchestration_leases.fence_generation`, **not implemented**; the default returns None);
+  - receiver-advertised capabilities `pf-fence-v1` + `session-pin-v1` (D2: TMCP receiver work, which **no PR implements**; #154 only pins the session);
+  - a receiver acknowledgement of that exact generation.
+
+  Until then every dispatch is BLOCKED before any call. Contracts and acceptance criteria are in PR #137 §5.1.
+- **Base.** Lowercase 40-hex, an existing git object, and an ancestor of the task branch head. The new read-only helpers are in `app/services/git_workspace.py`: `commit_exists`, `commit_is_ancestor`, `branch_head`, `commit_trailer_values`.
+- **Completion.** Requires TMCP execution evidence plus an identity-matched report (key, task, attempt, tmcp task, branch, worktree) plus a commit that exists, is after base, is on the branch, and is attributed with `ProjectFlow-Dispatch: <key>`. It is never inferred from HEAD. A later HEAD makes the evidence STALE.
+- **Tests.** `tests/test_tmcp_dispatch_bridge.py` has 36 tests (disposable git repos). With the harness terminal, B06, git_integration and worktree_manager suites: 77 passed, 0 failed.
+- Slice 2 wiring is **not done** (optional; deferred until D1/D2 exist). Real MCP e2e: NOT_RUN.
+
+## 2026-12-04: PF→Terminal MCP dispatch ledger, slice 1 (branch `agent/claude/tmcp-bridge-slice-dt3c-20261204`, task dt_3cb62875007949b8)
+
+- **What.** New module `app/services/tmcp_dispatch_bridge.py` (`DispatchLedger`, `TmcpDispatchBridge`), tested by `tests/test_tmcp_dispatch_bridge.py` (18 tests).
+  - It implements the bridge spec from PR #137 §5.
+  - It is **not wired**: nothing in `app/` calls it.
+- **Flag.** It stays OFF unless constructed with `enabled=True` (`bridge_enabled()` reads `PROJECTFLOW_TMCP_BRIDGE=1` exactly).
+  - The ledger lives in its own SQLite file, so there is no PF schema migration.
+  - Every dispatch also requires `receiver_pinning=True`, otherwise it returns `FENCING_UNAVAILABLE`. This waits on TMCP #154.
+- **Preserve these invariants:**
+  - The ledger row is PREPARED before the call.
+  - The key is `pf:{task}:{ws}:{attempt}`.
+  - Reconcile works by key.
+  - A resend happens only after `UNKNOWN_IDEMPOTENCY_KEY`, and only with the same key.
+  - A lookup error stays UNCERTAIN.
+  - DISPATCH_UNCERTAIN is never resent.
+  - The lease is re-checked right before any input is sent.
+  - DONE is pinned to the exact HEAD, and STALE is computed live.
+  - TMCP BLOCKED/WAITING_INPUT surfaces as BLOCKED.
+- **Tests run (Dell, PF venv).** The bridge tests, `test_agent_harness_terminal` and `test_b06_node_routing`: 38 passed.
+- **Next.** After #154 lands, do slice 2: wire the bridge into `AutonomousExecutionService._launch` behind the flag, and run an e2e test on a disposable session through a real controller. Retire `TerminalMCPAdapter.dispatch`, which still uses `start`, or port it to supervise.
 
 ## 2026-12-03: `/ws/sessions/{sid}` admission (branch `fix/ws-sessions-authz-origin-20261203`, separate from shell PR #130)
 
@@ -58,6 +227,34 @@
 - Shows health, project filter, current decisions, history (superseded/rejected/expired), conflicts, quarantine, checkpoints with handoff, provenance and source evidence, task/PR link (GitHub https only) and audit. Responsive on PC and mobile. 3 s timeout with a degraded banner.
 - Verified: `tests/test_memory_dashboard.py` 7 + `tests/test_qa_memory_auth_probe.py` 3 + `tests/test_wayfinder.py` 23 + `tests/test_b01_authn.py` 24 = 57 passed. A live dev instance (memanto-pilot `scripts/pf-dev.sh`, 127.0.0.1:18865) rendered against the real gateway; PC and iPhone screenshots are in memanto-pilot `evidence/item6/`. Not deployed and the flag is not set on any service.
 - 2026-12-04 baseline fix: GitHub CI `verify` on PR #135 (run 47344096043) failed 2/1874. The B0.3/B1 route-completeness sweeps (`tests/test_b03_authz.py`, `tests/test_b1_read_isolation.py`) did not account for the 4 memory routes, which are guarded inline (`_memory_guard`/`_memory_admin_ok`), not via Depends. Added them to the manual/list allowlists with the reason. Local: sweeps + memory tests 41 passed. Use `../projectflow-workspace-manager/.venv/bin/python -m pytest` (this worktree has no .venv).
+
+## D1 lease fence generation (2026-12-05, branch `agent/claude/lease-fence-generation-d1-20261205`, task dt_5c6206adf6c24d5d)
+
+- **What:** migration **V44** adds `orchestration_leases.fence_generation INTEGER NOT NULL DEFAULT 0` (additive; legacy rows read 0 = never a fence). In `app/db.py`, `acquire_lease_generation()` bumps it in one `BEGIN IMMEDIATE` transaction on every acquisition (first insert, takeover after expiry, reacquire after release). `renew_lease()` is a CAS on (owner, generation, live) and never changes the generation. `release_lease()` now **expires the row (expires_at=0) instead of deleting it**, so the generation is never reset. `lease_fence()` returns `{authority, generation, holder}` or None. `acquire_lease()` keeps its bool API. In `AutonomousExecutionService`, `supervisor_fence()` is the provider the #138 bridge's `fence_authority` expects; it is **not wired**.
+- **Preserve:** all lease readers check `expires_at` (do not reintroduce DELETE). A same-owner acquire while live stays the old no-op (no extension, no new generation). NULL/text/inf/NaN expiries are neither live nor taken over (operator repair), and a corrupt counter is refused. Deleting a row by hand restarts at 1; a D2 receiver then rejects it as FENCE_STALE (fail closed).
+- **D2 status (2026-12-05, task dt_8d19120bbb354dd2):** D2 exists as TMCP draft #172 (`a7545457`, stacked on #154, flag `TERMINAL_MCP_PF_FENCE` OFF). It was reviewed, not duplicated: review comment terminal-mcp#172 7431722466 says FIX_REQUIRED before enabling. Findings:
+  - F1: the authority is not bound to a principal, so one call with generation 2^63-1 bricks PF;
+  - F2: an equal generation from a different holder is admitted;
+  - F3: max-seen is not lease validity, so a deposed holder is admitted until the successor reaches that receiver (proposal `pf-fence-v2`: `not_after` plus a D1 takeover grace, a coordinated contract change, NOT done);
+  - F4: the linearization point is the claim commit; the send happens after it;
+  - F5: Enter-only recovery has no CAS fence.
+
+  The cross-repo contract (#140 + #138 `8a0e3f7` + #172) is 5/5 PASS. It found a #138 bug (a TARGET_HAS_ACTIVE reply adopted the other task's id), fixed in `8a0e3f7`.
+- **Not done / blockers:** #172 F1/F2/F5 fixes and the F3 contract decision belong to the #172 owner. TMCP #154 (`session-pin-v1`) is still a draft. The bridge (#138) stays flag OFF and blocks every dispatch until both exist. This PR implements no TMCP change.
+- **Tests:** `tests/test_lease_fence_generation.py`. The bridge-integration case is skipped on main (it needs #138) and was run on a combined local tree. See the PR for exact counts.
+
+## Native Shell mode, PR #130 (2026-12-03)
+
+- Branch `agent/claude/native-shell-mode-20261203` (Dell worktree `~/workspace/pf-native-shell-dell-20261203`). It adds a third session mode, Native Shell, plus a fail-closed privileged-op gate. Both are off by default (`PROJECTFLOW_SHELL_SESSIONS`, `PROJECTFLOW_PRIVILEGED_OPS`). Design and rollout: `docs/NATIVE_SHELL_MODE.md`. Code: `app/services/shell_sessions.py`, `app/services/privileged_ops.py`, `app/shell_routes.py`.
+- 2026-12-03 on Dell: merged main `541370f` into the branch. The only conflict was in `app/main.py`: kept main's `AgentSessionManager(final_output_root=…)` plus the shell hooks. Main's V2 TaskDispatchGate made bare task creation return 409; the shell tests and canary now use `tests/workspace_contract.py`. The canary port can be overridden with `PF_SHELL_CANARY_PORT`, because Dell's tailnet IP already serves 18765.
+- Verified: shell tests 43/43. Dell canary `scripts/shell_mode_canary.py` 22/22 at `e8ad51a`, uid 1000, loopback :18795. Full deterministic suite: see the PR comment (the earlier NEC1 run had 28 pre-existing failures).
+- Audit fixes (2026-12-03, second pass), in `app/shell_routes.py`:
+  - Single-user mode now requires a loopback Host header, which blocks DNS rebinding.
+  - A shell belongs to its starter: only that user gets the token, attaches or cancels. An org OWNER may also stop it.
+  - The stop route waits (bounded) for the exit row.
+  - Tests: shell suites 48/48. The new rebinding and ownership tests fail on `5f479fe`.
+- Not merged, not deployed. No sudo or privileged access was used or enabled. Next: M910 canary from an approved session, owner review and merge, then per-host enablement. The privileged gate needs a separate owner approval.
+- Terminal MCP side: docs PR hungtranbkit/terminal-mcp#161 (audit). Fix PR hungtranbkit/terminal-mcp#163: a queued `execution_mode=shell` task that exits non-zero now ends FAILED with `SHELL_EXIT_NONZERO: rc=N` instead of timing out.
 
 ## #133 PR lifecycle governance (2026-12-04) — read this first for PR/merge/release rules
 
@@ -178,3 +375,50 @@ Environment: isolated `.venv`, CPython 3.11.18; provider credentials unset; Dock
 1. Obtain genuine exact-head `local-ci/verify` and independent review for `5b160b0`; do not treat old-head success as current.
 2. Resolve the repository’s required full-suite gate with bounded evidence; the earlier 900-second attempt timed out and is not green.
 3. Keep B18 blocked after its one failed provider call; no retry, merge, or production release without fresh authorization and all independent gates.
+
+## QM Agent link (PR #123, branch `agent/codex/qm-agent-link`)
+
+### Claude integration pass (2026-12-03)
+
+- Merged `origin/main` `475114d` into the PR branch. Conflicts resolved, keeping both sides: `base.html` keeps main's Plugins & Skills link followed by the conditional QM link; `tests/__init__.py` takes main's version (main already carries the same pythonpath fix); both PROJECT_CONTEXT sections are kept.
+- Security hardening in `app/main.py`:
+  - QM is never served under `AUTH_MODE=required`. Hosted mode has no instance-operator role, so any tenant member, including a self-registered org owner, would otherwise see this Dell's QM origin. This follows main's Wayfinder precedent; in hosted mode the routes return 404 and the nav link is hidden.
+  - Unauthenticated requests in required mode still get 401 (API) or 303 (page).
+  - The loopback health probe is cached for 5s behind a lock, so floods cannot tie up worker threads on a stalled listener.
+  - The routes are classified in `tests/test_b1_read_isolation.py` `EXCLUDED_PREFIXES` and listed under "Not swept" in `docs/B1_HOSTED_SERVICE_READ_ISOLATION.md`.
+  - New tests: `test_hosted_mode_never_serves_qm_even_to_signed_in_users` and `test_status_probe_is_cached_so_floods_do_not_multiply_loopback_probes`.
+- Defaults: disabled unless `WORKSPACE_MANAGER_QM_AUTHORIZED_URL` is a public HTTPS DNS origin (port 443, root path, no credentials, query or fragment). The probe is fixed at `127.0.0.1:28082/healthz`: no redirects, no body read, nothing proxied, no secrets returned.
+- Auth boundary: under `AUTH_MODE=none` the QM page is as public as ProjectFlow itself. `workspace.mesflow.net` returned 200 for unauthenticated `/tasks`, so ProjectFlow is NOT a proven boundary. QM's own origin must carry Cloudflare Access plus QM sign-in before the URL is set.
+- Verification on the merge:
+  - Targeted `test_qm_agent`, `test_sidebar_nav`, `test_b01_authn`, `test_b1_read_isolation` and `test_b03_authz`: 82 passed.
+  - Spot-check of files that failed in the old Actions run 46890946056 (`test_test_design`, `test_engineering_lifecycle_ui`, `test_incidents`, `test_productization_audit`): 100 passed. That run's 212 failures came from the pre-#118 harness.
+  - `tests/test_action_feedback.py::test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning` fails identically on exact main `475114d` (baseline worktree; `assert settled` after real Docker provisioning). It is pre-existing on Dell and unrelated to this PR.
+  - The full suite was NOT re-run.
+- Browser QA: Dell's own Chrome is broken, so the `mesflow-opidqr-20261130-playwright` image was run with `--network host` against a throwaway app on :18930 (temp DB, fake origin `https://qm-qa.mesflow.net`, never opened). Desktop 1366 and mobile 390 widths: status "QM is responding on this Dell." (live QM health 200), link `target=_blank rel="noopener noreferrer"`, nav active, zero off-origin requests, zero console errors. The app was stopped afterwards.
+- Remaining blockers:
+  - The GitHub Actions `verify` check must pass on the new head.
+  - An independent review is needed.
+  - Remote use needs an admin-approved dedicated QM host with Access policy and loopback ingress to 28082 only, QM `publicUrl`/OIDC callback aligned, and the env var then set. That is owned by the gateway lane (Codex), not this PR.
+  - Do not merge without required checks and review.
+
+### Snapshot
+
+- Repository: `hungtranbkit/projectflow-workspace-manager`; QM Agent integration is isolated in branch `agent/codex/qm-agent-link` at `/home/dell/workspace/.worktrees/projectflow-qm-agent-link`.
+- Implementation commit: `812f0f1b6d606a8e92fc154f865c3ac1054b5780`; PR #123 is open against `main`, not merged or deployed.
+- Canonical specifications live under `specs/`; feature changes require a FeatureSpec and traceable Task linkage per `AGENTS.md`.
+- ProjectFlow listens on loopback port 8765. An installed Cloudflare config maps `workspace.mesflow.net` to it; no dedicated QM hostname/access route was found.
+- QM v0.1.20 responds HTTP 200 on Dell loopback ports 28080 and 28082. Both listeners are `127.0.0.1`.
+- QM's current `publicUrl` is `http://localhost:28082`; remote login is not ready. Official QM docs derive portal/OIDC callback URLs from `publicUrl`; do not claim remote readiness until gateway origin, access policy, QM `publicUrl`, and callback match.
+
+### Current handoff
+
+- Building an opt-in ProjectFlow menu/page and loopback health status only; no gateway, QM config, credentials, or production service changes.
+- No `PROJECT_CONTEXT.md` existed in the source checkout; this file was created in the isolated branch as required.
+- Implementation adds `app/services/qm_agent.py`, `Settings.qm_authorized_url`, `/qm-agent`, `/api/qm-agent/status`, conditional sidebar navigation, and a standalone-origin link with `noopener noreferrer` and `no-referrer`. `WORKSPACE_MANAGER_QM_AUTHORIZED_URL` fails closed unless it is a public HTTPS DNS origin at port 443/root; health probes only `127.0.0.1:28082/healthz` without following redirects or reading the body.
+- Approved feature contract: `specs/features/qm-agent-link.yaml` (`FEAT-QM-AGENT-LINK`); no ProjectFlow Task ID was supplied/created, so there is no persisted Task-to-spec trace pointer.
+- Verification: `scripts/preflight.sh` and `scripts/build.sh` passed; `SpecRegistry(Path('specs')).load()` loads the QM feature. `tests/test_qm_agent.py`, `tests/test_sidebar_nav.py`, and `tests/test_b01_authn.py` passed together (49 tests; existing pytest/slowapi deprecation warnings and tmp cleanup warnings only).
+- `tests/__init__.py` plus `pyproject.toml`'s pytest `pythonpath=[".", "tests"]` are included because this checkout's tests mix `tests.*` imports with bare `conftest`/test-module imports, and an unrelated installed top-level `tests` package otherwise prevented collection.
+- Full `scripts/test.sh` was stopped after ~45 minutes at ~63% due sustained resource load; seven failures had appeared. The first failure was reproduced alone: `tests/test_action_feedback.py::test_sandbox_provision_runs_in_background_and_is_visible_as_provisioning` (asserts `settled`, got `None`). No changes were made to that sandbox code/test. Full-suite result is incomplete; do not claim pass.
+- A temporary ProjectFlow app using a fresh `/tmp` DB returned 200 for `/qm-agent`, `/api/qm-agent/status`, and live loopback QM health; it was stopped and its temporary DB/state removed. Chrome Harness/DevTools MCP timed out, and standalone Chromium crashed its GPU process, so browser QA is not verified. No remote endpoint/link was set or opened.
+- The existing `workspace.mesflow.net` tunnel maps to ProjectFlow port 8765; an unauthenticated `curl` to `/tasks` returned 200, so this was not accepted as proof of a protected gateway. No QM-specific route or access policy was found. QM source config still has `publicUrl=http://localhost:28082`.
+- Remote acceptance requires an admin-approved dedicated HTTPS host and Access allow policy, loopback ingress to port 28082 only, aligning QM `publicUrl` and derived OIDC callback with that host, then setting `WORKSPACE_MANAGER_QM_AUTHORIZED_URL`. Remote auth/cookies, SSE/WebSocket, forwarded host/proto, and agent reply remain unverified. Rollback: unset the ProjectFlow URL to hide the feature; disable only the dedicated gateway route if one is later created.
