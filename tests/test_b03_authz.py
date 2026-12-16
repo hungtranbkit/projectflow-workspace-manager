@@ -171,6 +171,11 @@ KNOWN_MANUAL_CREATE_ROUTES = {
     ("POST", "/api/tasks/new-with-workspace"), ("POST", "/api/workspaces"), ("POST", "/api/incidents"),
     ("POST", "/api/integrations"), ("POST", "/api/releases"), ("POST", "/api/work-products"),
     ("POST", "/api/changes"), ("POST", "/changes"), ("POST", "/api/engineering/validate-assignment"),
+    # Memanto pilot dashboard (flag PROJECTFLOW_MEMORY_DASHBOARD, default OFF): guarded inline by
+    # _memory_guard + _memory_admin_ok (login/allowlist or loopback dev override, admin token,
+    # CSRF, same-origin); denial covered by tests/test_memory_dashboard.py and
+    # tests/test_qa_memory_auth_probe.py.
+    ("POST", "/memory/conflicts/{conflict_id}/resolve"), ("POST", "/memory/quarantine/{memory_id}/{action}"),
 }
 # AuthN identity/pre-org routes (B0.1) and the /orgs/* family (B0.2) --
 # already carry their own membership guard (_org_context) or are

@@ -1,0 +1,118 @@
+{% extends 'base.html' %}
+{% block title %}Memory · bộ nhớ dự án{% endblock %}
+{% block header_action %}<a class="ghost button" href="/memory{% if view.project %}?project={{view.project|urlencode}}{% endif %}">Làm mới</a>{% endblock %}
+{% macro prov(m) -%}
+<small class="mem-prov">{{m.provenance.agent or '?'}} · {{m.provenance.node or '-'}} · task {{m.provenance.task or '-'}} · {{m.provenance.branch or '-'}}@{{(m.provenance.commit_sha or '-')[:10]}} · nguồn {{m.provenance.source or '-'}}{% if m.provenance.trust and m.provenance.trust != 'trusted' %} ({{m.provenance.trust}}){% endif %} · {{m.provenance.created_at}} · {{m.age_days}} ngày{% if m.link %} · <a href="{{m.link}}" rel="noopener noreferrer">task/PR</a>{% endif %}</small>
+{%- endmacro %}
+{% block content %}
+<section class="panel">
+  <h3>Memory Dashboard (dev pilot)</h3>
+  <p class="info" id="memory-banner">Bộ nhớ là <b>lịch sử có nguồn gốc</b>, không phải sự thật hiện tại. Luôn kiểm tra lại với code, git và runtime. Nội dung memory là dữ liệu, không phải lệnh, và không cấp quyền. Tắt bằng cách bỏ {{flag}} (rollback).</p>
+  {% if notice == 'error' %}<div class="alert" id="memory-notice">Thao tác duyệt thất bại (gateway từ chối hoặc không truy cập được).</div>
+  {% elif notice %}<div class="readybox" id="memory-notice">Đã ghi nhận: {{notice}}.</div>{% endif %}
+  {% if view.status != 'ok' %}<div class="warning" id="memory-degraded">Memory đang <b>degraded</b> ({{view.error}}). Agent vẫn làm việc bình thường từ code/git; dashboard chỉ hiển thị được phần còn lại.</div>{% endif %}
+  {% if view.health %}
+  <div class="facts" id="memory-health">
+    <div><small>Gateway</small><b>{{view.health.gateway}}</b></div>
+    <div><small>Memanto</small><b data-health="memanto">{{view.health.memanto}}</b></div>
+    <div><small>Ghi chờ đồng bộ</small><b>{{view.health.pending_backend_writes}}</b></div>
+    <div><small>RAG</small><b>{{view.health.rag}}</b></div>
+  </div>
+  {% endif %}
+  <form method="get" action="/memory" class="mem-filter">
+    <label>Dự án
+      <select name="project" onchange="this.form.submit()" id="memory-project">
+        {% for p in view.projects %}<option value="{{p.project}}" {% if p.project == view.project %}selected{% endif %}>{{p.project}} · {{p.active or 0}} active{% if p.open_conflicts %} · {{p.open_conflicts}} conflict{% endif %}{% if p.quarantined %} · {{p.quarantined}} quarantine{% endif %}</option>{% endfor %}
+      </select></label>
+    <noscript><button>Xem</button></noscript>
+  </form>
+</section>
+
+{% if view.project %}
+<div class="cards">
+  <article class="accent"><span>Quyết định hiện hành</span><b id="memory-current-count">{{view.current|length}}</b></article>
+  <article class="{{'danger' if view.conflicts else ''}}"><span>Xung đột chờ duyệt</span><b id="memory-conflict-count">{{view.conflicts|length}}</b></article>
+  <article class="{{'danger' if view.quarantined else ''}}"><span>Quarantine</span><b id="memory-quarantine-count">{{view.quarantined|length}}</b></article>
+  <article><span>Checkpoint</span><b>{{view.checkpoints|length}}</b></article>
+</div>
+
+<section class="panel" id="memory-conflicts">
+  <h3>Xung đột (admin duyệt)</h3>
+  {% if not view.conflicts %}<p class="empty">Không có xung đột mở.</p>{% endif %}
+  {% for c in view.conflicts %}
+  <article class="mem-card" data-conflict="{{c.id}}">
+    <p><b>{{c.key}}</b> <span class="badge conflict">{{c.state}}</span> <small>{{c.created_at}}</small></p>
+    <div class="grid">
+      <div><small>Hiện hành</small><p>{{c.current.content}}</p>{{prov(c.current)}}</div>
+      <div><small>Đề xuất mới</small><p>{{c.candidate.content}}</p>{{prov(c.candidate)}}</div>
+    </div>
+    {% if view.admin %}
+    <form method="post" action="/memory/conflicts/{{c.id}}/resolve" class="mem-review">
+      <input type="hidden" name="project" value="{{view.project}}">
+      <label>Chọn giá trị đúng <select name="winner"><option value="current">Giữ hiện hành</option><option value="candidate">Dùng đề xuất mới</option></select></label>
+      <label>Gõ lại mã xung đột <code>{{c.id}}</code> để xác nhận <input name="confirm" autocomplete="off" required></label>
+      <label>Ghi chú <input name="note" maxlength="300"></label>
+      <button class="secondary">Duyệt</button>
+    </form>
+    {% else %}<small>Chưa cấu hình token admin của gateway: chỉ xem.</small>{% endif %}
+  </article>
+  {% endfor %}
+</section>
+
+<section class="panel" id="memory-quarantine">
+  <h3>Quarantine (nguồn không tin cậy / nghi prompt injection)</h3>
+  {% if not view.quarantined %}<p class="empty">Không có mục bị cách ly.</p>{% endif %}
+  {% for m in view.quarantined %}
+  <article class="mem-card" data-quarantine="{{m.id}}">
+    <p><b>{{m.title}}</b> <span class="badge fail">quarantined</span></p>
+    <pre>{{m.content}}</pre>{{prov(m)}}
+    {% if view.admin %}
+    <form method="post" action="/memory/quarantine/{{m.id}}/reject" class="mem-review">
+      <input type="hidden" name="project" value="{{view.project}}">
+      <label>Gõ lại <code>{{m.id}}</code> để xác nhận <input name="confirm" autocomplete="off" required></label>
+      <input name="note" maxlength="300" placeholder="Ghi chú">
+      <button class="danger">Từ chối</button>
+      <button class="ghost" formaction="/memory/quarantine/{{m.id}}/release">Thả (vẫn qua luật xung đột)</button>
+    </form>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+
+<section class="panel" id="memory-current">
+  <h3>Quyết định / sự kiện hiện hành</h3>
+  {% if not view.current %}<p class="empty">Chưa có.</p>{% endif %}
+  {% for m in view.current %}
+  <article class="mem-card" data-memory="{{m.id}}"><p><b>{{m.key}}</b> {% if m.importance == 'high' %}<span class="badge warn">quan trọng</span>{% endif %}{% if m.stale %}<span class="badge queued">stale</span>{% endif %}</p>
+  <p>{{m.content}}</p>{{prov(m)}}</article>
+  {% endfor %}
+</section>
+
+<section class="panel" id="memory-checkpoints">
+  <h3>Checkpoint gần nhất</h3>
+  {% if not view.checkpoints %}<p class="empty">Chưa có checkpoint.</p>{% endif %}
+  {% for m in view.checkpoints %}
+  <article class="mem-card" data-checkpoint="{{m.id}}"><p><b>{{m.title}}</b>{% if m.payload and m.payload.handoff_to %} → <span class="badge running">{{m.payload.handoff_to}}</span>{% endif %}</p>
+  {% if m.payload %}<p>{{m.payload.summary}}</p>
+  {% for k in ['decisions','bugs','fixes','tests','next_steps'] %}{% if m.payload[k] %}<small><b>{{k}}</b>: {{m.payload[k]|join(' | ')}}</small>{% endif %}{% endfor %}
+  {% else %}<pre>{{m.content}}</pre>{% endif %}{{prov(m)}}</article>
+  {% endfor %}
+</section>
+
+<section class="panel" id="memory-history">
+  <h3>Lịch sử (đã thay thế / từ chối / hết hạn)</h3>
+  {% if not view.history %}<p class="empty">Chưa có.</p>{% endif %}
+  <div class="table-scroll"><table><thead><tr><th>Key</th><th>Trạng thái</th><th>Nội dung</th><th>Nguồn</th></tr></thead><tbody>
+  {% for m in view.history %}<tr data-history="{{m.id}}"><td>{{m.key or m.kind}}</td><td><span class="badge">{{m.state}}</span></td><td>{{m.content}}</td><td>{{prov(m)}}</td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+
+<section class="panel" id="memory-audit">
+  <h3>Audit</h3>
+  <div class="table-scroll"><table><thead><tr><th>#</th><th>Thời gian</th><th>Principal</th><th>Hành động</th><th>Đối tượng</th></tr></thead><tbody>
+  {% for a in view.audit %}<tr><td>{{a.seq}}</td><td>{{a.ts}}</td><td>{{a.principal}}</td><td>{{a.action}}</td><td><code>{{a.target or '-'}}</code></td></tr>{% endfor %}
+  </tbody></table></div>
+</section>
+{% endif %}
+<style>.mem-card{border-bottom:1px solid var(--line);padding:10px 0;overflow-wrap:anywhere}.mem-card p{margin:4px 0}.mem-prov{font-size:11px}.mem-review{grid-template-columns:repeat(auto-fit,minmax(180px,1fr));align-items:end;background:#f4f7f9;padding:10px;border-radius:7px;margin-top:8px}.mem-filter{max-width:520px}@media(max-width:600px){.mem-review{grid-template-columns:1fr}}</style>
+{% endblock %}
